@@ -573,7 +573,7 @@ uci commit campusguard
 /etc/init.d/campusguard reload
 " >/dev/null 2>&1
 sleep 2
-BAN_NFT_OK="$(vm_ssh "nft list table inet campusguard | grep -c 'limit rate over 512 kbytes/second' || echo 0" | tr -d '\r')"
+BAN_NFT_OK="$(vm_ssh "nft list table inet campusguard | grep -c 'limit rate over 512 kbytes/second' || true" | tr -d '\r\n ')"
 BAN_WAN_CURL="$(ip netns exec ns_cg_mb curl -s --max-time 3 http://203.0.113.10/banned || echo BLOCKED)"
 BAN_LAN_PING="$(ip netns exec ns_cg_mb ping -c 1 -W 2 192.168.100.1 >/dev/null 2>&1 && echo LAN_OK || echo LAN_FAIL)"
 vm_ssh "uci delete campusguard.testban; uci commit campusguard; /etc/init.d/campusguard reload" >/dev/null 2>&1
@@ -898,7 +898,7 @@ uci set campusauth.portalrelay.duration='60'
 uci commit campusauth
 campusauth-ctl portalrelay-start
 " >/dev/null 2>&1
-PR_ON="$(vm_ssh "nft list table inet campusauth_relay 2>/dev/null | grep -c '192.168.100.102' || echo 0" | tr -d '\r')"
+PR_ON="$(vm_ssh "nft list table inet campusauth_relay 2>/dev/null | grep -c '192.168.100.102' || true" | tr -d '\r\n ')"
 vm_ssh "campusauth-ctl portalrelay-stop" >/dev/null 2>&1
 PR_OFF="$(vm_ssh "nft list table inet campusauth_relay >/dev/null 2>&1 && echo 1 || echo 0" | tr -d '\r')"
 if [ "${PR_ON:-0}" -ge 1 ] && [ "${PR_OFF:-1}" = "0" ]; then
@@ -919,7 +919,7 @@ uci set arpbind.testarp.ifname='br-lan'
 uci commit arpbind
 /etc/init.d/arpbind start
 " >/dev/null 2>&1
-ARP_PERM="$(vm_ssh "ip neigh show 192.168.100.249 dev br-lan | grep -ci PERMANENT || echo 0" | tr -d '\r')"
+ARP_PERM="$(vm_ssh "ip neigh show 192.168.100.249 dev br-lan | grep -ci PERMANENT || true" | tr -d '\r\n ')"
 vm_ssh "uci delete arpbind.testarp; uci commit arpbind; ip neigh del 192.168.100.249 dev br-lan 2>/dev/null || true" >/dev/null 2>&1
 if [ "${ARP_PERM:-0}" -ge 1 ]; then
 	pass "Static ARP Binding (luci-app-arpbind) applied PERMANENT neighbor entry cleanly"
@@ -930,23 +930,32 @@ fi
 # 8.2 CampusQoS Rust + Aya eBPF clsact + Integrated DoH + Live CDN Mark Linkage
 QOS_STATS="$(vm_ssh "ubus call luci.campusqos stats" | tr -d '\r' || true)"
 QOS_SET="$(vm_ssh 'ubus call luci.campusqos set_client '\''{"ip":"192.168.100.101","dl_kbps":10000,"ul_kbps":5000,"priority":"gaming"}'\''' | tr -d '\r' || true)"
-LIVE_NFT_OK="$(vm_ssh "nft list table inet campusguard | grep -c 'cg_live_cdn' || echo 0" | tr -d '\r')"
-DOH_NORESOLV="$(vm_ssh "uci -q get dhcp.@dnsmasq[0].noresolv || echo 0" | tr -d '\r')"
+# Live CDN mark rules are pruned in monitor mode (0/0) and activated when global shaping is enabled;
+# temporarily enable global caps to verify live CDN linkage, then restore default monitor mode.
+LIVE_NFT_IDLE="$(vm_ssh "nft list table inet campusguard | grep -c 'cg_live_cdn' || true" | tr -d '\r\n ')"
+vm_ssh 'ubus call luci.campusqos apply_caps '\''{"dl_mbps":100,"ul_mbps":20}'\'' >/dev/null 2>&1; /etc/init.d/campusguard reload >/dev/null 2>&1' || true
+sleep 2
+LIVE_NFT_OK="$(vm_ssh "nft list table inet campusguard | grep -c 'cg_live_cdn' || true" | tr -d '\r\n ')"
+vm_ssh 'ubus call luci.campusqos apply_caps '\''{"dl_mbps":0,"ul_mbps":0}'\'' >/dev/null 2>&1; /etc/init.d/campusguard reload >/dev/null 2>&1' || true
+sleep 1
+DOH_NORESOLV="$(vm_ssh "uci -q get dhcp.@dnsmasq[0].noresolv || echo 0" | tr -d '\r\n ')"
 echo "$QOS_STATS" > "$WORK/qos_stats.json"
 echo "$QOS_SET" > "$WORK/qos_set.json"
-if python3 - "$WORK/qos_stats.json" "$WORK/qos_set.json" "$LIVE_NFT_OK" "$DOH_NORESOLV" <<'PY'
+if python3 - "$WORK/qos_stats.json" "$WORK/qos_set.json" "$LIVE_NFT_OK" "$DOH_NORESOLV" "$LIVE_NFT_IDLE" <<'PY'
 import json, sys
 st = json.load(open(sys.argv[1]))
 sr = json.load(open(sys.argv[2]))
-live_cnt = int(sys.argv[3] or 0)
+live_cnt = int((sys.argv[3] or "0").strip().splitlines()[0] or 0)
 noresolv = sys.argv[4].strip()
+idle_cnt = int((sys.argv[5] or "0").strip().splitlines()[0] or 0)
 assert st.get("running") is True, f"qos-core not running: {st}"
 assert "ecn_enabled" in st.get("config", {}), f"missing ecn_enabled: {st}"
 assert "media_pkts" in st.get("tiers", {}), f"missing P1-Media tier: {st}"
 bad_ips = [c.get("ip") for c in st.get("clients", []) if not str(c.get("ip", "")).startswith("192.168.100.")]
 assert not bad_ips, f"non-LAN IPs leaked into QoS client stats: {bad_ips}"
 assert sr.get("ok") is True and sr.get("priority") == "gaming", f"set_client failed: {sr}"
-assert live_cnt >= 2, f"cg_live_cdn rules missing: {live_cnt}"
+assert idle_cnt == 0, f"cg_live_cdn should be pruned in monitor mode (0/0), got {idle_cnt}"
+assert live_cnt >= 2, f"cg_live_cdn rules missing when global shaping active: {live_cnt}"
 assert noresolv == "1", f"integrated DoH did not set noresolv=1: {noresolv}"
 print("CAMPUSQOS_DOH_LIVE_OK")
 PY
@@ -966,7 +975,7 @@ uci set campusauth.watchdog.targets='10.88.1.1'
 uci commit campusauth
 campusauth-ctl apply-schedules
 " >/dev/null 2>&1
-CRON_CNT="$(vm_ssh "grep -c '# campusauth-sched' /etc/crontabs/root 2>/dev/null || echo 0" | tr -d '\r')"
+CRON_CNT="$(vm_ssh "grep -c '# campusauth-sched' /etc/crontabs/root 2>/dev/null || true" | tr -d '\r\n ')"
 WD_OK="$(vm_ssh "/lib/campusauth/watchdog_runner.sh --once && echo WD_PASS || echo WD_FAIL" | tr -d '\r')"
 vm_ssh "uci set campusauth.sched_off.enabled='0'; uci set campusauth.sched_on.enabled='0'; uci commit campusauth; campusauth-ctl apply-schedules" >/dev/null 2>&1
 if [ "${CRON_CNT:-0}" -ge 2 ] && echo "$WD_OK" | grep -q "WD_PASS"; then
@@ -985,7 +994,7 @@ uci commit campusauth
 " >/dev/null 2>&1
 sleep 2
 PPPOE_PID="$(vm_ssh "pidof pppoe-server || true" | tr -d '\r')"
-PPPOE_SEC="$(vm_ssh "grep -c 'campus_pppoe_user' /etc/ppp/pap-secrets 2>/dev/null || echo 0" | tr -d '\r')"
+PPPOE_SEC="$(vm_ssh "grep -c 'campus_pppoe_user' /etc/ppp/pap-secrets 2>/dev/null || true" | tr -d '\r\n ')"
 SW_BINS="$(vm_ssh "test -x /usr/bin/campus-switch-dhcp && test -x /usr/bin/campus-switch-pppoe && test -x /usr/bin/campus-auto-ifdown && test -x /usr/bin/campus-auto-ifup && echo BINS_OK" | tr -d '\r')"
 vm_ssh "uci set campusauth.pppoe_srv.enabled='0'; uci commit campusauth; /etc/init.d/campusauth restart" >/dev/null 2>&1
 if [ -n "$PPPOE_PID" ] && [ "${PPPOE_SEC:-0}" -ge 1 ] && echo "$SW_BINS" | grep -q "BINS_OK"; then
