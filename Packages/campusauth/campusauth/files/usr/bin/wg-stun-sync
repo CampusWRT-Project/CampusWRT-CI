@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # Lightweight STUN/natmap dynamic WireGuard endpoint sync via DNS TXT record.
-# Zero resident memory; invoked by cron (* * * * *) and iface hotplug on OpenWrt routers.
+# Zero resident memory; invoked by cron (*/3 * * * *) and iface hotplug on OpenWrt routers.
 
 ENABLED="${WG_STUN_ENABLED:-$(uci -q get wg_stun.main.enabled || echo 0)}"
 IFACE="${WG_STUN_IFACE:-$(uci -q get wg_stun.main.iface || echo wg_admin)}"
@@ -38,10 +38,18 @@ fi
 
 query_txt() {
 	local srv="$1" out=""
-	if [ -n "$srv" ]; then
-		out="$(nslookup -type=TXT "$DOMAIN" "$srv" 2>/dev/null || true)"
+	if command -v timeout >/dev/null 2>&1; then
+		if [ -n "$srv" ]; then
+			out="$(timeout 4 nslookup -type=TXT "$DOMAIN" "$srv" 2>/dev/null || true)"
+		else
+			out="$(timeout 4 nslookup -type=TXT "$DOMAIN" 2>/dev/null || true)"
+		fi
 	else
-		out="$(nslookup -type=TXT "$DOMAIN" 2>/dev/null || true)"
+		if [ -n "$srv" ]; then
+			out="$(nslookup -type=TXT "$DOMAIN" "$srv" 2>/dev/null || true)"
+		else
+			out="$(nslookup -type=TXT "$DOMAIN" 2>/dev/null || true)"
+		fi
 	fi
 	printf '%s\n' "$out" | sed -n -E 's/.*text[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' | head -n1
 }

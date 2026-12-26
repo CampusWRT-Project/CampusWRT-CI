@@ -143,14 +143,73 @@ function start_weblogin_workers(cfg, lines) {
 	}
 }
 
-function resolve_parent_dev(u_net, parent_iface) {
-	let dev = u_net.get('network', parent_iface, 'device') || u_net.get('network', parent_iface, 'ifname') || '';
+function resolve_parent_dev(u_net, parent_iface, fallback_iface) {
+	let iface = parent_iface;
+	if (!iface || !u_net.get('network', iface)) {
+		if (fallback_iface && u_net.get('network', fallback_iface)) iface = fallback_iface;
+	}
+	let dev = u_net.get('network', iface, 'device') || u_net.get('network', iface, 'ifname') || '';
 	if (!dev || match(dev, /^md[wm]\d+$/)) {
 		const dump = read_netifd_dump();
-		dev = dump[parent_iface]?.l3_device || dump[parent_iface]?.device || 'eth1';
+		dev = dump[iface]?.l3_device || dump[iface]?.device || 'eth1';
 	}
 	if (match(dev, /^md[wm]\d+$/)) dev = 'eth1';
 	return dev;
+}
+
+function discover_parent_ifaces(u_net, default_parent) {
+	const seen = {};
+	const names = [];
+	const push_cand = (name) => {
+		if (!name || seen[name]) return;
+		if (name == 'loopback' || name == 'lan') return;
+		if (match(name, /^(md_[wm]\d+|wg_|docker|tailscale|easytier)/)) return;
+		if (!u_net.get('network', name)) return;
+		const proto = u_net.get('network', name, 'proto') || '';
+		const raw_dev = u_net.get('network', name, 'device') || u_net.get('network', name, 'ifname') || '';
+		if (name != default_parent) {
+			if (proto in ['dhcpv6', '6in4', '6rd', 'dslite', 'wireguard', 'none']) return;
+			if (match(raw_dev, /^@/) || match(raw_dev, /^md[wm]\d+$/)) return;
+			if (match(name, /^wan6$/) || match(name, /^wan\d+_6$/)) return;
+		}
+		seen[name] = true;
+		push(names, name);
+	};
+
+	push_cand(default_parent);
+
+	const u_fw = cursor();
+	u_fw.load('firewall');
+	u_fw.foreach('firewall', 'zone', (s) => {
+		if (s.name != 'wan') return;
+		let nets = s.network;
+		let list = [];
+		if (type(nets) == 'array') list = nets;
+		else if (type(nets) == 'string' && nets != '') list = split(trim(nets), /\s+/);
+		for (let item in list) push_cand(item);
+	});
+
+	u_net.foreach('network', 'interface', (s) => {
+		const nm = s['.name'];
+		if (nm == 'wan' || match(nm, /^wan[0-9]+$/) || match(nm, /^wan_[A-Za-z0-9_]+$/)) {
+			push_cand(nm);
+		}
+	});
+
+	if (length(names) == 0) push(names, default_parent || 'wan');
+
+	const out = [];
+	for (let nm in names) {
+		const dev = resolve_parent_dev(u_net, nm, default_parent);
+		const carrier = trim(readfile(`/sys/class/net/${dev}/carrier`) || '');
+		const oper = trim(readfile(`/sys/class/net/${dev}/operstate`) || '');
+		push(out, {
+			iface: nm,
+			dev,
+			link_up: (carrier == '1' || oper == 'up')
+		});
+	}
+	return out;
 }
 
 function derive_mac(parent_dev, role, role_byte, idx, oui_mode) {
@@ -207,7 +266,9 @@ function load_multidial_config() {
 			// Backward-compatible default: rows saved before per-row toggle existed default to enabled
 			const row_en = (en_raw == null || en_raw == '') ? true : (en_raw != '0');
 			const remark = trim(u.get('multidial', sid, 'remark') || u.get('multidial', sid, 'note') || '');
-			push(tabs[m], { idx: i, enabled: row_en, username: usr, password: pwd, remark });
+			let row_parent = trim(u.get('multidial', sid, 'parent_iface') || '');
+			if (row_parent && !match(row_parent, /^[A-Za-z0-9_.-]{1,32}$/)) row_parent = '';
+			push(tabs[m], { idx: i, enabled: row_en, username: usr, password: pwd, remark, parent_iface: row_parent });
 		}
 	}
 
@@ -242,6 +303,7 @@ function build_active_lines(cfg) {
 				username: '',
 				password: '',
 				remark: '',
+				parent_iface: cfg.parent_iface,
 				metric: 100 + slot * 10,
 				table_id: 1000 + slot,
 				fwmark: slot_fwmark_hex(slot)
@@ -260,6 +322,7 @@ function build_active_lines(cfg) {
 		const rows = cfg.tabs[m] ?? [];
 		for (let r in rows) {
 			if (!r.enabled || !r.username || !r.password) continue;
+			const eff_parent = (r.parent_iface && r.parent_iface != '') ? r.parent_iface : cfg.parent_iface;
 			if ((m == 'both' || m == 'wired') && slot < MAX_ACTIVE_LINES) {
 				const line_no = slot + 1;
 				push(lines, {
@@ -278,6 +341,7 @@ function build_active_lines(cfg) {
 					username: r.username,
 					password: r.password,
 					remark: r.remark || '',
+					parent_iface: eff_parent,
 					metric: 100 + slot * 10,
 					table_id: 1000 + slot,
 					fwmark: slot_fwmark_hex(slot)
@@ -302,6 +366,7 @@ function build_active_lines(cfg) {
 					username: r.username,
 					password: r.password,
 					remark: r.remark || '',
+					parent_iface: eff_parent,
 					metric: 100 + slot * 10,
 					table_id: 1000 + slot,
 					fwmark: slot_fwmark_hex(slot)
@@ -504,21 +569,21 @@ function apply_multidial() {
 	for (let sid in stale_dev) u_net.delete('network', sid);
 
 	const active_ifaces = [];
+	const used_parents = [];
 	if (active_run) {
-		// Deprioritize unauthenticated parent WAN default route (metric 200) below authenticated
-		// md_* interfaces (metric 100+) so router-local NTP & probes exit an authenticated line,
-		// and stop parent WAN from injecting duplicate DNS servers into resolv.conf.auto.
-		if (u_net.get('network', cfg.parent_iface)) {
-			u_net.set('network', cfg.parent_iface, 'metric', '200');
-			u_net.set('network', cfg.parent_iface, 'peerdns', '0');
-		}
+		push(used_parents, cfg.parent_iface);
 		for (let l in lines) {
+			const line_parent_if = (l.parent_iface && u_net.get('network', l.parent_iface))
+				? l.parent_iface
+				: cfg.parent_iface;
+			if (!(line_parent_if in used_parents)) push(used_parents, line_parent_if);
+			const line_parent_dev = resolve_parent_dev(u_net, line_parent_if, cfg.parent_iface);
 			const dev_sid = `dev_${l.iface}`;
-			const mac = derive_mac(parent_dev, l.role, l.role_byte, l.line_no, cfg.mac_oui_mode);
+			const mac = derive_mac(line_parent_dev, l.role, l.role_byte, l.line_no, cfg.mac_oui_mode);
 
 			u_net.set('network', dev_sid, 'device');
 			u_net.set('network', dev_sid, 'type', 'macvlan');
-			u_net.set('network', dev_sid, 'ifname', parent_dev);
+			u_net.set('network', dev_sid, 'ifname', line_parent_dev);
 			u_net.set('network', dev_sid, 'name', l.dev);
 			u_net.set('network', dev_sid, 'mode', 'private');
 			u_net.set('network', dev_sid, 'macaddr', mac);
@@ -531,6 +596,19 @@ function apply_multidial() {
 			u_net.set('network', l.iface, 'vendorid', l.vendorid);
 
 			push(active_ifaces, l.iface);
+		}
+		// Deprioritize every unauthenticated physical parent WAN below authenticated md_*
+		// lines (metric 100+) so router-local NTP & probes exit an authenticated line,
+		// without clobbering existing >=200 custom metrics (e.g. wan2 metric 210).
+		let p_idx = 0;
+		for (let p_if in used_parents) {
+			if (!u_net.get('network', p_if)) continue;
+			const cur_m = int(u_net.get('network', p_if, 'metric') || '0');
+			if (cur_m == 0 || cur_m < 200) {
+				u_net.set('network', p_if, 'metric', `${200 + p_idx * 10}`);
+			}
+			u_net.set('network', p_if, 'peerdns', '0');
+			p_idx++;
 		}
 	} else if (u_net.get('network', cfg.parent_iface, 'metric') == '200') {
 		u_net.set('network', cfg.parent_iface, 'metric', '10');
@@ -587,6 +665,7 @@ function get_status() {
 	const u_net = cursor();
 	u_net.load('network');
 	const parent_dev = resolve_parent_dev(u_net, cfg.parent_iface);
+	const available_parents = discover_parent_ifaces(u_net, cfg.parent_iface);
 
 	const active_lines = cfg.enabled ? build_active_lines(cfg) : [];
 	const net_dump = read_netifd_dump();
@@ -620,11 +699,17 @@ function get_status() {
 		if (is_online) mwan_online++;
 
 		const mac = trim(readfile(`/sys/class/net/${l.dev}/address`) || '');
+		const line_parent_if = (l.parent_iface && u_net.get('network', l.parent_iface))
+			? l.parent_iface
+			: cfg.parent_iface;
+		const line_parent_dev = resolve_parent_dev(u_net, line_parent_if, cfg.parent_iface);
 		const item = {
 			role: l.role,
 			role_label: l.role_label,
 			iface: l.iface,
 			dev: l.dev,
+			parent_iface: line_parent_if,
+			parent_dev: line_parent_dev,
 			mac,
 			ip,
 			auth_running: is_auth,
@@ -650,6 +735,7 @@ function get_status() {
 				username: r.username,
 				password: r.password,
 				remark: r.remark,
+				parent_iface: r.parent_iface || '',
 				lines: (cfg.auth_proto != 'dhcp_only') ? (by_tab_row[m][r.idx] ?? []) : []
 			});
 		}
@@ -662,6 +748,7 @@ function get_status() {
 		dhcp_count: cfg.dhcp_count,
 		parent_iface: cfg.parent_iface,
 		parent_dev,
+		available_parents,
 		mac_oui_mode: cfg.mac_oui_mode,
 		balance_mode: cfg.balance_mode,
 		sticky_mode: cfg.sticky_mode,

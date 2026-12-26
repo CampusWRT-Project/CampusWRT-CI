@@ -10,11 +10,31 @@ CG_NFT_FILE="/tmp/campusguard/rules.nft"
 CG_NFT_SPEC="/tmp/campusguard/rules.spec"
 CG_DHCP_DB="/tmp/campusguard/dhcp_clients.tsv"
 
+CG_ECM_HTTP_PORTS="80 8080 8000 8888"
+
+cg_apply_ecm_http_denylist() {
+	[ -w /proc/sys/net/ecm/tcp_denied_ports ] || return 0
+	printf 'add %s\n' "$CG_ECM_HTTP_PORTS" > /proc/sys/net/ecm/tcp_denied_ports 2>/dev/null || true
+	[ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && \
+		printf '1\n' > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
+}
+
+cg_clear_ecm_http_denylist() {
+	[ -w /proc/sys/net/ecm/tcp_denied_ports ] || return 0
+	printf 'del %s\n' "$CG_ECM_HTTP_PORTS" > /proc/sys/net/ecm/tcp_denied_ports 2>/dev/null || true
+}
+
 cg_enforce_flow_offload_safety() {
 	local mode="${1:-strict}"
-	# In passthrough (or legacy '0') mode, leave system firewall flow_offloading untouched
+	local ttl_enabled="${2:-1}"
+	local ipid_enabled="${3:-1}"
+	local ua_enabled="${4:-1}"
+	# In passthrough (or legacy '0') mode, leave system firewall flow_offloading & ECM untouched
 	case "$mode" in
-		0|passthrough) return 0 ;;
+		0|passthrough)
+			cg_clear_ecm_http_denylist
+			return 0
+			;;
 	esac
 
 	# For strict / selective_hw / selective_sw: disable global fw4 flow_offloading so fw4
@@ -46,8 +66,19 @@ cg_enforce_flow_offload_safety() {
 		nft delete rule bridge fw4 flow_offload handle "$br_h" 2>/dev/null || true
 	done
 
-	# Stop legacy vendor qca-nss-ecm if present (upstream qca_ppe uses nftables flowtable instead)
-	if [ -x /etc/init.d/qca-nss-ecm ]; then
+	# Qualcomm qca-nss-ecm coexistence:
+	# - In selective_hw mode with TTL & IPID rewriting disabled (UA-only campus), keep NSS
+	#   hardware offload running for HTTPS/downloads/games and exclude plain HTTP ports via
+	#   net.ecm.tcp_denied_ports so uarf-core still rewrites HTTP User-Agent on host.
+	# - Otherwise (strict mode or TTL/IPID enabled), stop ECM fail-closed so raw L3 headers
+	#   never bypass anti-detection rules.
+	if [ "$mode" = "selective_hw" ] && [ "$ttl_enabled" != "1" ] && [ "$ipid_enabled" != "1" ]; then
+		if [ "$ua_enabled" = "1" ]; then
+			cg_apply_ecm_http_denylist
+		else
+			cg_clear_ecm_http_denylist
+		fi
+	elif [ -x /etc/init.d/qca-nss-ecm ]; then
 		/etc/init.d/qca-nss-ecm stop >/dev/null 2>&1 || true
 	fi
 }

@@ -110,6 +110,8 @@ const methods = {
 					const pwd = '' + (row.password ?? '');
 					const row_en = (row.enabled === false || row.enabled === 0 || row.enabled === '0') ? '0' : '1';
 					const remark = substr(trim('' + (row.remark ?? '')), 0, 64);
+					let row_parent = trim('' + (row.parent_iface ?? ''));
+					if (row_parent != '' && !match(row_parent, /^[A-Za-z0-9_.-]{1,32}$/)) row_parent = '';
 					if (length(usr) > 64 || length(pwd) > 128) continue;
 					if (usr != '') {
 						u.set('multidial', sid, 'account');
@@ -119,6 +121,11 @@ const methods = {
 						u.set('multidial', sid, 'username', usr);
 						u.set('multidial', sid, 'password', pwd);
 						u.set('multidial', sid, 'remark', remark);
+						if (row_parent != '') {
+							u.set('multidial', sid, 'parent_iface', row_parent);
+						} else {
+							u.delete('multidial', sid, 'parent_iface');
+						}
 					} else {
 						u.delete('multidial', sid);
 					}

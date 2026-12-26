@@ -289,3 +289,15 @@ if [ -d "$PACKAGE_PATH/campusauth" ]; then
 		"$PACKAGE_PATH/campusauth/campusauth/files/usr/bin/campus-switch-pppoe" \
 		"$PACKAGE_PATH/campusauth/luci-app-campusauth/root/usr/libexec/rpcd/luci.campusauth"
 fi
+
+# 4. Enable Qualcomm NSS ECM MACVLAN hardware offload when kernel/patch support is present
+ECM_MK="./feeds/nss/qca-nss-ecm/Makefile"
+if [ -f "$ECM_MK" ]; then
+	if ls ./feeds/nss/qca-nss-ecm/patches/*macvlan*.patch >/dev/null 2>&1 || \
+	   grep -rq 'macvlan_get_mode' ./target/linux/ 2>/dev/null; then
+		echo "=== Enabling qca-nss-ecm MACVLAN offload for multi-dial NSS compatibility ==="
+		if ! grep -q 'ECM_INTERFACE_MACVLAN_ENABLE=y' "$ECM_MK"; then
+			sed -i 's/ECM_INTERFACE_VLAN_ENABLE=y \\/ECM_INTERFACE_VLAN_ENABLE=y \\\n\t\t\t   ECM_INTERFACE_MACVLAN_ENABLE=y \\/' "$ECM_MK"
+		fi
+	fi
+fi

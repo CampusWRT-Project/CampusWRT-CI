@@ -194,8 +194,8 @@ start_service() {
 	# Stop standalone uarf init service to avoid table/queue collisions
 	/etc/init.d/uarf stop >/dev/null 2>&1 || true
 
-	# 1. ARM HWNAT / PPE / Software Flow Offloading safety (+ bridge fw4 IPv6 NFQUEUE guard)
-	cg_enforce_flow_offload_safety "$flow_offload_mode"
+	# 1. ARM HWNAT / PPE / Software Flow Offloading & Qualcomm NSS/ECM safety
+	cg_enforce_flow_offload_safety "$flow_offload_mode" "$ttl_enabled" "$ipid_enabled" "$ua_enabled"
 
 	# On Qualcomm IPQ50xx NSS boards (e.g. AX3000T v2), nss-dwmac-up loads ecm asynchronously
 	# 20-60s AFTER S95campusguard starts. Guard against late ECM loading bypassing UA/TTL rules.
@@ -205,6 +205,10 @@ start_service() {
 			*)
 				mkdir -p /tmp/campusguard
 				local ecm_tok="$$.$(date +%s)"
+				local ecm_selective_ua="0"
+				if [ "$flow_offload_mode" = "selective_hw" ] && [ "$ttl_enabled" != "1" ] && [ "$ipid_enabled" != "1" ]; then
+					ecm_selective_ua="1"
+				fi
 				printf '%s\n' "$ecm_tok" > /tmp/campusguard/ecm_guard.token
 				(
 					for _delay in 20 25 30; do
@@ -212,8 +216,15 @@ start_service() {
 						[ "$(cat /tmp/campusguard/ecm_guard.token 2>/dev/null || true)" = "$ecm_tok" ] || exit 0
 						[ "$(uci -q get campusguard.main.enabled 2>/dev/null || echo 0)" = "1" ] || exit 0
 						if [ -d /sys/module/ecm ]; then
-							logger -t campusguard "Detected late-loaded qca-nss-ecm while CampusGuard ($flow_offload_mode) is active; stopping ECM to prevent anti-detection bypass"
-							/etc/init.d/qca-nss-ecm stop >/dev/null 2>&1 || true
+							if [ "$ecm_selective_ua" = "1" ]; then
+								if [ "$ua_enabled" = "1" ] && [ -w /proc/sys/net/ecm/tcp_denied_ports ]; then
+									logger -t campusguard "Late-loaded qca-nss-ecm detected in selective_hw UA-only mode; excluding HTTP ports ($CG_ECM_HTTP_PORTS) from NSS offload"
+									cg_apply_ecm_http_denylist
+								fi
+							else
+								logger -t campusguard "Detected late-loaded qca-nss-ecm while CampusGuard ($flow_offload_mode) is active; stopping ECM to prevent anti-detection bypass"
+								/etc/init.d/qca-nss-ecm stop >/dev/null 2>&1 || true
+							fi
 							exit 0
 						fi
 					done
@@ -452,6 +463,7 @@ stop_service() {
 	config_get wan_mb_iface dual wan_mb_iface "wan_mb"
 
 	cg_clear_nft_rules
+	cg_clear_ecm_http_denylist
 	cg_clear_policy_routes "$pc_table" "$mb_table"
 	cg_teardown_managed_dual_wan "$wan_mb_iface"
 	cg_clear_dns_rules
