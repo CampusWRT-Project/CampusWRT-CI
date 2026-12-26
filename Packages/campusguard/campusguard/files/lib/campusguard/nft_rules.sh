@@ -320,9 +320,17 @@ cg_apply_nft_rules() {
 	local cur_game_ips="" cur_live_ips="" cur_pc_only_ips="" cur_mb_only_ips="" cur_drop_udp_ips=""
 
 	# Collect existing LAN bridge ports & active WAN lower/netdevs for selective nftables flowtable
-	# (MTK PPE & Qualcomm qca_ppe require physical/DSA ports rather than br-lan for flags offload)
+	# (MTK PPE & Qualcomm qca_ppe require physical/DSA ports rather than br-lan for flags offload).
+	# Skip nftables flowtable when Qualcomm NSS ECM is handling selective_hw UA-only offload via
+	# net.ecm.tcp_denied_ports, because kernel flowtables bypass ECM's netfilter classification hooks.
 	local ft_devices="" ft_count=0 ft_active=0
-	if [ "$flow_offload_mode" = "selective_hw" ] || [ "$flow_offload_mode" = "selective_sw" ]; then
+	local ecm_selective_hw=0
+	if [ "$flow_offload_mode" = "selective_hw" ] && [ "$ttl_enabled" != "1" ] && [ "$ipid_enabled" != "1" ]; then
+		if [ -d /sys/module/ecm ] || [ -x /etc/init.d/qca-nss-ecm ]; then
+			ecm_selective_hw=1
+		fi
+	fi
+	if [ "$ecm_selective_hw" != "1" ] && { [ "$flow_offload_mode" = "selective_hw" ] || [ "$flow_offload_mode" = "selective_sw" ]; }; then
 		_cg_add_ft_dev() {
 			local d="$1"
 			[ -n "$d" ] || return 0
