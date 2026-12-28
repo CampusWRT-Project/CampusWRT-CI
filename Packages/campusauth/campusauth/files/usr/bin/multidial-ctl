@@ -457,7 +457,8 @@ function update_esurfing_json(enabled, lines) {
 	}
 
 	run_quiet(['mkdir', '-p', cfg_dir]);
-	const tmp_path = `${json_path}.tmp.${getpid()}`;
+	const self_pid = match(readfile('/proc/self/stat') || '', /^(\d+)/)?.[1] || '0';
+	const tmp_path = `${json_path}.tmp.${self_pid}`;
 	writefile(tmp_path, sprintf('%.2J\n', doc));
 	run_quiet(['chmod', '600', tmp_path]);
 	run_quiet(['mv', '-f', tmp_path, json_path]);
@@ -547,16 +548,6 @@ function wait_for_ifaces_ipv4(ifaces, max_secs) {
 		run_quiet(['sleep', '1']);
 	}
 	return ready;
-}
-
-function apply_multidial() {
-	run_quiet(['mkdir', '-p', '/var/lock']);
-	if (system(['lock', '-n', '/var/lock/multidial.lock']) != 0) {
-		return { ok: false, error: 'multidial operation already in progress' };
-	}
-	const res = apply_multidial_inner();
-	run_quiet(['lock', '-u', '/var/lock/multidial.lock']);
-	return res;
 }
 
 function save_prev_parent_state(u_net, used_parents) {
@@ -715,6 +706,22 @@ function apply_multidial_inner() {
 		cg_mode_switched,
 		line_count: length(lines)
 	};
+}
+
+function apply_multidial() {
+	run_quiet(['mkdir', '-p', '/var/lock']);
+	if (system(['lock', '-n', '/var/lock/multidial.lock']) != 0) {
+		return { ok: false, error: 'multidial operation already in progress' };
+	}
+	let res;
+	try {
+		res = apply_multidial_inner();
+	} catch (e) {
+		run_quiet(['lock', '-u', '/var/lock/multidial.lock']);
+		return { ok: false, error: `${e}` };
+	}
+	run_quiet(['lock', '-u', '/var/lock/multidial.lock']);
+	return res;
 }
 
 function get_status() {
