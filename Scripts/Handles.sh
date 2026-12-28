@@ -5,6 +5,8 @@
 set -euo pipefail
 
 PACKAGE_PATH="./package"
+CI_ROOT="${GITHUB_WORKSPACE:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}"
+PATCHES_DIR="$CI_ROOT/Patches"
 
 FIX() {
 	local NAME=$1
@@ -309,3 +311,36 @@ if [ -f "$ECM_MK" ]; then
 	fi
 fi
 
+# 5. Kernel & Qualcomm PPE macvlan flowtable hardware offload compatibility
+#    (a) Generic Kernel patch: implement macvlan .ndo_fill_forward_path & SW NEIGH outdev
+#        preservation so single-line multi-dial macvlan WANs offload cleanly via nf_flow_table
+#        across Qualcomm PPE, MediaTek Filogic PPE, and software flowtable targets.
+MACVLAN_KPATCH="$PATCHES_DIR/kernel/990-net-macvlan-fill-forward-path.patch"
+if [ -f "$MACVLAN_KPATCH" ]; then
+	for HACK_DIR in ./target/linux/generic/hack-6.*; do
+		[ -d "$HACK_DIR" ] || continue
+		echo "=== Installing generic macvlan flowtable patch into $HACK_DIR ==="
+		tr -d '\r' < "$MACVLAN_KPATCH" > "$HACK_DIR/990-net-macvlan-fill-forward-path.patch"
+	done
+fi
+
+#    (b) Qualcomm PPE driver patch: program ingress macvlan MACs into PPE_MY_MAC_TBL,
+#        invalidate per-macvlan flows on netdev events, and credit macvlan pcpu_stats.
+QCA_PPE_C="./target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/qca_ppe_flow_offload.c"
+QCA_PPE_PATCH="$PATCHES_DIR/qualcommax/990-qca-ppe-macvlan-offload.patch"
+if [ -f "$QCA_PPE_C" ] && [ -f "$QCA_PPE_PATCH" ]; then
+	if grep -q 'ppe_flow_tuple_macvlan' "$QCA_PPE_C"; then
+		echo "=== Qualcomm PPE macvlan offload patch already applied ==="
+	else
+		echo "=== Applying Qualcomm PPE macvlan MY_MAC & stats offload patch ==="
+		TMP_PPE_PATCH="$(mktemp)"
+		tr -d '\r' < "$QCA_PPE_PATCH" > "$TMP_PPE_PATCH"
+		if patch -p1 --dry-run --forward --batch -i "$TMP_PPE_PATCH" >/dev/null 2>&1; then
+			patch -p1 --forward --batch --no-backup-if-mismatch -i "$TMP_PPE_PATCH"
+			echo "Qualcomm PPE macvlan offload patch applied cleanly."
+		else
+			echo "WARNING: Qualcomm PPE macvlan offload patch did not apply cleanly against upstream; skipping."
+		fi
+		rm -f "$TMP_PPE_PATCH"
+	fi
+fi

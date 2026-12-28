@@ -1,0 +1,97 @@
+From: CampusWRT <campuswrt@local>
+Subject: [PATCH] net: macvlan: implement ndo_fill_forward_path for flowtable offload
+
+Implement .ndo_fill_forward_path on macvlan devices so Linux netfilter
+flowtables (nf_flow_table) can traverse macvlan upper interfaces down to
+their physical lower device while preserving each macvlan's distinct
+dev_addr as info->h_source and recording the macvlan in upper_ifidx[].
+
+This allows both hardware flowtable offload drivers (such as Qualcomm
+PPE and MediaTek Filogic PPE) and software flowtables to accelerate
+single-line multi-dial macvlan WAN links without breaking per-macvlan
+MAC identity or local bridge-mode macvlan-to-macvlan traffic.
+
+- Exclude macvtap / custom rtnl_link_ops, detached devices, and
+  MACVLAN_MODE_SOURCE links (which require software source-MAC filtering).
+- In MACVLAN_MODE_BRIDGE, skip offload when ctx->daddr matches a sibling
+  macvlan on the same port so local inter-macvlan traffic stays in software.
+- In nf_flow_table_path.c, preserve the macvlan upper as outdev for pure
+  software FLOW_OFFLOAD_XMIT_NEIGH flowtables so egress frames keep the
+  macvlan's own source MAC instead of inheriting lowerdev->dev_addr.
+
+Signed-off-by: CampusWRT <campuswrt@local>
+---
+ drivers/net/macvlan.c              | 37 +++++++++++++++++++++++++++++++++++++
+ net/netfilter/nf_flow_table_path.c |  8 ++++++++
+ 2 files changed, 45 insertions(+)
+
+--- a/drivers/net/macvlan.c
++++ b/drivers/net/macvlan.c
+@@ -1172,6 +1172,42 @@ static int macvlan_dev_get_iflink(const
+ 	return READ_ONCE(vlan->lowerdev->ifindex);
+ }
+ 
++static struct rtnl_link_ops macvlan_link_ops;
++
++static int macvlan_dev_fill_forward_path(struct net_device_path_ctx *ctx,
++					 struct net_device_path *path)
++{
++	const struct macvlan_dev *vlan = netdev_priv(ctx->dev);
++	const struct net_device *lowerdev = READ_ONCE(vlan->lowerdev);
++
++	/* Exclude macvtap / custom link ops and detached or source-filtered links. */
++	if (ctx->dev->rtnl_link_ops != &macvlan_link_ops || !lowerdev ||
++	    vlan->mode == MACVLAN_MODE_SOURCE)
++		return -EOPNOTSUPP;
++
++	/* Keep local bridge-mode macvlan-to-macvlan traffic on the software path. */
++	if (vlan->mode == MACVLAN_MODE_BRIDGE &&
++	    is_valid_ether_addr(ctx->daddr)) {
++		const struct macvlan_port *port;
++		u8 daddr[ETH_ALEN + 2] __aligned(2) = {};
++		bool local;
++
++		ether_addr_copy(daddr, ctx->daddr);
++		rcu_read_lock();
++		port = macvlan_port_get_rcu(lowerdev);
++		local = port && macvlan_hash_lookup(port, daddr);
++		rcu_read_unlock();
++		if (local)
++			return -EOPNOTSUPP;
++	}
++
++	path->type = DEV_PATH_ETHERNET;
++	path->dev = ctx->dev;
++	ctx->dev = lowerdev;
++
++	return 0;
++}
++
+ static const struct ethtool_ops macvlan_ethtool_ops = {
+ 	.get_link		= ethtool_op_get_link,
+ 	.get_link_ksettings	= macvlan_ethtool_get_link_ksettings,
+@@ -1203,6 +1239,7 @@ static const struct net_device_ops macvl
+ 	.ndo_netpoll_cleanup	= macvlan_dev_netpoll_cleanup,
+ #endif
+ 	.ndo_get_iflink		= macvlan_dev_get_iflink,
++	.ndo_fill_forward_path	= macvlan_dev_fill_forward_path,
+ 	.ndo_features_check	= passthru_features_check,
+ 	.ndo_hwtstamp_get	= macvlan_hwtstamp_get,
+ 	.ndo_hwtstamp_set	= macvlan_hwtstamp_set,
+--- a/net/netfilter/nf_flow_table_path.c
++++ b/net/netfilter/nf_flow_table_path.c
+@@ -228,6 +228,14 @@ static int nft_dev_path_info(const struc
+ 	if (nf_flowtable_hw_offload(flowtable) &&
+ 	    nft_is_valid_ether_device(info->indev))
+ 		info->xmit_type = FLOW_OFFLOAD_XMIT_DIRECT;
++
++	/* Pure software flowtables transmit via FLOW_OFFLOAD_XMIT_NEIGH without an
++	 * explicit source MAC override; keep the macvlan upper as outdev so egress
++	 * packets preserve the macvlan's own MAC address instead of lowerdev's.
++	 */
++	if (info->xmit_type == FLOW_OFFLOAD_XMIT_NEIGH &&
++	    info->num_uppers > 0 && netif_is_macvlan(stack->path[0].dev))
++		info->outdev = stack->path[0].dev;
+ 
+ 	return 0;
+ }

@@ -1,0 +1,209 @@
+From: CampusWRT <campuswrt@local>
+Subject: [PATCH] net: ethernet: qualcomm: qca_ppe: support macvlan MY_MAC and stats offload
+
+When a flow traverses a macvlan upper interface stacked on a PPE user port
+(e.g., single-line multi-dial WANs mdw1/mdm2), egress frames already program
+the macvlan's source MAC into PPE_EG_L3_IF_TBL via FLOW_ACTION_MANGLE(ETH),
+but inbound reply frames arrive on the physical switch port addressed to the
+macvlan's distinct MAC rather than the port's base MAC.
+
+Without programming the macvlan's MAC into PPE_MY_MAC_TBL, the PPE L3 stage
+does not accept inbound reply packets for hardware flow lookup.
+
+Add full macvlan support to qca_ppe_flow_offload.c:
+- Resolve ingress and egress macvlan upper devices from the flow offload
+  tuple's upper_ifidx[] (populated by macvlan_dev_fill_forward_path).
+- Program the ingress macvlan's MAC into PPE_MY_MAC_TBL via the existing
+  refcounted priv->my_mac allocator (for both untagged ports and tagged
+  VLAN uplinks) and release it cleanly on flow teardown.
+- Drop only flows bound to a specific macvlan on NETDEV_CHANGEADDR,
+  NETDEV_CHANGEMTU, NETDEV_DOWN, NETDEV_UNREGISTER, or NETDEV_CHANGEUPPER
+  without disrupting sibling macvlans sharing the same physical port.
+- Credit hardware-offloaded packet/byte deltas to macvlan->pcpu_stats so
+  interface traffic counters stay accurate while offloaded.
+
+Signed-off-by: CampusWRT <campuswrt@local>
+---
+--- a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/qca_ppe_flow_offload.c
++++ b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/qca_ppe_flow_offload.c
+@@ -27,6 +27,7 @@
+ #include <linux/hash.h>
+ #include <linux/if_pppox.h>
+ #include <linux/if_vlan.h>
++#include <linux/if_macvlan.h>
+ #include <linux/module.h>
+ #include <linux/hashtable.h>
+ #include <linux/jhash.h>
+@@ -154,6 +155,8 @@ struct ppe_flow_entry {
+ 	int in_uplink;
+ 	int icasc;
+ 	int ocasc;
++	int imacvlan;
++	int omacvlan;
+ 	int session;
+ 	u64 xdev;
+ 	struct ppe_flow_binding *binding;
+@@ -1741,6 +1744,24 @@ static int ppe_flow_alloc_ingress(struct
+ 		entry->in_uplink = ret;
+ 		entry->src_if = priv->uplink[ret].l3_if;
+ 		entry->ivid = vid;
++		if (ingress_mac && !service_vid) {
++			ppe_entry_set(words, PPE_MY_MAC_ADDR_OFF,
++				      PPE_MY_MAC_ADDR_LEN,
++				      ether_addr_to_u64(ingress_mac));
++			ppe_entry_set(words, PPE_MY_MAC_VALID_OFF,
++				      PPE_MY_MAC_VALID_LEN, 1);
++			ret = ppe_res_get(priv->my_mac, PPE_MY_MAC_ENTRIES,
++					  words, PPE_MY_MAC_WORDS);
++			if (ret < 0) {
++				ppe_uplink_put(priv, entry->in_uplink);
++				entry->in_uplink = -1;
++				return ret;
++			}
++			entry->my_mac = ret;
++			if (priv->my_mac[ret].refcount == 1)
++				ppe_tbl_write(priv, PPE_MY_MAC_TBL(ret), words,
++					      PPE_MY_MAC_WORDS);
++		}
+ 		return 0;
+ 	}
+ 
+@@ -1770,7 +1791,7 @@ static int ppe_flow_alloc_ingress(struct
+ 		l3dev = dp->user;
+ 
+ 	ppe_entry_set(words, PPE_MY_MAC_ADDR_OFF, PPE_MY_MAC_ADDR_LEN,
+-		      ether_addr_to_u64(service_vid && ingress_mac ?
++		      ether_addr_to_u64(ingress_mac ?
+ 					 ingress_mac : l3dev->dev_addr));
+ 	ppe_entry_set(words, PPE_MY_MAC_VALID_OFF, PPE_MY_MAC_VALID_LEN, 1);
+ 
+@@ -2409,6 +2430,9 @@ static int ppe_flow_netdev_event(struct
+ 	list_for_each_entry_safe(entry, tmp, &priv->flow_list, list)
+ 		if ((entry->steer && entry->fw_ifindex == dev->ifindex) ||
+ 		    (entry->xdev && (entry->xdev & PPE_XDEV_IFINDEX) == dev->ifindex) ||
++		    (net_eq(dev_net(dev), &init_net) &&
++		     (entry->imacvlan == dev->ifindex ||
++		      entry->omacvlan == dev->ifindex)) ||
+ 		    (event == NETDEV_CHANGEMTU && net_eq(dev_net(dev), &init_net) &&
+ 		     ppe_flow_mtu_ifindex(priv, entry) == dev->ifindex))
+ 			ppe_flow_drop(priv, entry);
+@@ -2466,11 +2490,11 @@ static void ppe_flow_free_ingress(struct
+ 	} else {
+ 		if (entry->l3_if >= 0)
+ 			ppe_l3_if_put(priv, entry->l3_if);
+-		if (ppe_res_put(priv->my_mac, entry->my_mac))
+-			ppe_tbl_clear(priv, PPE_MY_MAC_TBL(entry->my_mac), PPE_MY_MAC_WORDS);
+ 		if (entry->dsa_service >= 0)
+ 			ppe_dsa_service_put(priv, entry->dsa_service);
+ 	}
++	if (ppe_res_put(priv->my_mac, entry->my_mac))
++		ppe_tbl_clear(priv, PPE_MY_MAC_TBL(entry->my_mac), PPE_MY_MAC_WORDS);
+ 	if (entry->vsi_ref && !--priv->vsi_flow_refs[entry->ingress_vsi] &&
+ 	    test_bit(entry->ingress_vsi, priv->vsi_retired))
+ 		ppe_vsi_free(priv, entry->ingress_vsi);
+@@ -3723,6 +3747,19 @@ static void ppe_flow_dev_add(struct net_
+ 		u64_stats_add(rx ? &s->rx_packets : &s->tx_packets, pkts);
+ 		u64_stats_add(rx ? &s->rx_bytes : &s->tx_bytes, bytes);
+ 		u64_stats_update_end(&s->syncp);
++	} else if (netif_is_macvlan(dev)) {
++#if IS_ENABLED(CONFIG_MACVLAN)
++		struct macvlan_dev *vlan = netdev_priv(dev);
++
++		if (vlan->pcpu_stats) {
++			struct vlan_pcpu_stats *s = this_cpu_ptr(vlan->pcpu_stats);
++
++			u64_stats_update_begin(&s->syncp);
++			u64_stats_add(rx ? &s->rx_packets : &s->tx_packets, pkts);
++			u64_stats_add(rx ? &s->rx_bytes : &s->tx_bytes, bytes);
++			u64_stats_update_end(&s->syncp);
++		}
++#endif
+ 	}
+ 	local_bh_enable();
+ }
+@@ -3795,8 +3832,22 @@ static void ppe_flow_account(struct qca_
+ 	ppe_flow_account_side(priv, entry->iport, entry->qca_ivid ?: entry->ivid,
+ 			      entry->icasc,
+ 			      true, pkts, bytes);
++	if (entry->imacvlan) {
++		struct net_device *mdev = dev_get_by_index_rcu(&init_net,
++							       entry->imacvlan);
++
++		if (mdev && netif_is_macvlan(mdev))
++			ppe_flow_dev_add(mdev, true, pkts, bytes);
++	}
+ 	ppe_flow_account_side(priv, entry->oport, entry->ovid, entry->ocasc,
+ 			      false, pkts, bytes);
++	if (entry->omacvlan) {
++		struct net_device *mdev = dev_get_by_index_rcu(&init_net,
++							       entry->omacvlan);
++
++		if (mdev && netif_is_macvlan(mdev))
++			ppe_flow_dev_add(mdev, false, pkts, bytes);
++	}
+ 	rcu_read_unlock();
+ }
+ 
+@@ -4268,6 +4319,29 @@ static bool ppe_flow_bridge_key_conflict
+ 	return false;
+ }
+ 
++static int ppe_flow_tuple_macvlan(const struct flow_offload_tuple *t, u8 *mac)
++{
++	struct net_device *dev;
++	int i, ifindex = 0;
++
++	if (!t || !t->num_uppers)
++		return 0;
++
++	rcu_read_lock();
++	for (i = 0; i < t->num_uppers && i < NF_FLOW_TABLE_UPPER_MAX; i++) {
++		dev = dev_get_by_index_rcu(&init_net, t->upper_ifidx[i]);
++		if (dev && netif_is_macvlan(dev)) {
++			ifindex = dev->ifindex;
++			if (mac)
++				ether_addr_copy(mac, dev->dev_addr);
++			break;
++		}
++	}
++	rcu_read_unlock();
++
++	return ifindex;
++}
++
+ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
+ 				    struct flow_cls_offload *f)
+ {
+@@ -4291,6 +4365,7 @@ static int ppe_flow_offload_replace(stru
+ 	int i, ret, nfw, nhw, iport, ingress_ifindex, bridge_ifindex = 0;
+ 	int redirects = 0;
+ 	int qca_icasc = 0;
++	int imacvlan = 0, omacvlan = 0;
+ 	int acl_port = -1;
+ 	u16 flow_vid = 0;
+ 	u16 acl_tx_vid = 0;
+@@ -4422,6 +4497,15 @@ static int ppe_flow_offload_replace(stru
+ 			return ppe_flow_reject(priv, rule, PPE_REJECT_INGRESS_VLAN);
+ 		data.ingress_mac_valid = data.ingress_svid_valid &&
+ 					 is_valid_ether_addr(data.ingress_mac);
++		if (!data.bridge && !data.ingress_svid_valid && !qca_icasc) {
++			imacvlan = ppe_flow_tuple_macvlan(tuple,
++							  data.ingress_mac);
++			if (imacvlan)
++				data.ingress_mac_valid =
++					is_valid_ether_addr(data.ingress_mac);
++		}
++		if (!data.bridge)
++			omacvlan = ppe_flow_tuple_macvlan(route, NULL);
+ 	}
+ 
+ 	/* An ingress tag is matched by the VSI it is classified into - the
+@@ -4686,6 +4770,8 @@ static int ppe_flow_offload_replace(stru
+ 	entry->dsa_egress_port = -1;
+ 	entry->iport = iport;
+ 	entry->icasc = qca_icasc ?: (data.ingress_svid_valid ? ingress_ifindex : 0);
++	entry->imacvlan = imacvlan;
++	entry->omacvlan = omacvlan;
+ 	/* Keep the hardware lookup key separate from the VLAN upper's VID. */
+ 	if (qca_icasc && data.ingress_svid_valid && !vid_is_dsa_8021q(data.ingress_svid))
+ 		entry->qca_ivid = data.ingress_svid;
