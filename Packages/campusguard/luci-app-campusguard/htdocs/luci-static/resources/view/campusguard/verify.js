@@ -31,8 +31,8 @@ function kvCard(title, badgeEl, rows) {
 		]),
 		E('table', { 'class': 'cw-kv' }, rows.map(function(r) {
 			return E('tr', {}, [
-				E('td', {}, r[0]),
-				E('td', { 'class': typeof r[1] === 'string' ? 'cw-mono' : '' }, r[1])
+				E('td', {}, [String(r[0])]),
+				E('td', { 'class': typeof r[1] === 'string' ? 'cw-mono' : '' }, typeof r[1] === 'string' ? [r[1]] : r[1])
 			]);
 		}))
 	]);
@@ -111,7 +111,7 @@ return view.extend({
 					E('h3', { 'class': 'cw-card-title' }, _('WAN 侧真实出站抓包验真结果')),
 					cgui.pill(hasCap ? 'ok' : 'muted', hasCap ? '已采样' : '待执行', false)
 				]),
-				E('pre', { 'class': 'cw-term' }, capText)
+				E('pre', { 'class': 'cw-term' }, [String(capText)])
 			])
 		]);
 	},

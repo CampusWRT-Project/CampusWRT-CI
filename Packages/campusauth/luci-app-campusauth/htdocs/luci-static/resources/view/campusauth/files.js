@@ -24,9 +24,11 @@ return view.extend({
 		caui.injectCss();
 		var self = this;
 
-		var dogText = E('textarea', { 'class': 'cw-code', 'spellcheck': 'false' }, (data[0] && data[0].content) || '');
-		var wlText = E('textarea', { 'class': 'cw-code', 'spellcheck': 'false' }, (data[1] && data[1].content) || '');
-		var logPre = E('pre', { 'class': 'cw-term' }, (data[2] && data[2].log) || '(当前日志文件为空)');
+		var dogText = E('textarea', { 'class': 'cw-code', 'spellcheck': 'false' });
+		dogText.value = (data[0] && data[0].content) || '';
+		var wlText = E('textarea', { 'class': 'cw-code', 'spellcheck': 'false' });
+		wlText.value = (data[1] && data[1].content) || '';
+		var logPre = E('pre', { 'class': 'cw-term' }, [String((data[2] && data[2].log) || '(当前日志文件为空)')]);
 		var linePill = caui.pill('info', '日志就绪', false);
 
 		var logSel = E('select', { 'class': 'cbi-input-select' }, [

@@ -6,6 +6,7 @@
 
 . /lib/functions.sh
 . /lib/functions/network.sh
+. /lib/campusauth/common.sh
 
 EVENT="${1:-test}"
 TITLE="${2:-CampusWRT 通知}"
@@ -13,7 +14,7 @@ MSG="${3:-这是一条来自 CampusWRT 路由器的测试通知。}"
 FORCE=0
 [ "${4:-}" = "--force" ] && FORCE=1
 
-mkdir -p /tmp/campusauth
+ca_init_runtime
 LOG="/tmp/campusauth/notify.log"
 
 log_msg() {
@@ -50,7 +51,8 @@ if [ "$FORCE" != "1" ]; then
 	NOW="$(date +%s)"
 	if [ -f "$TS_FILE" ]; then
 		PREV="$(cat "$TS_FILE" 2>/dev/null || echo 0)"
-		if [ $((NOW - PREV)) -lt "$cooldown" ]; then
+		case "$PREV" in ''|*[!0-9]*) PREV=0 ;; esac
+		if [ "$NOW" -ge "$PREV" ] && [ $((NOW - PREV)) -lt "$cooldown" ]; then
 			exit 0
 		fi
 	fi
@@ -77,10 +79,10 @@ case "$channel" in
 		if [ -z "$token" ]; then
 			ERR_MSG="未填写 Server酱 SendKey"
 		else
-			HTTP_CODE="$(curl -s -o /dev/null -w '%{http_code}' -m 8 \
+			HTTP_CODE="$(curl -s --proto '=http,https' --proto-redir '=http,https' -o /dev/null -w '%{http_code}' -m 8 \
 				--data-urlencode "title=${FULL_TITLE}" \
 				--data-urlencode "desp=${FULL_BODY}" \
-				"https://sctapi.ftqq.com/${token}.send" 2>/dev/null || echo 000)"
+				-- "https://sctapi.ftqq.com/${token}.send" 2>/dev/null || true)"
 		fi
 		;;
 	pushplus)
@@ -88,29 +90,29 @@ case "$channel" in
 			ERR_MSG="未填写 PushPlus Token"
 		else
 			PAYLOAD="{\"token\":\"$(json_esc "$token")\",\"title\":\"${T_ESC}\",\"content\":\"${B_ESC}\",\"template\":\"txt\"}"
-			HTTP_CODE="$(curl -s -o /dev/null -w '%{http_code}' -m 8 \
-				-H "Content-Type: application/json" -d "$PAYLOAD" \
-				"https://www.pushplus.plus/send" 2>/dev/null || echo 000)"
+			HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -s --proto '=http,https' --proto-redir '=http,https' -o /dev/null -w '%{http_code}' -m 8 \
+				-H "Content-Type: application/json" --data-binary @- \
+				-- "https://www.pushplus.plus/send" 2>/dev/null || true)"
 		fi
 		;;
 	feishu)
-		if [ -z "$webhook_url" ]; then
-			ERR_MSG="未填写飞书机器人 Webhook URL"
+		if [ -z "$webhook_url" ] || ! ca_valid_http_url "$webhook_url"; then
+			ERR_MSG="未填写或无效的飞书机器人 Webhook URL"
 		else
 			PAYLOAD="{\"msg_type\":\"text\",\"content\":{\"text\":\"${T_ESC}\\n${B_ESC}\"}}"
-			HTTP_CODE="$(curl -s -o /dev/null -w '%{http_code}' -m 8 \
-				-H "Content-Type: application/json" -d "$PAYLOAD" \
-				"$webhook_url" 2>/dev/null || echo 000)"
+			HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -s --proto '=http,https' --proto-redir '=http,https' -o /dev/null -w '%{http_code}' -m 8 \
+				-H "Content-Type: application/json" --data-binary @- \
+				-- "$webhook_url" 2>/dev/null || true)"
 		fi
 		;;
 	dingtalk)
-		if [ -z "$webhook_url" ]; then
-			ERR_MSG="未填写钉钉机器人 Webhook URL"
+		if [ -z "$webhook_url" ] || ! ca_valid_http_url "$webhook_url"; then
+			ERR_MSG="未填写或无效的钉钉机器人 Webhook URL"
 		else
 			PAYLOAD="{\"msgtype\":\"text\",\"text\":{\"content\":\"${T_ESC}\\n${B_ESC}\"}}"
-			HTTP_CODE="$(curl -s -o /dev/null -w '%{http_code}' -m 8 \
-				-H "Content-Type: application/json" -d "$PAYLOAD" \
-				"$webhook_url" 2>/dev/null || echo 000)"
+			HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -s --proto '=http,https' --proto-redir '=http,https' -o /dev/null -w '%{http_code}' -m 8 \
+				-H "Content-Type: application/json" --data-binary @- \
+				-- "$webhook_url" 2>/dev/null || true)"
 		fi
 		;;
 	telegram)
@@ -118,22 +120,23 @@ case "$channel" in
 			ERR_MSG="未填写 Telegram Bot Token 或 Chat ID"
 		else
 			PAYLOAD="{\"chat_id\":\"$(json_esc "$tg_chat_id")\",\"text\":\"${T_ESC}\\n${B_ESC}\"}"
-			HTTP_CODE="$(curl -s -o /dev/null -w '%{http_code}' -m 8 \
-				-H "Content-Type: application/json" -d "$PAYLOAD" \
-				"https://api.telegram.org/bot${token}/sendMessage" 2>/dev/null || echo 000)"
+			HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -s --proto '=http,https' --proto-redir '=http,https' -o /dev/null -w '%{http_code}' -m 8 \
+				-H "Content-Type: application/json" --data-binary @- \
+				-- "https://api.telegram.org/bot${token}/sendMessage" 2>/dev/null || true)"
 		fi
 		;;
 	custom|*)
-		if [ -z "$webhook_url" ]; then
-			ERR_MSG="未填写自定义 Webhook URL"
+		if [ -z "$webhook_url" ] || ! ca_valid_http_url "$webhook_url"; then
+			ERR_MSG="未填写或无效的自定义 Webhook URL"
 		else
 			PAYLOAD="{\"event\":\"$(json_esc "$EVENT")\",\"title\":\"${T_ESC}\",\"message\":\"${B_ESC}\"}"
-			HTTP_CODE="$(curl -s -o /dev/null -w '%{http_code}' -m 8 \
-				-H "Content-Type: application/json" -d "$PAYLOAD" \
-				"$webhook_url" 2>/dev/null || echo 000)"
+			HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -s --proto '=http,https' --proto-redir '=http,https' -o /dev/null -w '%{http_code}' -m 8 \
+				-H "Content-Type: application/json" --data-binary @- \
+				-- "$webhook_url" 2>/dev/null || true)"
 		fi
 		;;
 esac
+[ -n "$HTTP_CODE" ] || HTTP_CODE="000"
 
 if [ -n "$ERR_MSG" ]; then
 	log_msg "SKIP event=${EVENT} channel=${channel}: ${ERR_MSG}"

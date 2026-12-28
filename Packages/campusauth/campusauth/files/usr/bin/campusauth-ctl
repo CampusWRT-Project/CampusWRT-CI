@@ -4,6 +4,7 @@
 
 . /lib/functions.sh
 . /lib/functions/network.sh
+. /lib/campusauth/common.sh
 
 cmd="${1:-status}"
 shift 2>/dev/null || true
@@ -46,6 +47,7 @@ apply_netkeeper() {
 			uci -q delete "network.${iface}.nk_prefix" || true
 		fi
 		uci commit network
+		chmod 600 /etc/config/network 2>/dev/null || true
 		ifup "$iface" >/dev/null 2>&1 &
 		echo '{"ok":true,"proto":"netkeeper"}'
 	elif [ "$cur_proto" = "netkeeper" ]; then
@@ -58,8 +60,9 @@ apply_netkeeper() {
 		uci -q delete "network.${iface}.auth_proto" || true
 		uci -q delete "network.${iface}.wait_8021x" || true
 		uci commit network
+		chmod 600 /etc/config/network 2>/dev/null || true
 		ifup "$iface" >/dev/null 2>&1 &
-		printf '{"ok":true,"proto":"%s"}\n' "$restore_proto"
+		printf '{"ok":true,"proto":"%s"}\n' "$(ca_json_esc "$restore_proto")"
 	else
 		echo '{"ok":true,"proto":"unchanged"}'
 	fi
@@ -112,8 +115,8 @@ status_json() {
 	network_get_ipaddr wan_ip "$nk_iface"
 	[ -n "$wan_ip" ] || network_get_ipaddr wan_ip wan
 	wan_proto="$(uci -q get "network.${nk_iface}.proto" || uci -q get network.wan.proto || echo none)"
-	wan_ip_esc="$(printf '%s' "${wan_ip:-none}" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\r\n')"
-	wan_proto_esc="$(printf '%s' "${wan_proto:-none}" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\r\n')"
+	wan_ip_esc="$(ca_json_esc "${wan_ip:-none}")"
+	wan_proto_esc="$(ca_json_esc "${wan_proto:-none}")"
 
 	cat <<EOF
 {

@@ -138,7 +138,7 @@ if [ "$INTERFACE" = "$wan_pc" ] || [ "$INTERFACE" = "$wan_mb" ]; then
 	fi
 
 	if [ -d /sys/module/ecm ]; then
-		cg_enforce_flow_offload_safety "$flow_offload_mode"
+		cg_enforce_flow_offload_safety "$flow_offload_mode" "$ttl_enabled" "$ipid_enabled" "$ua_enabled"
 	fi
 
 	cg_apply_nft_rules \
@@ -146,7 +146,7 @@ if [ "$INTERFACE" = "$wan_pc" ] || [ "$INTERFACE" = "$wan_mb" ]; then
 		"$dns_hijack" "$dns_block_tcp53" "$ntp_hijack" "$block_quic" "$ipv6_guard" \
 		"$wan_pc" "$wan_mb" "$pc_ttl_thresh" "$ua_enabled" "$pc_q_spec" "$mb_q_spec" \
 		"$dhcp_classify" "$per_packet_l3" "$desync_inject" "$uarf_active" "$dpi_split" "$icmp_drop_low_ttl" "$desync_reorder" \
-		"$flow_offload_mode" "$flow_offload_min_bytes" "$dns_block_httpdns" "$ipv6_nat66" "$block_stun" "$nfq_fail_open"
+		"$flow_offload_mode" "$flow_offload_min_bytes" "$dns_block_httpdns" "$ipv6_nat66" "$block_stun" "$nfq_fail_open" "$ipid_enabled"
 
 	# Sync school DHCP-assigned DNS into dnsmasq rules if WAN DNS changed (no-op via cmp -s when unchanged)
 	cg_apply_dns_rules "$mode" "$dns_telemetry_block" "$dns_filter_aaaa" "$ntp_hijack" "$dpi_split" "$dns_campus_passthrough" "$wan_pc" "$dns_upstream_mode" "$dns_block_httpdns" "$block_pcdn" "$ipv6_guard" "$ipv6_nat66"

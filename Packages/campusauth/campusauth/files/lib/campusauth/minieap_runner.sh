@@ -39,9 +39,28 @@ config_get extra_args minieap extra_args ""
 
 username="$(ca_sanitize_line "$username")"
 password="$(ca_sanitize_line "$password")"
+module="$(ca_sanitize_line "$module")"
+case "$module" in ''|*[!A-Za-z0-9_-]*) module="rjv3" ;; esac
+case "$max_fail" in ''|*[!0-9]*) max_fail="3" ;; esac
+case "$max_retries" in ''|*[!0-9]*) max_retries="3" ;; esac
+case "$heartbeat" in ''|*[!0-9]*) heartbeat="60" ;; esac
+case "$stage_timeout" in ''|*[!0-9]*) stage_timeout="5" ;; esac
+case "$dhcp_type" in ''|*[!0-9]*) dhcp_type="1" ;; esac
 case "$iface" in
 	''|*[!A-Za-z0-9_.-]*) iface="wan" ;;
 esac
+# Strip dangerous shell/exec/file-override options from extra_args
+safe_extra=""
+for tok in $extra_args; do
+	case "$tok" in
+		--dhcp-script*|--conf-file*|-c|--log*|--pid*|-d|--background|*\;*|*\|*|*\`*|*\$*)
+			log_msg "WARN: ignoring unsafe extra_args token '${tok}'"
+			;;
+		*)
+			safe_extra="${safe_extra}${safe_extra:+ }${tok}"
+			;;
+	esac
+done
 [ -n "$username" ] || { log_msg "ERROR: username is empty"; exit 1; }
 
 while true; do
@@ -73,22 +92,23 @@ dhcp-script=/usr/bin/renewip ${iface}
 EOF
 	)
 
+	log_lines=0
+	[ -f "$LOG" ] && log_lines="$(wc -l < "$LOG" 2>/dev/null || echo 0)"
 	log_msg "Starting minieap on ${nic} (module=${module}, dhcp_type=${dhcp_type})"
 	# shellcheck disable=SC2086
-	minieap --conf-file "$CONF" $extra_args >> "$LOG" 2>&1 &
+	minieap --conf-file "$CONF" $safe_extra >> "$LOG" 2>&1 &
 	ME_PID=$!
 	(
 		waited_ok=0
 		while [ "$waited_ok" -lt 20 ]; do
 			kill -0 "$ME_PID" 2>/dev/null || exit 0
-			if tail -n 30 "$LOG" 2>/dev/null | grep -qiE '认证成功|EAP_SUCCESS|SUCCESS|keepalive|online'; then
+			if tail -n "+$((log_lines + 1))" "$LOG" 2>/dev/null | grep -qiE '认证成功|EAP_SUCCESS|SUCCESS|keepalive|online'; then
 				touch /tmp/campusauth/8021x_ok
 				exit 0
 			fi
 			sleep 1
 			waited_ok=$((waited_ok + 1))
 		done
-		kill -0 "$ME_PID" 2>/dev/null && touch /tmp/campusauth/8021x_ok
 	) &
 	wait "$ME_PID" || true
 	ME_PID=""

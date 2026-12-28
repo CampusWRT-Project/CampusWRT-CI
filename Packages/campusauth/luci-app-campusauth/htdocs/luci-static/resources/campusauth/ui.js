@@ -43,7 +43,7 @@ return baseclass.extend({
 		var children = [];
 		if (dot !== false)
 			children.push(E('span', { 'class': 'cw-dot' }));
-		children.push(E('span', {}, text));
+		children.push(E('span', {}, [String(text ?? '')]));
 		return E('span', { 'class': 'cw-pill ' + (tone || 'muted') }, children);
 	}
 });

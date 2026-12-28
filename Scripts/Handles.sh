@@ -225,14 +225,21 @@ acl_path = os.path.join(root, "luci-app-esurfingclient", "rootfs", "usr", "share
 if os.path.isfile(acl_path):
     with open(acl_path, "r", encoding="utf-8") as f:
         acl = json.load(f)
-    entry = acl.get("luci-app-esurfingclient", {})
+    entry = acl.setdefault("luci-app-esurfingclient", {})
     r = entry.setdefault("read", {})
     w = entry.setdefault("write", {})
-    r.setdefault("uci", ["esurfingclient"])
-    w.setdefault("uci", ["esurfingclient"])
-    w.setdefault("file", {})
-    w["file"].setdefault("/bin/cp", ["exec"])
-    w["file"].setdefault("/bin/mkdir", ["exec"])
+    r_uci = r.setdefault("uci", [])
+    if "esurfingclient" not in r_uci:
+        r_uci.append("esurfingclient")
+    w_uci = w.setdefault("uci", [])
+    if "esurfingclient" not in w_uci:
+        w_uci.append("esurfingclient")
+    wf = w.get("file")
+    if isinstance(wf, dict):
+        wf.pop("/bin/cp", None)
+        wf.pop("/bin/mkdir", None)
+        if not wf:
+            w.pop("file", None)
     with open(acl_path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(acl, f, ensure_ascii=False, indent=4)
         f.write("\n")
@@ -301,3 +308,4 @@ if [ -f "$ECM_MK" ]; then
 		fi
 	fi
 fi
+

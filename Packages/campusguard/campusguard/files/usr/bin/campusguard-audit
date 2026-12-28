@@ -92,10 +92,13 @@ const ppe_entries = (stat('/sys/kernel/debug/ppe0/entries') != null) &&
 	(trim(run_cmd('head -n 5 /sys/kernel/debug/ppe0/entries 2>/dev/null | grep -i "BND"')) != '');
 const br_offload = (trim(run_cmd('nft list chain bridge fw4 flow_offload 2>/dev/null | grep -E "flow (add|offload)"')) != '');
 
+const ttl_en = (u.get('campusguard', 'main', 'ttl_enabled') != '0');
+const ipid_en = (u.get('campusguard', 'main', 'ipid_enabled') != '0');
+const ecm_selective_ua = (flow_mode == 'selective_hw' && !ttl_en && !ipid_en);
 const offload_issues = [];
 if (flow_sw) push(offload_issues, 'fw4 软件卸载(flow_offloading=1)');
 if (flow_hw) push(offload_issues, 'fw4 硬件卸载(flow_offloading_hw=1)');
-if (ecm_running || (ecm_mod && stat('/etc/init.d/qca-nss-ecm'))) push(offload_issues, '高通 NSS ECM 模块已加载');
+if (!ecm_selective_ua && (ecm_running || (ecm_mod && stat('/etc/init.d/qca-nss-ecm')))) push(offload_issues, '高通 NSS ECM 模块已加载');
 if (br_offload) push(offload_issues, 'bridge fw4 flow_offload 活跃');
 if (flow_mode == 'strict' && ppe_entries) push(offload_issues, 'MTK PPE 硬件加速表活跃');
 

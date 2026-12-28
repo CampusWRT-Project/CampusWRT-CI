@@ -22,6 +22,7 @@ log_msg() {
 
 stop_relay_unlocked() {
 	local expect_tok="${1:-}"
+	local keep_uci="${2:-0}"
 	if [ -n "$expect_tok" ]; then
 		local cur_tok=""
 		[ -f "$TOKEN_FILE" ] && cur_tok="$(cat "$TOKEN_FILE" 2>/dev/null || true)"
@@ -40,7 +41,7 @@ stop_relay_unlocked() {
 		if [ "$prev_cg" = "paused_full" ] && [ -x /etc/init.d/campusguard ]; then
 			/etc/init.d/campusguard start >/dev/null 2>&1 || true
 		fi
-		if [ "$(uci -q get campusauth.portalrelay.enabled)" = "1" ]; then
+		if [ "$keep_uci" != "1" ] && [ "$(uci -q get campusauth.portalrelay.enabled)" = "1" ]; then
 			uci set campusauth.portalrelay.enabled='0'
 			uci commit campusauth
 		fi
@@ -50,8 +51,9 @@ stop_relay_unlocked() {
 
 stop_relay() {
 	local expect_tok="${1:-}"
+	local keep_uci="${2:-0}"
 	lock "$LOCK_FILE"
-	stop_relay_unlocked "$expect_tok"
+	stop_relay_unlocked "$expect_tok" "$keep_uci"
 	lock -u "$LOCK_FILE"
 }
 
@@ -84,8 +86,8 @@ start_relay() {
 		if ! nft -f - <<EOF
 table inet campusauth_relay {
     chain prerouting_bypass {
-        type nat hook prerouting priority dstnat - 40; policy accept;
-        ip saddr ${client_ip} accept
+        type filter hook prerouting priority dstnat - 40; policy accept;
+        ip saddr ${client_ip} meta mark set meta mark & 0xfff00000 | 0x200cf accept
     }
     chain forward_bypass {
         type filter hook forward priority filter - 10; policy accept;
@@ -128,8 +130,14 @@ EOF
 
 case "${1:-status}" in
 	start)      start_relay ;;
-	stop)       stop_relay ;;
-	stop-token) stop_relay "${2:-}" ;;
+	stop)
+		if [ "${2:-}" = "--keep-uci" ]; then
+			stop_relay "" 1
+		else
+			stop_relay "" 0
+		fi
+		;;
+	stop-token) stop_relay "${2:-}" 0 ;;
 	status)
 		if [ -f "$STATE_FILE" ]; then
 			echo "active"

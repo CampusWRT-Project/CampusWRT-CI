@@ -85,26 +85,40 @@ case "$1" in
 				done
 				uci -q set campusauth.mentohust.enable_second='0' || true
 				uci -q set campusauth.weblogin.enable_second='0' || true
+				# Apply credentials via uci batch on stdin so passwords never appear in /proc/<pid>/cmdline.
+				uci_sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 				case "$w_auth" in
 					mentohust|minieap|drcom|atclient|weblogin)
-						uci set "campusauth.${w_auth}.enabled=1"
-						[ -n "$w_user" ] && uci set "campusauth.${w_auth}.username=${w_user}"
-						[ -n "$w_pass" ] && uci set "campusauth.${w_auth}.password=${w_pass}"
+						{
+							printf "set campusauth.%s.enabled='1'\n" "$w_auth"
+							[ -n "$w_user" ] && printf "set campusauth.%s.username=%s\n" "$w_auth" "$(uci_sq "$w_user")"
+							[ -n "$w_pass" ] && printf "set campusauth.%s.password=%s\n" "$w_auth" "$(uci_sq "$w_pass")"
+							printf "commit campusauth\n"
+						} | uci -q batch
 						;;
 					esurfing)
-						uci set campusauth.esurfing.enabled='1'
-						uci set "campusauth.esurfing.profile=${w_es}"
-						[ -n "$w_user" ] && uci set "campusauth.esurfing.username=${w_user}"
-						[ -n "$w_pass" ] && uci set "campusauth.esurfing.password=${w_pass}"
+						{
+							printf "set campusauth.esurfing.enabled='1'\n"
+							printf "set campusauth.esurfing.profile=%s\n" "$(uci_sq "$w_es")"
+							[ -n "$w_user" ] && printf "set campusauth.esurfing.username=%s\n" "$(uci_sq "$w_user")"
+							[ -n "$w_pass" ] && printf "set campusauth.esurfing.password=%s\n" "$(uci_sq "$w_pass")"
+							printf "commit campusauth\n"
+						} | uci -q batch
 						;;
 					netkeeper)
-						uci set campusauth.netkeeper.enabled='1'
-						uci set "campusauth.netkeeper.province=${w_prov}"
-						[ -n "$w_user" ] && uci set "campusauth.netkeeper.username=${w_user}"
-						[ -n "$w_pass" ] && uci set "campusauth.netkeeper.password=${w_pass}"
+						{
+							printf "set campusauth.netkeeper.enabled='1'\n"
+							printf "set campusauth.netkeeper.province=%s\n" "$(uci_sq "$w_prov")"
+							[ -n "$w_user" ] && printf "set campusauth.netkeeper.username=%s\n" "$(uci_sq "$w_user")"
+							[ -n "$w_pass" ] && printf "set campusauth.netkeeper.password=%s\n" "$(uci_sq "$w_pass")"
+							printf "commit campusauth\n"
+						} | uci -q batch
+						;;
+					*)
+						uci commit campusauth
 						;;
 				esac
-				uci commit campusauth
+				chmod 600 /etc/config/campusauth 2>/dev/null || true
 
 				if [ "$w_auth" = "netkeeper" ] || [ "$prev_nk" = "1" ] || [ "$(uci -q get network.wan.proto)" = "netkeeper" ]; then
 					/usr/bin/campusauth-ctl apply-netkeeper >/dev/null 2>&1

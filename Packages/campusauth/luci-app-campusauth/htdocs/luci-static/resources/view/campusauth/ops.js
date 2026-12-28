@@ -146,10 +146,12 @@ return view.extend({
 		o.inputtitle = _('立即发送测试通知');
 		o.inputstyle = 'apply';
 		o.onclick = function() {
-			return callTestNotify().then(function(r) {
-				ui.addNotification(null, E('p', r && r.ok
+			return m.save().then(function() {
+				return callTestNotify();
+			}).then(function(r) {
+				ui.addNotification(null, E('p', [r && r.ok
 					? ('测试推送发送成功（通道=' + r.channel + '，HTTP ' + r.http_code + '）！')
-					: ('测试推送失败：' + ((r && r.error) || '请检查配置与网络连接'))), r && r.ok ? 'info' : 'warning');
+					: ('测试推送失败：' + ((r && r.error) || '请检查配置与网络连接'))]), r && r.ok ? 'info' : 'warning');
 			});
 		};
 

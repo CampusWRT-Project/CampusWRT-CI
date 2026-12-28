@@ -82,20 +82,24 @@ do_wispr_login() {
 			;;
 	esac
 
-	local hdr="/tmp/campusauth/esurfing_hdr.txt"
-	local body="/tmp/campusauth/esurfing_body.txt"
+	local hdr="/tmp/campusauth/esurfing_hdr.$$"
+	local body="/tmp/campusauth/esurfing_body.$$"
+	local resp="/tmp/campusauth/esurfing_resp.$$"
 	local wan_dev="" iface_opt=""
 	network_flush_cache
 	network_get_device wan_dev "$iface"
+	ca_valid_http_url "$probe_url" || { log_msg "ERROR: invalid probe_url"; return 1; }
 	local code
 	if [ -n "$wan_dev" ]; then
-		code="$(curl -s --interface "$wan_dev" -D "$hdr" -o "$body" -w '%{http_code}' -A "$ua" --max-time 8 "$probe_url" 2>/dev/null || echo 000)"
+		code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -D "$hdr" -o "$body" -w '%{http_code}' -A "$ua" --max-time 8 -- "$probe_url" 2>/dev/null || true)"
 	else
-		code="$(curl -s -D "$hdr" -o "$body" -w '%{http_code}' -A "$ua" --max-time 8 "$probe_url" 2>/dev/null || echo 000)"
+		code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -D "$hdr" -o "$body" -w '%{http_code}' -A "$ua" --max-time 8 -- "$probe_url" 2>/dev/null || true)"
 	fi
+	[ -n "$code" ] || code="000"
 
 	if [ "$code" = "204" ]; then
 		log_msg "Online (HTTP 204)"
+		rm -f "$hdr" "$body" "$resp"
 		return 0
 	fi
 
@@ -105,12 +109,12 @@ do_wispr_login() {
 	fi
 
 	# Fetch portal XML if redirected
-	if [ -n "$loc" ]; then
+	if [ -n "$loc" ] && ca_valid_http_url "$loc"; then
 		log_msg "Portal redirect detected (${code}) -> ${loc}"
 		if [ -n "$wan_dev" ]; then
-			curl -s --interface "$wan_dev" -L -o "$body" -A "$ua" --max-time 8 "$loc" 2>/dev/null || true
+			curl -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -L --max-redirs 3 -o "$body" -A "$ua" --max-time 8 -- "$loc" 2>/dev/null || true
 		else
-			curl -s -L -o "$body" -A "$ua" --max-time 8 "$loc" 2>/dev/null || true
+			curl -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -L --max-redirs 3 -o "$body" -A "$ua" --max-time 8 -- "$loc" 2>/dev/null || true
 		fi
 	fi
 
@@ -119,42 +123,58 @@ do_wispr_login() {
 	if [ -z "$login_url" ]; then
 		if [ "$code" = "200" ] && ! grep -qi "WISPAccessGatewayParam\|LoginURL" "$body"; then
 			log_msg "Probe returned HTTP 200 without portal redirect (already online)"
+			rm -f "$hdr" "$body" "$resp"
 			return 0
 		fi
 		log_msg "No WISPr LoginURL found in response (HTTP ${code})"
+		rm -f "$hdr" "$body" "$resp"
+		return 1
+	fi
+	if ! ca_valid_http_url "$login_url"; then
+		log_msg "ERROR: rejected non-HTTP(S) LoginURL from portal XML"
+		rm -f "$hdr" "$body" "$resp"
 		return 1
 	fi
 
 	log_msg "Posting WISPr login (${profile}, dev=${wan_dev:-auto}, guid=${guid}) to ${login_url}"
-	local resp="/tmp/campusauth/esurfing_resp.txt"
+	# URL-encode and pass form fields via stdin (--data-binary @-) so password never appears in /proc/<pid>/cmdline.
+	local post_body
+	post_body="$(_u="$post_user" _p="$password" _s="$probe_url" _g="$guid" LC_ALL=C awk '
+	function enc(s,   i,n,c,o) {
+		o = ""; n = length(s)
+		for (i = 1; i <= n; i++) {
+			c = substr(s, i, 1)
+			if (c ~ /^[A-Za-z0-9._~-]$/) o = o c
+			else o = o sprintf("%%%02X", ord[c])
+		}
+		return o
+	}
+	BEGIN {
+		for (i = 1; i <= 255; i++) ord[sprintf("%c", i)] = i
+		printf "UserName=%s&Password=%s&button=Login&FNAME=0&OriginatingServer=%s&nkcguid=%s",
+			enc(ENVIRON["_u"]), enc(ENVIRON["_p"]), enc(ENVIRON["_s"]), enc(ENVIRON["_g"])
+	}')"
 	if [ -n "$wan_dev" ]; then
-		curl -s --interface "$wan_dev" -o "$resp" -A "$ua" --max-time 10 \
-			--data-urlencode "UserName=${post_user}" \
-			--data-urlencode "Password=${password}" \
-			--data-urlencode "button=Login" \
-			--data-urlencode "FNAME=0" \
-			--data-urlencode "OriginatingServer=${probe_url}" \
-			--data-urlencode "nkcguid=${guid}" \
-			"$login_url" 2>/dev/null || true
+		printf '%s' "$post_body" | curl -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -o "$resp" -A "$ua" --max-time 10 \
+			--data-binary @- -- "$login_url" 2>/dev/null || true
 	else
-		curl -s -o "$resp" -A "$ua" --max-time 10 \
-			--data-urlencode "UserName=${post_user}" \
-			--data-urlencode "Password=${password}" \
-			--data-urlencode "button=Login" \
-			--data-urlencode "FNAME=0" \
-			--data-urlencode "OriginatingServer=${probe_url}" \
-			--data-urlencode "nkcguid=${guid}" \
-			"$login_url" 2>/dev/null || true
+		printf '%s' "$post_body" | curl -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -o "$resp" -A "$ua" --max-time 10 \
+			--data-binary @- -- "$login_url" 2>/dev/null || true
 	fi
+	post_body=""
 
-	local rcode rmsg logoff_url
+	local rcode rmsg logoff_url ok=1
 	rcode="$(extract_xml_tag "ResponseCode" "$resp")"
 	rmsg="$(extract_xml_tag "ReplyMessage" "$resp")"
 	logoff_url="$(extract_xml_tag "LogoffURL" "$resp")"
-	[ -n "$logoff_url" ] && printf '%s\n' "$logoff_url" > /tmp/campusauth/esurfing_logoff_url
+	[ -n "$logoff_url" ] && ca_valid_http_url "$logoff_url" && printf '%s\n' "$logoff_url" > /tmp/campusauth/esurfing_logoff_url
 	log_msg "WISPr login result: ResponseCode=${rcode:-unknown} ReplyMessage=${rmsg:-none}"
 
-	[ "$rcode" = "50" ] || [ "$rcode" = "0" ] || grep -qi "success\|ok" "$resp"
+	if [ "$rcode" = "50" ] || [ "$rcode" = "0" ] || grep -qi "success\|ok" "$resp"; then
+		ok=0
+	fi
+	rm -f "$hdr" "$body" "$resp"
+	return "$ok"
 }
 
 # Handle Yunnan PPPoE prefix mode (adial_yn_pppoe equivalent)
@@ -165,8 +185,7 @@ if [ "$profile" = "yunnan_pppoe" ]; then
 		ESURFING_PASS="$password" /usr/bin/campus-switch-pppoe "$iface" "$prefixed_user" "" "pppoe" 20 || true
 		log_msg "Applied Yunnan ESurfing PPPoE prefix (!^B6EA) to ${iface}"
 	fi
-	[ "$ONCE" = "1" ] && exit 0
-	while true; do sleep "$interval"; done
+	exit 0
 fi
 
 # Handle Yunnan DHCP -> WISPr Auth -> PPPoE switch flow (switch_dhcp + switch_pppoe equivalent)
@@ -177,8 +196,7 @@ if [ "$profile" = "yunnan_dhcp_pppoe" ]; then
 	do_wispr_login || true
 	prefixed_user="!^B6EA${username}"
 	ESURFING_PASS="$password" /usr/bin/campus-switch-pppoe "$iface" "$prefixed_user" "" "pppoe" 25 || true
-	[ "$ONCE" = "1" ] && exit 0
-	while true; do sleep "$interval"; done
+	exit 0
 fi
 
 if [ "$ONCE" = "1" ]; then

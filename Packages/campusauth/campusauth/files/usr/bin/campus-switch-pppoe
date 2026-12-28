@@ -24,6 +24,7 @@ uci set "network.${IFACE}.proto=${PROTO}"
 uci set "network.${IFACE}.username=${USER}"
 uci set "network.${IFACE}.password=${PASS}"
 uci commit network
+chmod 600 /etc/config/network 2>/dev/null || true
 ifup "$IFACE" >/dev/null 2>&1 || true
 
 i=0

@@ -7,16 +7,21 @@ START=96
 STOP=10
 
 . /lib/functions.sh
+. /lib/campusauth/common.sh
 . /lib/campusauth/netsched.sh
 
 start_service() {
-	mkdir -m 0700 -p /tmp/campusauth
-	chmod 700 /tmp/campusauth 2>/dev/null || true
-	chmod 600 /etc/config/campusauth /etc/campusauth/dogcom.conf 2>/dev/null || true
+	ca_init_runtime
+	chmod 600 /etc/config/campusauth /etc/config/multidial /etc/config/wg_stun /etc/campusauth/dogcom.conf 2>/dev/null || true
 	config_load campusauth
 
 	# Sync cron schedules first (intentionally NOT cleared in stop_service so auto-ifdown keeps morning auto-ifup)
 	ca_apply_schedules
+
+	# Restore single-line multi-dial virtual interfaces on boot if enabled
+	if [ "$(uci -q get multidial.main.enabled 2>/dev/null)" = "1" ] && [ -x /usr/bin/multidial-ctl ]; then
+		/usr/bin/multidial-ctl boot >/dev/null 2>&1 &
+	fi
 
 	local en_mh en_mh2 en_me en_dr en_at en_es en_wl en_wl2 en_pr en_wd en_ps en_py
 	config_get_bool en_mh mentohust enabled 0
@@ -91,7 +96,7 @@ start_service() {
 	if [ "$en_pr" = "1" ]; then
 		/lib/campusauth/portalrelay.sh start >/dev/null 2>&1 &
 	else
-		/lib/campusauth/portalrelay.sh stop >/dev/null 2>&1 || true
+		/lib/campusauth/portalrelay.sh stop --keep-uci >/dev/null 2>&1 || true
 	fi
 
 	if [ "$en_wd" = "1" ]; then
@@ -117,7 +122,7 @@ start_service() {
 }
 
 stop_service() {
-	/lib/campusauth/portalrelay.sh stop >/dev/null 2>&1 || true
+	/lib/campusauth/portalrelay.sh stop --keep-uci >/dev/null 2>&1 || true
 	rm -f /tmp/campusauth/8021x_ok
 }
 

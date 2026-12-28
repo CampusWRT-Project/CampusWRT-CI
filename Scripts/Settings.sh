@@ -42,21 +42,21 @@ if [ "$WRT_THEME" != "bootstrap" ]; then
 	THEME_SQ="$(sh_sq_escape "$WRT_THEME")"
 	cat > ./package/base-files/files/etc/uci-defaults/99-campuswrt-theme <<EOF
 #!/bin/sh
-if [ -d '/www/luci-static/${THEME_SQ}' ]; then
+if [ -d '/www/luci-static/${THEME_SQ}' ] && [ ! -f /etc/campuswrt_theme_initialized ]; then
 	uci -q set luci.main.mediaurlbase='/luci-static/${THEME_SQ}'
 	uci -q commit luci
-fi
-if [ -f /etc/config/maofan ]; then
-	uci -q set maofan.main.auto_nat='0'
-	uci -q set maofan.main.wallpaper_mode='none'
-	uci -q set maofan.main.update_check='0'
-	cpu_cnt="\$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 2)"
-	case "\$cpu_cnt" in ''|*[!0-9]*) cpu_cnt=2 ;; esac
-	if [ "\$cpu_cnt" -le 2 ]; then
-		# Relax maofan conntrack polling from 3s -> 10s on dual-core routers (e.g. IPQ5018)
-		uci -q set maofan.main.interval='10'
+	if [ -f /etc/config/maofan ]; then
+		uci -q set maofan.main.auto_nat='0'
+		uci -q set maofan.main.wallpaper_mode='none'
+		uci -q set maofan.main.update_check='0'
+		cpu_cnt="\$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 2)"
+		case "\$cpu_cnt" in ''|*[!0-9]*) cpu_cnt=2 ;; esac
+		if [ "\$cpu_cnt" -le 2 ]; then
+			uci -q set maofan.main.interval='10'
+		fi
+		uci -q commit maofan
 	fi
-	uci -q commit maofan
+	touch /etc/campuswrt_theme_initialized
 fi
 # On dual-core routers, disable redundant nlbwmon when CampusQoS eBPF already tracks per-client stats
 cpu_cnt="\$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 2)"

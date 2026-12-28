@@ -103,11 +103,11 @@ return view.extend({
 				list.forEach(function(c) {
 					rows.push(E('tr', {}, [
 						E('td', {}, [
-							E('div', { 'style': 'font-weight:600;' }, c.hostname || _('未命名设备')),
-							E('div', { 'class': 'cw-mono', 'style': 'opacity:.72;font-size:11.5px;' }, c.ip || '-')
+							E('div', { 'style': 'font-weight:600;' }, [String(c.hostname || _('未命名设备'))]),
+							E('div', { 'class': 'cw-mono', 'style': 'opacity:.72;font-size:11.5px;' }, [String(c.ip || '-')])
 						]),
-						E('td', { 'class': 'cw-mono' }, c.mac || '-'),
-						E('td', { 'class': 'cw-mono', 'style': 'opacity:.8;max-width:200px;word-break:break-all;' }, c.vendor || '-'),
+						E('td', { 'class': 'cw-mono' }, [String(c.mac || '-')]),
+						E('td', { 'class': 'cw-mono', 'style': 'opacity:.8;max-width:200px;word-break:break-all;' }, [String(c.vendor || '-')]),
 						E('td', {}, clsPill(c.detected)),
 						E('td', { 'style': 'text-align:right;' }, E('div', { 'class': 'cw-btn-group', 'style': 'justify-content:flex-end;' }, [
 							E('button', { 'class': 'cbi-button cbi-button-apply cw-btn-xs', 'click': function() { quickQosVip(c); } }, _('QoS VIP')),

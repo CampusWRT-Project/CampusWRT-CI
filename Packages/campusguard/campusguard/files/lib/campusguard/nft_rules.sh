@@ -124,6 +124,7 @@ cg_apply_nft_rules() {
 	local ipv6_nat66="${28:-0}"
 	local block_stun="${29:-0}"
 	local nfq_fail_open="${30:-1}"
+	local ipid_enabled="${31:-$per_packet_l3}"
 	case "$flow_offload_min_bytes" in ''|*[!0-9]*) flow_offload_min_bytes=524288 ;; esac
 
 	local q_bypass=" bypass"
@@ -524,6 +525,8 @@ cg_apply_nft_rules() {
 		# 2. NAT PREROUTING: DNS & NTP hijack (no TCP proxy REDIRECT needed — UARF operates via NFQUEUE!)
 		echo "    chain prerouting_nat {"
 		echo "        type nat hook prerouting priority dstnat - 30; policy accept;"
+		# Honor PortalRelay per-client bypass mark (set in campusauth_relay at filter dstnat - 40)
+		echo "        meta mark & 0x000fffff == 0x200cf return"
 		if [ "$dns_hijack" = "1" ]; then
 			echo "        iifname ${lan_in_expr} udp dport 53 redirect to :53"
 		fi
@@ -547,6 +550,7 @@ cg_apply_nft_rules() {
 		# 3. INPUT guard: force LAN DNS onto UDP/53 -> local dnsmasq/DoH
 		echo "    chain input_guard {"
 		echo "        type filter hook input priority filter - 5; policy accept;"
+		echo "        meta mark & 0x000fffff == 0x200cf return"
 		if [ "$dns_block_tcp53" = "1" ]; then
 			echo "        iifname ${lan_in_expr} tcp dport 53 reject with tcp reset"
 		fi
@@ -699,8 +703,8 @@ cg_apply_nft_rules() {
 			# Empty TCP ACK bypass stamped by uarf-ebpf (very high hit rate on download streams!)
 			echo "        meta l4proto tcp ct direction original meta mark & 0x000fffff == 0x2002e meta mark set meta mark & 0xfff00000 counter return comment \"cg_ebpf_fast\""
 			# Sync eBPF TC fast-path UA marks while preserving upper 12 bits (CampusMWAN 0xfc000000 + QoS media 0x01000000)
-			echo "        meta l4proto tcp ct direction original meta mark & 0x000fffff == 0x2002c ct mark set ct mark & 0xfc000000 | 44 meta mark set meta mark & 0xfff00000 counter return comment \"cg_ebpf_ua\""
-			echo "        meta l4proto tcp ct direction original meta mark & 0x000fffff == 0x2002d ct mark set ct mark & 0xfc000000 | 44 meta mark set meta mark & 0xfff00000 counter return comment \"cg_ebpf_ua\""
+			echo "        meta l4proto tcp ct direction original meta mark & 0x000fffff == 0x2002c ct mark set ct mark & 0xfff00000 | 44 meta mark set meta mark & 0xfff00000 counter return comment \"cg_ebpf_ua\""
+			echo "        meta l4proto tcp ct direction original meta mark & 0x000fffff == 0x2002d ct mark set ct mark & 0xfff00000 | 44 meta mark set meta mark & 0xfff00000 counter return comment \"cg_ebpf_ua\""
 			if [ "$desync_inject" = "1" ]; then
 				echo "        ct direction reply iifname ${non_wan_out} return"
 				echo "        ct direction reply ip saddr { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15 } return"

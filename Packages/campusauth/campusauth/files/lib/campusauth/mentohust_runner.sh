@@ -56,6 +56,18 @@ config_get data_dir mentohust data_dir "/etc/mentohust/"
 username="$(ca_sanitize_line "$username")"
 password="$(ca_sanitize_line "$password")"
 data_dir="$(ca_sanitize_line "$data_dir")"
+version="$(ca_sanitize_line "$version")"
+ca_valid_ipv4 "$ip" || ip="0.0.0.0"
+ca_valid_ipv4 "$mask" || mask="0.0.0.0"
+ca_valid_ipv4 "$gateway" || gateway="0.0.0.0"
+ca_valid_ipv4 "$dns" || dns="0.0.0.0"
+ca_valid_ipv4 "$ping_host" || ping_host="0.0.0.0"
+case "$timeout" in ''|*[!0-9]*) timeout="8" ;; esac
+case "$echo_interval" in ''|*[!0-9]*) echo_interval="30" ;; esac
+case "$restart_wait" in ''|*[!0-9]*) restart_wait="15" ;; esac
+case "$max_fail" in ''|*[!0-9]*) max_fail="0" ;; esac
+case "$start_mode" in ''|*[!0-9]*) start_mode="0" ;; esac
+case "$dhcp_mode" in ''|*[!0-9]*) dhcp_mode="0" ;; esac
 case "$iface" in
 	''|*[!A-Za-z0-9_.-]*) iface="wan" ;;
 esac
@@ -108,6 +120,8 @@ dhcpscript=/usr/bin/renewip ${iface}
 EOF
 	)
 
+	log_lines=0
+	[ -f "$LOG" ] && log_lines="$(wc -l < "$LOG" 2>/dev/null || echo 0)"
 	log_msg "Starting mentohust on ${nic} (iface=${iface}, dhcp_mode=${dhcp_mode}, start_mode=${start_mode})"
 	mentohust -C"$CONF" >> "$LOG" 2>&1 &
 	MH_PID=$!
@@ -116,14 +130,13 @@ EOF
 			waited_ok=0
 			while [ "$waited_ok" -lt 20 ]; do
 				kill -0 "$MH_PID" 2>/dev/null || exit 0
-				if tail -n 30 "$LOG" 2>/dev/null | grep -qiE '认证成功|发送心跳包|keep.*alive|authenticated|online'; then
+				if tail -n "+$((log_lines + 1))" "$LOG" 2>/dev/null | grep -qiE '认证成功|发送心跳包|keep.*alive|authenticated|online'; then
 					touch /tmp/campusauth/8021x_ok
 					exit 0
 				fi
 				sleep 1
 				waited_ok=$((waited_ok + 1))
 			done
-			kill -0 "$MH_PID" 2>/dev/null && touch /tmp/campusauth/8021x_ok
 		) &
 	fi
 	wait "$MH_PID" || true

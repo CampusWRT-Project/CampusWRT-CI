@@ -5,9 +5,10 @@
 
 . /lib/functions.sh
 . /lib/functions/network.sh
+. /lib/campusauth/common.sh
 
 json_esc() {
-	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\r//g' -e 's/\t/ /g' | tr '\n' ' '
+	ca_json_esc "$1"
 }
 
 IFACE="${1:-wan}"
@@ -25,15 +26,31 @@ EOF
 	exit 0
 fi
 
+ca_init_runtime
 TMPDIR="/tmp/campusauth"
-mkdir -p "$TMPDIR"
 HDR="${TMPDIR}/detect_hdr.$$"
 BODY="${TMPDIR}/detect_body.$$"
 BODY2="${TMPDIR}/detect_body2.$$"
 trap 'rm -f "$HDR" "$BODY" "$BODY2"' EXIT INT TERM
 
 UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
-CODE="$(curl -s --interface "$WAN_DEV" -D "$HDR" -o "$BODY" -w '%{http_code}' -A "$UA" --max-time 4 "http://connect.rom.miui.com/generate_204" 2>/dev/null || echo 000)"
+CODE="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -D "$HDR" -o "$BODY" -w '%{http_code}' -A "$UA" --connect-timeout 3 --max-time 4 "http://connect.rom.miui.com/generate_204" 2>/dev/null || true)"
+[ -n "$CODE" ] || CODE="000"
+
+# Zero-DNS fallback: before campus login, local DoH (https-dns-proxy) is often blocked by the portal,
+# causing domain probes to return 000. Probing a raw public IPv4 triggers HTTP portal hijacking without DNS.
+if [ "$CODE" = "000" ]; then
+	CODE="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -D "$HDR" -o "$BODY" -w '%{http_code}' -A "$UA" --connect-timeout 2 --max-time 3 "http://1.1.1.1/" 2>/dev/null || true)"
+	[ -n "$CODE" ] || CODE="000"
+	case "$CODE" in
+		301|302|303|307|308)
+			_fb_loc="$(grep -i '^Location:' "$HDR" | head -n 1 | sed 's/^[Ll]ocation:[[:space:]]*//; s/\r$//')"
+			case "$_fb_loc" in
+				https://1.1.1.1*|https://one.one.one.one*) CODE="000" ;;
+			esac
+			;;
+	esac
+fi
 
 if [ "$CODE" = "204" ]; then
 	cat <<EOF
@@ -62,8 +79,8 @@ if [ -z "$REDIR" ] && [ -s "$BODY" ]; then
 	REDIR="$(sed -n "s/.*[Uu][Rr][Ll]=\([^'\">[:space:]]*\).*/\1/p" "$BODY" | head -n 1)"
 fi
 
-if [ -n "$REDIR" ]; then
-	curl -s --interface "$WAN_DEV" -L --max-redirs 2 -m 4 -A "$UA" "$REDIR" 2>/dev/null | head -c 32768 > "$BODY2" || true
+if [ -n "$REDIR" ] && ca_valid_http_url "$REDIR"; then
+	curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -L --max-redirs 2 -m 4 -A "$UA" -- "$REDIR" 2>/dev/null | head -c 32768 > "$BODY2" || true
 fi
 
 SAMPLE="$(printf '%s\n' "$REDIR"; head -c 16384 "$BODY" 2>/dev/null; head -c 16384 "$BODY2" 2>/dev/null)"
@@ -105,8 +122,11 @@ elif printf '%s' "$SAMPLE" | grep -qiE 'drcom/login|0MKKey|DDDDD|Dr\.COM|dr1003'
 	LABEL="Dr.COM 城市热点网页认证"
 	REC_TAB="weblogin"
 	PRESET="drcom_web"
-	LOGIN_URL="${ORIGIN:+${ORIGIN}/drcom/login?callback=dr1003&DDDDD={{USER}}&upass={{PASS}}&0MKKey=123456&R1=0&R3=0&R6=0&para=00&v6ip=}"
-	[ -n "$LOGIN_URL" ] || LOGIN_URL="$REDIR"
+	if [ -n "$ORIGIN" ]; then
+		LOGIN_URL="${ORIGIN}/drcom/login?callback=dr1003&DDDDD={{USER}}&upass={{PASS}}&0MKKey=123456&R1=0&R3=0&R6=0&para=00&v6ip="
+	else
+		LOGIN_URL="$REDIR"
+	fi
 	HINT="检测到 Dr.COM 网页认证特征，已生成标准登录模板；若学校要求专用客户端也可切换到 Dr.COM (DogCom) 标签页。"
 elif printf '%s' "$SAMPLE" | grep -qiE 'WISPAccessGatewayParam|<LoginURL>'; then
 	DETECTED="wispr"

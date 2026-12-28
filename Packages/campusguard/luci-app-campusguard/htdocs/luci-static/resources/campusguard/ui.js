@@ -65,7 +65,7 @@ return baseclass.extend({
 		var children = [];
 		if (dot !== false)
 			children.push(E('span', { 'class': 'cw-dot' }));
-		children.push(E('span', {}, text));
+		children.push(E('span', {}, [String(text ?? '')]));
 		return E('span', { 'class': 'cw-pill ' + (tone || 'muted') }, children);
 	},
 
@@ -77,13 +77,13 @@ return baseclass.extend({
 			warn: '#f59e0b',
 			err: '#ef4444'
 		};
-		var hd = [E('span', {}, label)];
+		var hd = [E('span', {}, [String(label ?? '')])];
 		if (badgeText)
 			hd.push(this.pill(tone || 'info', badgeText, false));
 		return E('div', { 'class': 'cw-card' }, [
 			E('div', { 'class': 'cw-kpi-label' }, hd),
-			E('div', { 'class': 'cw-kpi-val', 'style': colorMap[tone] ? ('color:' + colorMap[tone]) : '' }, value),
-			sub ? E('div', { 'class': 'cw-kpi-sub' }, sub) : ''
+			E('div', { 'class': 'cw-kpi-val', 'style': colorMap[tone] ? ('color:' + colorMap[tone]) : '' }, [String(value ?? '')]),
+			sub ? E('div', { 'class': 'cw-kpi-sub' }, [String(sub)]) : ''
 		]);
 	}
 });

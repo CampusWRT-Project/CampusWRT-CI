@@ -18,6 +18,9 @@ for iface in wan_mb wan2 wwan wan; do
 		ifdown "$iface" >/dev/null 2>&1 || true
 	fi
 done
+if [ "$(uci -q get multidial.main.enabled 2>/dev/null)" = "1" ] && [ -x /usr/bin/multidial-ctl ]; then
+	/usr/bin/multidial-ctl stop >/dev/null 2>&1 || true
+fi
 
 log_msg "Completed scheduled/manual WAN disconnect"
 exit 0

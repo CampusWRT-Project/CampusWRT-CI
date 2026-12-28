@@ -318,9 +318,9 @@ return view.extend({
 			var dev = it.host ? (it.host + ' (' + it.ip + ')') : it.ip;
 			var roleCls = it.role === 'MB' ? 'cg-tag mb' : 'cg-tag pc';
 			frag.appendChild(E('tr', {}, [
-				E('td', { 'class': 'cg-mono', 'style': 'white-space:nowrap;' }, dev),
-				E('td', {}, E('span', { 'class': roleCls }, it.role || 'PC')),
-				E('td', { 'class': 'cg-mono' }, it.ua),
+				E('td', { 'class': 'cg-mono', 'style': 'white-space:nowrap;' }, [String(dev)]),
+				E('td', {}, E('span', { 'class': roleCls }, [String(it.role || 'PC')])),
+				E('td', { 'class': 'cg-mono' }, [String(it.ua || '')]),
 				E('td', { 'class': 'cg-mono', 'style': 'text-align:right;font-weight:700;color:#10b981;' }, fmtNum(it.hits)),
 				E('td', { 'style': 'white-space:nowrap;opacity:.75;text-align:right;' }, fmtAgo(it.last_seen, now))
 			]));

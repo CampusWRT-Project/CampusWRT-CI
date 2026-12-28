@@ -100,6 +100,26 @@ cg_apply_dns_rules() {
 					p_boot="$(uci -q get campusguard.main.doh_primary_bootstrap || echo 223.5.5.5,223.6.6.6)"
 					s_url="$(uci -q get campusguard.main.doh_secondary_url || true)"
 					s_boot="$(uci -q get campusguard.main.doh_secondary_bootstrap || true)"
+					case "$p_url" in
+						https://*)
+							case "$p_url" in *\'*|*\"*|*' '*|*$(printf '\r')*|*'
+'*) p_url="https://223.5.5.5/dns-query" ;; esac
+							;;
+						*) p_url="https://223.5.5.5/dns-query" ;;
+					esac
+					printf '%s' "$p_boot" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}(,([0-9]{1,3}\.){3}[0-9]{1,3})*$' || p_boot="223.5.5.5,223.6.6.6"
+					if [ -n "$s_url" ]; then
+						case "$s_url" in
+							https://*)
+								case "$s_url" in *\'*|*\"*|*' '*|*$(printf '\r')*|*'
+'*) s_url="" ;; esac
+								;;
+							*) s_url="" ;;
+						esac
+					fi
+					if [ -n "$s_boot" ]; then
+						printf '%s' "$s_boot" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}(,([0-9]{1,3}\.){3}[0-9]{1,3})*$' || s_boot=""
+					fi
 					[ -n "$p_url" ] || p_url="https://223.5.5.5/dns-query"
 					[ -n "$p_boot" ] || p_boot="223.5.5.5,223.6.6.6"
 					;;

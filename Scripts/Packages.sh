@@ -30,7 +30,7 @@ LOOKUP_LOCK_COMMIT() {
 	local target_branch="$2"
 	local r b s
 	[ -f "$DEPS_LOCK" ] || return 0
-	while read -r r b s _; do
+	while read -r r b s _ || [ -n "${r:-}" ]; do
 		[[ -z "${r:-}" || "$r" == \#* ]] && continue
 		if [ "$r" = "$target_repo" ] && [ "$b" = "$target_branch" ]; then
 			printf '%s' "$s"
@@ -98,6 +98,11 @@ UPDATE_PACKAGE() {
 		PKG_COMMIT="${!ov_raw_var}"
 	elif [ -z "$PKG_COMMIT" ]; then
 		PKG_COMMIT="$(LOOKUP_LOCK_COMMIT "$PKG_REPO" "$PKG_BRANCH")"
+	fi
+
+	if [ -f "$DEPS_LOCK" ] && [ -z "$PKG_COMMIT" ] && [ "${ALLOW_UNLOCKED_DEPS:-0}" != "1" ]; then
+		echo "ERROR: missing pinned commit for $PKG_REPO ($PKG_BRANCH) in $DEPS_LOCK (set ALLOW_UNLOCKED_DEPS=1 to override)" >&2
+		return 1
 	fi
 
 	if [ -n "$PKG_COMMIT" ] && [[ ! "$PKG_COMMIT" =~ ^[0-9a-fA-F]{40}$ ]]; then

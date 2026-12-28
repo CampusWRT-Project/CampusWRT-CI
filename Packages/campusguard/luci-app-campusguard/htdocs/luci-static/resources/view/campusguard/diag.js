@@ -99,9 +99,9 @@ return view.extend({
 			} else {
 				steps.forEach(function(it) {
 					rows.push(E('tr', {}, [
-						E('td', { 'style': 'font-weight:600;white-space:nowrap;' }, it.name || it.id),
+						E('td', { 'style': 'font-weight:600;white-space:nowrap;' }, [String(it.name || it.id)]),
 						E('td', { 'style': 'width:90px;' }, stepPill(it.status)),
-						E('td', { 'class': 'cw-mono', 'style': 'opacity:.88;' }, it.detail || '')
+						E('td', { 'class': 'cw-mono', 'style': 'opacity:.88;' }, [String(it.detail || '')])
 					]));
 				});
 			}
@@ -159,7 +159,7 @@ return view.extend({
 				auditTrapBanner.style.display = '';
 				auditTrapBanner.innerHTML = '';
 				auditTrapBanner.appendChild(E('div', { 'style': 'display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;' }, [
-					E('span', {}, '⚠ 检测到硬件卸载旁路陷阱：' + (res.offload_issues || []).join('、') + '（可能绕过 eBPF/NFQUEUE 导致校园网检测特征漏出）'),
+					E('span', {}, ['⚠ 检测到硬件卸载旁路陷阱：' + (res.offload_issues || []).join('、') + '（可能绕过 eBPF/NFQUEUE 导致校园网检测特征漏出）']),
 					E('button', {
 						'type': 'button',
 						'class': 'cbi-button cbi-button-negative',
@@ -176,10 +176,10 @@ return view.extend({
 
 			var rows = (res.checks || []).map(function(it) {
 				return E('tr', {}, [
-					E('td', { 'style': 'font-weight:600;white-space:nowrap;' }, it.name || it.id),
+					E('td', { 'style': 'font-weight:600;white-space:nowrap;' }, [String(it.name || it.id)]),
 					E('td', { 'style': 'width:86px;' }, stepPill(it.status)),
-					E('td', { 'style': 'width:68px;text-align:center;' }, it.penalty > 0 ? ('-' + it.penalty) : '满分'),
-					E('td', { 'class': 'cw-mono', 'style': 'opacity:.88;' }, it.detail || '')
+					E('td', { 'style': 'width:68px;text-align:center;' }, [it.penalty > 0 ? ('-' + it.penalty) : '满分']),
+					E('td', { 'class': 'cw-mono', 'style': 'opacity:.88;' }, [String(it.detail || '')])
 				]);
 			});
 			auditTableHost.innerHTML = '';

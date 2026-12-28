@@ -114,17 +114,9 @@ render_tpl() {
 	p_enc="$(url_encode "$password")"
 	q_enc="$(url_encode "$QUERY")"
 	r_enc="$(url_encode "$REDIRECT_URL")"
-	awk \
-		-v u="$u_enc" \
-		-v p="$p_enc" \
-		-v ru="$username" \
-		-v rp="$password" \
-		-v ip="$WAN_IP" \
-		-v mac="$WAN_MAC" \
-		-v rurl="$REDIRECT_URL" \
-		-v rurl_enc="$r_enc" \
-		-v qry="$QUERY" \
-		-v qry_enc="$q_enc" '
+	_u="$u_enc" _p="$p_enc" _ru="$username" _rp="$password" \
+	_ip="$WAN_IP" _mac="$WAN_MAC" _rurl="$REDIRECT_URL" _rurl_enc="$r_enc" \
+	_qry="$QUERY" _qry_enc="$q_enc" awk '
 	function repl(str, key, val,   out, idx, klen) {
 		klen = length(key)
 		out = ""
@@ -136,22 +128,83 @@ render_tpl() {
 	}
 	{
 		s = $0
-		s = repl(s, "{{USER_ENC}}", u)
-		s = repl(s, "{{PASS_ENC}}", p)
-		s = repl(s, "{{RAW_USER}}", ru)
-		s = repl(s, "{{RAW_PASS}}", rp)
-		s = repl(s, "{{USER}}", u)
-		s = repl(s, "{{PASS}}", p)
-		s = repl(s, "{{WAN_IP}}", ip)
-		s = repl(s, "{{WAN_MAC}}", mac)
-		s = repl(s, "{{REDIRECT_URL_ENC}}", rurl_enc)
-		s = repl(s, "{{REDIRECT_URL}}", rurl)
-		s = repl(s, "{{QUERY_ENC}}", qry_enc)
-		s = repl(s, "{{QUERY}}", qry)
+		s = repl(s, "{{USER_ENC}}", ENVIRON["_u"])
+		s = repl(s, "{{PASS_ENC}}", ENVIRON["_p"])
+		s = repl(s, "{{RAW_USER}}", ENVIRON["_ru"])
+		s = repl(s, "{{RAW_PASS}}", ENVIRON["_rp"])
+		s = repl(s, "{{USER}}", ENVIRON["_u"])
+		s = repl(s, "{{PASS}}", ENVIRON["_p"])
+		s = repl(s, "{{WAN_IP}}", ENVIRON["_ip"])
+		s = repl(s, "{{WAN_MAC}}", ENVIRON["_mac"])
+		s = repl(s, "{{REDIRECT_URL_ENC}}", ENVIRON["_rurl_enc"])
+		s = repl(s, "{{REDIRECT_URL}}", ENVIRON["_rurl"])
+		s = repl(s, "{{QUERY_ENC}}", ENVIRON["_qry_enc"])
+		s = repl(s, "{{QUERY}}", ENVIRON["_qry"])
 		printf "%s", s
 	}' <<EOF
 $1
 EOF
+}
+
+# Normalize user-supplied bare host/IP (e.g. "10.251.251.250" -> "http://10.251.251.250")
+# while leaving scheme-bearing URLs intact so ca_valid_http_url still rejects non-HTTP schemes.
+normalize_http_url() {
+	local u="$1"
+	[ -n "$u" ] || return 0
+	case "$u" in
+		*://*) printf '%s' "$u" ;;
+		[A-Za-z0-9]*) printf 'http://%s' "$u" ;;
+		*) printf '%s' "$u" ;;
+	esac
+}
+
+extract_origin() {
+	printf '%s' "$1" | sed -n 's#^\(https\{0,1\}://[^/?#]*\).*#\1#p'
+}
+
+is_bare_origin_url() {
+	local u="$1" rest
+	case "$u" in
+		http://*|https://*) rest="${u#*://}" ;;
+		*) return 1 ;;
+	esac
+	case "$rest" in
+		""|/*|*\?*|*\#*) return 1 ;;
+		*/*) [ -z "${rest#*/}" ] && return 0 || return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+build_drcom_url() {
+	local raw_url="$1" ua_str="$2" redir="$3"
+	local r6="0" ttype="1" tpl origin
+	case "$ua_str" in
+		*Android*|*Mobile*|*iPhone*|*iPad*) r6="1"; ttype="2" ;;
+	esac
+	tpl="$(normalize_http_url "$raw_url")"
+	if [ -z "$tpl" ]; then
+		origin="$(extract_origin "$redir")"
+		[ -n "$origin" ] || origin="http://10.0.0.1"
+		tpl="${origin}/drcom/login?callback=dr1003&DDDDD={{USER}}&upass={{PASS}}&0MKKey=123456&R1=0&R3=0&R6=${r6}&para=00&v6ip=&terminal_type=${ttype}&lang=zh-cn"
+	elif is_bare_origin_url "$tpl"; then
+		origin="${tpl%/}"
+		tpl="${origin}/drcom/login?callback=dr1003&DDDDD={{USER}}&upass={{PASS}}&0MKKey=123456&R1=0&R3=0&R6=${r6}&para=00&v6ip=&terminal_type=${ttype}&lang=zh-cn"
+	else
+		# When sharing a single detected /drcom/login URL across PC + Mobile lines (e.g. multidial both mode),
+		# adapt default R6=0 and missing terminal_type to match the line's terminal role.
+		case "$tpl" in
+			*/drcom/login\?*)
+				if [ "$r6" = "1" ]; then
+					tpl="$(printf '%s' "$tpl" | sed -E 's/([?&])R6=0(&|$)/\1R6=1\2/')"
+				fi
+				case "$tpl" in
+					*terminal_type=*) ;;
+					*) tpl="${tpl}&terminal_type=${ttype}" ;;
+				esac
+				;;
+		esac
+	fi
+	printf '%s' "$tpl"
 }
 
 do_srun4k_login() {
@@ -160,7 +213,8 @@ do_srun4k_login() {
 	local origin ac_id="$srun_ac_id"
 
 	[ -n "$base_url" ] || base_url="$REDIRECT_URL"
-	origin="$(printf '%s' "$base_url" | sed -n 's#^\(https\{0,1\}://[^/?]*\).*#\1#p')"
+	base_url="$(normalize_http_url "$base_url")"
+	origin="$(extract_origin "$base_url")"
 	if [ -z "$origin" ]; then
 		log_msg "ERROR: Srun 4K requires portal URL (e.g. http://10.0.0.55) in login_url or 302 redirect"
 		return 1
@@ -185,12 +239,13 @@ do_srun4k_login() {
 	u_enc="$(url_encode "$username")"
 
 	local chal_url="${origin}/cgi-bin/get_challenge?callback=jQuery1124001&username=${u_enc}&ip=${WAN_IP}&_=${ts}000"
-	curl -s --interface "$WAN_DEV" -m 8 -A "$ua" -o "$chal_file" "$chal_url" 2>/dev/null || return 1
+	ca_valid_http_url "$origin" || { log_msg "ERROR: invalid Srun origin"; return 1; }
+	curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 8 -A "$ua" -o "$chal_file" -- "$chal_url" 2>/dev/null || return 1
 
 	local token srv_ip
 	token="$(sed -n 's/.*"challenge"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$chal_file" | head -n 1)"
 	srv_ip="$(sed -n 's/.*"client_ip"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$chal_file" | head -n 1)"
-	[ -n "$srv_ip" ] || srv_ip="$WAN_IP"
+	ca_valid_ipv4 "$srv_ip" || srv_ip="$WAN_IP"
 	if [ -z "$token" ]; then
 		log_msg "ERROR: Srun 4K get_challenge did not return token: $(head -c 140 "$chal_file" | tr '\r\n' ' ')"
 		return 1
@@ -207,7 +262,7 @@ do_srun4k_login() {
 	info_enc="$(url_encode "$info")"
 
 	local portal_url="${origin}/cgi-bin/srun_portal?callback=jQuery1124001&action=login&username=${u_enc}&password=%7BMD5%7D${hmd5}&os=${os_name}&name=${dev_name}&double_stack=0&chksum=${chksum}&info=${info_enc}&ac_id=${ac_id}&ip=${srv_ip}&n=200&type=1&_=${ts}001"
-	curl -s --interface "$WAN_DEV" -m 10 -A "$ua" -o "$resp_file" "$portal_url" 2>/dev/null || return 1
+	curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" -o "$resp_file" -- "$portal_url" 2>/dev/null || return 1
 	log_msg "Srun 4K ({SRBX1}) response (ac_id=${ac_id}, ip=${srv_ip}): $(head -c 180 "$resp_file" | tr '\r\n' ' ')"
 	grep -qiE '"error"[[:space:]]*:[[:space:]]*"ok"|"res"[[:space:]]*:[[:space:]]*"ok"|login_ok|suc_msg' "$resp_file"
 }
@@ -236,7 +291,9 @@ do_login() {
 
 	# Bind probe strictly to this WAN interface so dual-WAN (Wired + Campus Wi-Fi) checks each link independently
 	local code
-	code="$(curl -s --interface "$WAN_DEV" -D "$hdr" -o "$pbody" -w '%{http_code}' -A "$ua" --max-time 5 "$check_url" 2>/dev/null || echo 000)"
+	ca_valid_http_url "$check_url" || { log_msg "ERROR: invalid check_url"; return 1; }
+	code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -D "$hdr" -o "$pbody" -w '%{http_code}' -A "$ua" --max-time 5 -- "$check_url" 2>/dev/null || true)"
+	[ -n "$code" ] || code="000"
 	if [ "$code" = "204" ] && [ "$ONCE" != "1" ]; then
 		return 0
 	fi
@@ -271,23 +328,36 @@ do_login() {
 			;;
 		drcom_web)
 			local tpl target
-			tpl="$login_url"
-			[ -n "$tpl" ] || tpl='http://10.0.0.1/drcom/login?callback=dr1003&DDDDD={{USER}}&upass={{PASS}}&0MKKey=123456&R1=0&R3=0&R6=0&para=00&v6ip='
+			tpl="$(build_drcom_url "$login_url" "$ua" "$REDIRECT_URL")"
 			target="$(render_tpl "$tpl")"
-			lcode="$(curl -s --interface "$WAN_DEV" -m 10 -A "$ua" -o "$resp" -w '%{http_code}' "$target" 2>/dev/null || echo 000)"
+			ca_valid_http_url "$target" || { log_msg "ERROR: invalid drcom_web URL"; return 1; }
+			lcode="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" -o "$resp" -w '%{http_code}' -- "$target" 2>/dev/null || true)"
+			[ -n "$lcode" ] || lcode="000"
 			log_msg "Dr.COM Web response (HTTP ${lcode}): $(head -c 160 "$resp" | tr '\r\n' ' ')"
 			case "$lcode" in 2??|3??) ;; *) return 1 ;; esac
-			if grep -qiE '"result"[[:space:]]*:[[:space:]]*0|"ret_code"[[:space:]]*:[[:space:]]*[^0]|password error|认证失败|密码错误' "$resp" 2>/dev/null; then
+			if grep -qiE '"result"[[:space:]]*:[[:space:]]*0|"ret_code"[[:space:]]*:[[:space:]]*[^0]|Dr\.COMWebLoginID_[02]\.htm|password error|认证失败|密码错误|账号不存在|余额不足|在线数.*上限|超过.*终端' "$resp" 2>/dev/null; then
+				return 1
+			fi
+			if grep -qiE '<form[^>]*' "$resp" 2>/dev/null && grep -qiE 'name=["'\'']?(DDDDD|upass)["'\'']?' "$resp" 2>/dev/null; then
 				return 1
 			fi
 			;;
 		ruijie_eportal)
-			local target dtpl data
-			target="$(render_tpl "$login_url")"
+			local tpl target origin dtpl data
+			tpl="$(normalize_http_url "$login_url")"
+			if [ -z "$tpl" ]; then
+				origin="$(extract_origin "$REDIRECT_URL")"
+				[ -n "$origin" ] && tpl="${origin}/eportal/InterFace.do?method=login"
+			elif is_bare_origin_url "$tpl"; then
+				tpl="${tpl%/}/eportal/InterFace.do?method=login"
+			fi
+			target="$(render_tpl "$tpl")"
+			ca_valid_http_url "$target" || { log_msg "ERROR: invalid ruijie_eportal URL"; return 1; }
 			dtpl="$post_data"
 			[ -n "$dtpl" ] || dtpl='userId={{USER}}&password={{PASS}}&service=&queryString={{QUERY_ENC}}&operatorPwd=&operatorUserId=&validcode=&passwordEncrypt=false'
 			data="$(render_tpl "$dtpl")"
-			lcode="$(curl -s --interface "$WAN_DEV" -m 10 -A "$ua" -X POST -d "$data" -o "$resp" -w '%{http_code}' "$target" 2>/dev/null || echo 000)"
+			lcode="$(printf '%s' "$data" | curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" -X POST --data-binary @- -o "$resp" -w '%{http_code}' -- "$target" 2>/dev/null || true)"
+			[ -n "$lcode" ] || lcode="000"
 			log_msg "Ruijie ePortal response (HTTP ${lcode}): $(head -c 160 "$resp" | tr '\r\n' ' ')"
 			case "$lcode" in 2??|3??) ;; *) return 1 ;; esac
 			if grep -qiE '"result"[[:space:]]*:[[:space:]]*"fail"|password error|认证失败|密码错误' "$resp" 2>/dev/null; then
@@ -301,10 +371,12 @@ do_login() {
 		srun)
 			local target dtpl data
 			target="$(render_tpl "$login_url")"
+			ca_valid_http_url "$target" || { log_msg "ERROR: invalid srun URL"; return 1; }
 			dtpl="$post_data"
 			[ -n "$dtpl" ] || dtpl='action=login&username={{USER}}&password={{PASS}}&ac_id=1&ip={{WAN_IP}}'
 			data="$(render_tpl "$dtpl")"
-			lcode="$(curl -s --interface "$WAN_DEV" -m 10 -A "$ua" -X POST -d "$data" -o "$resp" -w '%{http_code}' "$target" 2>/dev/null || echo 000)"
+			lcode="$(printf '%s' "$data" | curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" -X POST --data-binary @- -o "$resp" -w '%{http_code}' -- "$target" 2>/dev/null || true)"
+			[ -n "$lcode" ] || lcode="000"
 			log_msg "Srun Portal response (HTTP ${lcode}): $(head -c 160 "$resp" | tr '\r\n' ' ')"
 			case "$lcode" in 2??|3??) ;; *) return 1 ;; esac
 			if grep -qiE '"error"[[:space:]]*:[[:space:]]*"[^o]|password error|认证失败|密码错误' "$resp" 2>/dev/null; then
@@ -319,16 +391,18 @@ do_login() {
 			local target data
 			target="$(render_tpl "$login_url")"
 			data="$(render_tpl "$post_data")"
-			[ -n "$target" ] || { log_msg "ERROR: login_url is empty"; return 1; }
-			lcode="$(curl -s --interface "$WAN_DEV" -m 10 -A "$ua" ${extra_headers:+-H "$extra_headers"} -X POST -d "$data" -o "$resp" -w '%{http_code}' "$target" 2>/dev/null || echo 000)"
+			ca_valid_http_url "$target" || { log_msg "ERROR: login_url is empty or invalid"; return 1; }
+			lcode="$(printf '%s' "$data" | curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" ${extra_headers:+-H "$extra_headers"} -X POST --data-binary @- -o "$resp" -w '%{http_code}' -- "$target" 2>/dev/null || true)"
+			[ -n "$lcode" ] || lcode="000"
 			log_msg "POST login response (HTTP ${lcode}): $(head -c 160 "$resp" | tr '\r\n' ' ')"
 			case "$lcode" in 2??|3??) ;; *) return 1 ;; esac
 			;;
 		generic_get|*)
 			local target
 			target="$(render_tpl "$login_url")"
-			[ -n "$target" ] || { log_msg "ERROR: login_url is empty"; return 1; }
-			lcode="$(curl -s --interface "$WAN_DEV" -m 10 -A "$ua" ${extra_headers:+-H "$extra_headers"} -o "$resp" -w '%{http_code}' "$target" 2>/dev/null || echo 000)"
+			ca_valid_http_url "$target" || { log_msg "ERROR: login_url is empty or invalid"; return 1; }
+			lcode="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" ${extra_headers:+-H "$extra_headers"} -o "$resp" -w '%{http_code}' -- "$target" 2>/dev/null || true)"
+			[ -n "$lcode" ] || lcode="000"
 			log_msg "GET login response (HTTP ${lcode}): $(head -c 160 "$resp" | tr '\r\n' ' ')"
 			case "$lcode" in 2??|3??) ;; *) return 1 ;; esac
 			;;

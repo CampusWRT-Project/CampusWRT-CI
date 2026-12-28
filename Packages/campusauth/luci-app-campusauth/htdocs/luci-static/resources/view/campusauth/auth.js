@@ -150,11 +150,11 @@ return view.extend({
 				res = res || {};
 				var body = [
 					E('div', { 'style': 'display:grid;gap:8px;margin:8px 0 14px;font-size:13px;' }, [
-						E('div', {}, [E('strong', {}, '识别结果：'), E('span', {}, res.label || '未知')]),
-						E('div', {}, [E('strong', {}, '探测状态：'), E('code', {}, 'HTTP ' + (res.http_code || '000'))]),
-						res.redirect_url ? E('div', { 'style': 'word-break:break-all;' }, [E('strong', {}, '捕获重定向：'), E('code', {}, res.redirect_url)]) : E('span', {}),
-						res.login_url ? E('div', { 'style': 'word-break:break-all;' }, [E('strong', {}, '推荐网关：'), E('code', {}, res.login_url)]) : E('span', {}),
-						E('p', { 'style': 'opacity:.85;margin:4px 0 0;line-height:1.5;' }, res.hint || '')
+						E('div', {}, [E('strong', {}, '识别结果：'), E('span', {}, [String(res.label || '未知')])]),
+						E('div', {}, [E('strong', {}, '探测状态：'), E('code', {}, ['HTTP ' + String(res.http_code || '000')])]),
+						res.redirect_url ? E('div', { 'style': 'word-break:break-all;' }, [E('strong', {}, '捕获重定向：'), E('code', {}, [String(res.redirect_url)])]) : E('span', {}),
+						res.login_url ? E('div', { 'style': 'word-break:break-all;' }, [E('strong', {}, '推荐网关：'), E('code', {}, [String(res.login_url)])]) : E('span', {}),
+						E('p', { 'style': 'opacity:.85;margin:4px 0 0;line-height:1.5;' }, [String(res.hint || '')])
 					])
 				];
 				var btns = [E('button', { 'class': 'cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('关闭'))];
@@ -265,8 +265,10 @@ return view.extend({
 		o = s.taboption('wl_main', form.Button, '_test_wl', _('立即测试主口 WebLogin'));
 		o.inputstyle = 'apply';
 		o.onclick = function() {
-			return callTestWL().then(function(res) {
-				ui.addNotification(null, E('p', res.ok ? _('主口 WebLogin 已执行，详见日志页。') : _('主口 WebLogin 执行失败，请检查配置与日志。')), res.ok ? 'info' : 'warning');
+			return m.save().then(function() {
+				return callTestWL();
+			}).then(function(res) {
+				ui.addNotification(null, E('p', [res && res.ok ? _('主口 WebLogin 已执行，详见日志页。') : _('主口 WebLogin 执行失败，请检查配置与日志。')]), res && res.ok ? 'info' : 'warning');
 			});
 		};
 
@@ -282,8 +284,10 @@ return view.extend({
 		o = s.taboption('wl_dual', form.Button, '_test_wl2', _('立即测试副口 WebLogin'));
 		o.inputstyle = 'apply'; o.depends('enable_second', '1');
 		o.onclick = function() {
-			return callTestWL2().then(function(res) {
-				ui.addNotification(null, E('p', res.ok ? _('副口 WebLogin 已执行，详见 weblogin2 日志。') : _('副口 WebLogin 执行失败，请检查副口 IP 与日志。')), res.ok ? 'info' : 'warning');
+			return m.save().then(function() {
+				return callTestWL2();
+			}).then(function(res) {
+				ui.addNotification(null, E('p', [res && res.ok ? _('副口 WebLogin 已执行，详见 weblogin2 日志。') : _('副口 WebLogin 执行失败，请检查副口 IP 与日志。')]), res && res.ok ? 'info' : 'warning');
 			});
 		};
 

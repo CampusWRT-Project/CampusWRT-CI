@@ -32,6 +32,7 @@ case "$max_fail" in ''|*[!0-9]*) max_fail=3 ;; esac
 
 probe_online() {
 	if [ -n "$check_url" ]; then
+		ca_valid_http_url "$check_url" || return 1
 		local code probe_ua cg_mode
 		cg_mode="$(uci -q get campusguard.main.mode || echo single_pc)"
 		if [ "$cg_mode" = "single_mb" ]; then
@@ -41,7 +42,8 @@ probe_online() {
 		else
 			probe_ua="$(uci -q get campusguard.main.pc_ua || echo 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36')"
 		fi
-		code="$(curl -s -A "$probe_ua" -o /dev/null -w '%{http_code}' --max-time 4 "$check_url" 2>/dev/null || echo 000)"
+		code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' -A "$probe_ua" -o /dev/null -w '%{http_code}' --max-time 4 -- "$check_url" 2>/dev/null || true)"
+		[ -n "$code" ] || code="000"
 		# Authoritative HTTP check: when check_url is configured, captive-portal 302 redirects
 		# or timeouts must NOT be masked by campus gateway ICMP ping permissiveness.
 		if [ "$code" = "204" ] || [ "$code" = "200" ]; then

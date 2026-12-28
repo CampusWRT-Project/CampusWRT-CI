@@ -33,16 +33,17 @@ escape_ppp_secret() {
 
 sync_pppoe_server_conf() {
 	local dns1="$1" dns2="$2" user="$3" pass="$4"
+	ca_valid_ipv4 "$dns1" || dns1="223.5.5.5"
+	ca_valid_ipv4 "$dns2" || dns2="119.29.29.29"
 	local opts="/etc/ppp/pppoe-server-options"
 	(
 		umask 077
 		cat > "$opts" <<EOF
 require-pap
-login
 lcp-echo-interval 10
 lcp-echo-failure 2
-ms-dns ${dns1:-223.5.5.5}
-ms-dns ${dns2:-119.29.29.29}
+ms-dns ${dns1}
+ms-dns ${dns2}
 noipdefault
 noipx
 nodefaultroute
@@ -53,21 +54,21 @@ logfile /tmp/campusauth/pppoe-server.log
 EOF
 	)
 
-	if [ -n "$user" ]; then
-		local u_esc p_esc
-		u_esc="$(escape_ppp_secret "$user")"
-		p_esc="$(escape_ppp_secret "$pass")"
-		for sec in /etc/ppp/pap-secrets /etc/ppp/chap-secrets; do
-			(
-				umask 077
-				[ -f "$sec" ] || : > "$sec"
-				grep -v '# campusauth-pppoesrv' "$sec" > "${sec}.tmp" 2>/dev/null || : > "${sec}.tmp"
+	for sec in /etc/ppp/pap-secrets /etc/ppp/chap-secrets; do
+		(
+			umask 077
+			[ -f "$sec" ] || : > "$sec"
+			grep -v '# campusauth-pppoesrv' "$sec" > "${sec}.tmp" 2>/dev/null || : > "${sec}.tmp"
+			if [ -n "$user" ]; then
+				local u_esc p_esc
+				u_esc="$(escape_ppp_secret "$user")"
+				p_esc="$(escape_ppp_secret "$pass")"
 				printf '"%s" * "%s" * # campusauth-pppoesrv\n' "$u_esc" "$p_esc" >> "${sec}.tmp"
-				chmod 600 "${sec}.tmp"
-				mv -f "${sec}.tmp" "$sec"
-			)
-		done
-	fi
+			fi
+			chmod 600 "${sec}.tmp"
+			mv -f "${sec}.tmp" "$sec"
+		)
+	done
 }
 
 resolve_ifname() {
@@ -92,6 +93,11 @@ case "$MODE" in
 		config_get pap_user pppoe_srv pap_user ""
 		config_get pap_pass pppoe_srv pap_pass ""
 
+		ca_valid_ipv4 "$local_ip" || local_ip="10.99.0.1"
+		ca_valid_ipv4 "$remote_ip" || remote_ip="10.99.0.10"
+		ca_valid_ipv4 "$dns1" || dns1="223.5.5.5"
+		ca_valid_ipv4 "$dns2" || dns2="119.29.29.29"
+		case "$max_sess" in ''|*[!0-9]*) max_sess=32 ;; esac
 		sync_pppoe_server_conf "$dns1" "$dns2" "$pap_user" "$pap_pass"
 		ensure_ppp_in_lan_zone
 		[ -x /etc/init.d/campusguard ] && /etc/init.d/campusguard reload >/dev/null 2>&1 &

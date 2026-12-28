@@ -15,7 +15,7 @@ define Package/campusauth
   CATEGORY:=Network
   TITLE:=Unified Campus Network Multi-Protocol Authentication Suite
   PKGARCH:=all
-  DEPENDS:=+mentohust +minieap +dogcom +atclient +campus-netkeeper +curl +ca-bundle +openssl-util
+  DEPENDS:=+mentohust +minieap +dogcom +atclient +campus-netkeeper +curl +ca-bundle +ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-ubus
 endef
 
 define Package/campusauth/description
@@ -45,7 +45,7 @@ define Package/campusauth/install
 	$(INSTALL_CONF) ./files/etc/config/multidial $(1)/etc/config/multidial
 	$(INSTALL_CONF) ./files/etc/config/wg_stun $(1)/etc/config/wg_stun
 	$(INSTALL_CONF) ./files/etc/campusauth/dogcom.conf $(1)/etc/campusauth/dogcom.conf
-	chmod 0600 $(1)/etc/config/campusauth $(1)/etc/config/multidial $(1)/etc/campusauth/dogcom.conf
+	chmod 0600 $(1)/etc/config/campusauth $(1)/etc/config/multidial $(1)/etc/config/wg_stun $(1)/etc/campusauth/dogcom.conf
 	$(INSTALL_BIN) ./files/etc/campusauth/weblogin-custom.sh $(1)/etc/campusauth/weblogin-custom.sh
 	$(INSTALL_BIN) ./files/etc/init.d/campusauth $(1)/etc/init.d/campusauth
 	$(INSTALL_BIN) ./files/etc/uci-defaults/99-campusauth $(1)/etc/uci-defaults/99-campusauth

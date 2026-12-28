@@ -114,12 +114,16 @@ const methods = {
 					if (row_parent != '' && !match(row_parent, /^[A-Za-z0-9_.-]{1,32}$/)) row_parent = '';
 					if (length(usr) > 64 || length(pwd) > 128) continue;
 					if (usr != '') {
+						let final_pwd = pwd;
+						if (pwd == '********') {
+							final_pwd = u.get('multidial', sid, 'password') || '';
+						}
 						u.set('multidial', sid, 'account');
 						u.set('multidial', sid, 'mode', m);
 						u.set('multidial', sid, 'idx', `${i}`);
 						u.set('multidial', sid, 'enabled', row_en);
 						u.set('multidial', sid, 'username', usr);
-						u.set('multidial', sid, 'password', pwd);
+						u.set('multidial', sid, 'password', final_pwd);
 						u.set('multidial', sid, 'remark', remark);
 						if (row_parent != '') {
 							u.set('multidial', sid, 'parent_iface', row_parent);
