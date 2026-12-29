@@ -290,37 +290,39 @@ if "collect_shadowed_lower_devs" in s:
 
 helper = """function collect_shadowed_lower_devs(wans) {
 \tlet shadowed_by = {};
-\tlet mark = (ldev, owner) => {
-\t\tif (!shadowed_by[ldev])
-\t\t\tshadowed_by[ldev] = owner;
-\t\telse if (shadowed_by[ldev] != owner)
-\t\t\tshadowed_by[ldev] = '*';
-\t};
-\tlet visit = (dev, owner, depth) => {
-\t\tif (depth > 3 || type(dev) != 'string' || !match(dev, /^[A-Za-z0-9_.:-]{1,32}$/))
-\t\t\treturn;
-\t\tfor (let lp in (fs.glob('/sys/class/net/' + dev + '/lower_*') ?? [])) {
-\t\t\tlet base = split(lp, '/')[5];
-\t\t\tif (type(base) == 'string' && substr(base, 0, 6) == 'lower_') {
-\t\t\t\tlet ldev = substr(base, 6);
-\t\t\t\tif (length(ldev) && ldev != dev) {
-\t\t\t\t\tlet prev = shadowed_by[ldev];
-\t\t\t\t\tmark(ldev, owner);
-\t\t\t\t\tif (prev != shadowed_by[ldev])
-\t\t\t\t\t\tvisit(ldev, owner, depth + 1);
-\t\t\t\t}
-\t\t\t}
-\t\t}
-\t};
 \tfor (let w in (wans ?? [])) {
 \t\tif (!w?.up)
 \t\t\tcontinue;
 \t\tlet owner = w.name ?? w.device ?? '';
+\t\tlet queue = [];
 \t\tif (type(w.device) == 'string' && length(w.device))
-\t\t\tvisit(w.device, owner, 0);
+\t\t\tpush(queue, [w.device, 0]);
 \t\tlet l2 = w.status?.device;
 \t\tif (type(l2) == 'string' && length(l2) && l2 != w.device)
-\t\t\tvisit(l2, owner, 0);
+\t\t\tpush(queue, [l2, 0]);
+\t\tlet qi = 0;
+\t\twhile (qi < length(queue)) {
+\t\t\tlet dev = queue[qi][0];
+\t\t\tlet depth = queue[qi][1];
+\t\t\tqi++;
+\t\t\tif (depth > 3 || type(dev) != 'string' || !match(dev, /^[A-Za-z0-9_.:-]{1,32}$/))
+\t\t\t\tcontinue;
+\t\t\tfor (let lp in (fs.glob('/sys/class/net/' + dev + '/lower_*') ?? [])) {
+\t\t\t\tlet base = split(lp, '/')[5];
+\t\t\t\tif (type(base) == 'string' && substr(base, 0, 6) == 'lower_') {
+\t\t\t\t\tlet ldev = substr(base, 6);
+\t\t\t\t\tif (length(ldev) && ldev != dev) {
+\t\t\t\t\t\tlet prev = shadowed_by[ldev];
+\t\t\t\t\t\tif (!prev)
+\t\t\t\t\t\t\tshadowed_by[ldev] = owner;
+\t\t\t\t\t\telse if (prev != owner)
+\t\t\t\t\t\t\tshadowed_by[ldev] = '*';
+\t\t\t\t\t\tif (prev != shadowed_by[ldev])
+\t\t\t\t\t\t\tpush(queue, [ldev, depth + 1]);
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\t}
+\t\t}
 \t}
 \treturn shadowed_by;
 }
