@@ -19,6 +19,7 @@ from typing import Optional
 
 
 STOP = False
+TCP_OPTION_LENGTHS = {2: 4, 3: 3, 4: 2, 8: 10}
 
 
 def _handle_signal(_signum, _frame):
@@ -32,6 +33,7 @@ def _parse_tcp_options(opts: bytes):
     sack_ok = False
     ts_present = False
     option_order = []
+    options_valid = True
     i = 0
     n = len(opts)
     while i < n:
@@ -44,19 +46,19 @@ def _parse_tcp_options(opts: bytes):
             i += 1
             continue
         if i + 1 >= n:
+            options_valid = False
             break
         olen = opts[i + 1]
-        if olen < 2 or i + olen > n:
+        if olen < 2 or i + olen > n or olen != TCP_OPTION_LENGTHS.get(kind, olen):
+            options_valid = False
             break
         data = opts[i + 2 : i + olen]
         if kind == 2:
             option_order.append("MSS")
-            if len(data) == 2:
-                mss = struct.unpack("!H", data)[0]
+            mss = struct.unpack("!H", data)[0]
         elif kind == 3:
             option_order.append("WSCALE")
-            if len(data) == 1:
-                ws_scale = data[0]
+            ws_scale = data[0]
         elif kind == 4:
             option_order.append("SACK_PERM")
             sack_ok = True
@@ -66,14 +68,16 @@ def _parse_tcp_options(opts: bytes):
         else:
             option_order.append(f"OPT_{kind}")
         i += olen
-    return mss, ws_scale, sack_ok, ts_present, option_order
+    return mss, ws_scale, sack_ok, ts_present, option_order, options_valid
 
 
 def _parse_dhcp(payload: bytes):
     # BOOTP fixed header (236B) + DHCP magic cookie (4B: 63 82 53 63)
-    if len(payload) < 240 or payload[236:240] != b"\x63\x82\x53\x63":
+    if len(payload) < 240 or payload[0] not in (1, 2) or payload[236:240] != b"\x63\x82\x53\x63":
         return None
     opts = {}
+    opts_all = []
+    dhcp_valid = True
     msg_type = None
     i = 240
     n = len(payload)
@@ -85,17 +89,24 @@ def _parse_dhcp(payload: bytes):
         if code == 255:
             break
         if i + 1 >= n:
+            dhcp_valid = False
             break
         olen = payload[i + 1]
         if i + 2 + olen > n:
+            dhcp_valid = False
             break
         val = payload[i + 2 : i + 2 + olen]
+        opts_all.append([str(code), val.hex()])
         if code == 53 and olen == 1:
             msg_type = val[0]
-        elif code in (12, 55, 60, 61):
+        elif code == 55:
+            opts.setdefault("55", val.hex())
+        elif code in (12, 60, 61):
             opts[str(code)] = val.hex()
         i += 2 + olen
-    return msg_type, opts
+    if not dhcp_valid or msg_type is None:
+        return None
+    return msg_type, opts, opts_all
 
 
 def parse_frame(frame: bytes, ts: float) -> Optional[dict]:
@@ -132,13 +143,13 @@ def parse_frame(frame: bytes, ts: float) -> Optional[dict]:
         sport, dport, _seq, _ack, off_rsv, flags, window = struct.unpack(
             "!HHIIBBH", frame[l4_off : l4_off + 16]
         )
-        # TCP SYN without ACK
-        if (flags & 0x12) != 0x02:
+        # SYN without ACK, RST or FIN; allow ECN negotiation.
+        if (flags & 0x17) != 0x02:
             return None
         doff = (off_rsv >> 4) * 4
         if doff < 20 or ip_end < l4_off + doff:
             return None
-        mss, ws_scale, sack_ok, ts_present, option_order = _parse_tcp_options(
+        mss, ws_scale, sack_ok, ts_present, option_order, options_valid = _parse_tcp_options(
             frame[l4_off + 20 : l4_off + doff]
         )
         return {
@@ -154,20 +165,22 @@ def parse_frame(frame: bytes, ts: float) -> Optional[dict]:
             "sack_ok": sack_ok,
             "ts_present": ts_present,
             "option_order": option_order,
+            "options_valid": options_valid,
+            "df": bool(frag_flags & 0x4000),
             "ttl": ttl,
             "ipid": ipid,
         }
 
     if proto == 17 and ip_end >= l4_off + 8:
         sport, dport, udp_len = struct.unpack("!HHH", frame[l4_off : l4_off + 6])
-        if sport in (67, 68) or dport in (67, 68):
+        if (sport, dport) in ((68, 67), (67, 68)):
             udp_end = l4_off + udp_len
             if udp_len < 8 or udp_end > ip_end:
                 return None
             parsed = _parse_dhcp(frame[l4_off + 8 : udp_end])
             if parsed is None:
                 return None
-            msg_type, opts = parsed
+            msg_type, opts, opts_all = parsed
             return {
                 "type": "dhcp",
                 "ts": round(ts, 6),
@@ -177,6 +190,7 @@ def parse_frame(frame: bytes, ts: float) -> Optional[dict]:
                 "dport": dport,
                 "msg_type": msg_type,
                 "options": opts,
+                "options_all": opts_all,
             }
         return None
 
@@ -190,6 +204,7 @@ def parse_frame(frame: bytes, ts: float) -> Optional[dict]:
                 "src_ip": src_ip,
                 "dst_ip": dst_ip,
                 "icmp_type": icmp_type,
+                "df": bool(frag_flags & 0x4000),
                 "ttl": ttl,
                 "ipid": ipid,
                 "payload_len": len(payload),
@@ -233,7 +248,7 @@ def _capture(sock: socket.socket, path: str, duration: float) -> int:
             if deadline is not None and time.monotonic() >= deadline:
                 break
             try:
-                frame = sock.recv(65535)
+                frame = sock.recv(65560)
             except socket.timeout:
                 continue
             rec = parse_frame(frame, time.time())

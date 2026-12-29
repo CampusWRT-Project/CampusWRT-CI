@@ -37,6 +37,8 @@ HTTP1_PID=""
 HTTP2_PID=""
 HTTP_INET_PID=""
 PORTAL_MOCK_PID=""
+DUAL_PORTAL_PID=""
+ECHO_PID=""
 TCPDUMP1_PID=""
 TCPDUMP2_PID=""
 PROBE1_PID=""
@@ -66,11 +68,15 @@ fail() {
 
 cleanup() {
 	set +e
-	for p in "$QEMU_PID" "$DNSMASQ1_PID" "$DNSMASQ2_PID" "$HTTP1_PID" "$HTTP2_PID" "$HTTP_INET_PID" "$PORTAL_MOCK_PID" "$TCPDUMP1_PID" "$TCPDUMP2_PID" "$PROBE1_PID"; do
+	trap '' INT TERM HUP
+	local p
+	local pids=("$QEMU_PID" "$DNSMASQ1_PID" "$DNSMASQ2_PID" "$HTTP1_PID" "$HTTP2_PID" "$HTTP_INET_PID"
+		"$PORTAL_MOCK_PID" "$DUAL_PORTAL_PID" "$ECHO_PID" "$TCPDUMP1_PID" "$TCPDUMP2_PID" "$PROBE1_PID")
+	for p in "${pids[@]}"; do
 		[ -n "$p" ] && kill "$p" 2>/dev/null || true
 	done
 	sleep 1
-	for p in "$QEMU_PID" "$DNSMASQ1_PID" "$DNSMASQ2_PID" "$HTTP1_PID" "$HTTP2_PID" "$HTTP_INET_PID" "$PORTAL_MOCK_PID" "$TCPDUMP1_PID" "$TCPDUMP2_PID" "$PROBE1_PID"; do
+	for p in "${pids[@]}"; do
 		[ -n "$p" ] && kill -9 "$p" 2>/dev/null || true
 	done
 	iptables -D FORWARD -i br_cg_+ -j ACCEPT 2>/dev/null || true
@@ -90,6 +96,9 @@ cleanup() {
 	done
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 echo "=== [1/6] Preparing throwaway QEMU disk overlay ==="
 RAW_IMG="$WORK/disk.raw"
@@ -204,12 +213,55 @@ ip addr add 203.0.113.10/32 dev lo 2>/dev/null || true
 python3 "$WORK/echo_http.py" 203.0.113.10 internet &
 HTTP_INET_PID=$!
 
+# Count accepted connections/datagrams before replying so echo checks can read the counts.
+python3 - "$WORK" <<'PY' &
+import select, socket, sys
+from pathlib import Path
+
+work = Path(sys.argv[1])
+tcp = socket.socket()
+tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+tcp.bind(("203.0.113.10", 53))
+tcp.listen()
+udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+udp.bind(("203.0.113.10", 443))
+paths = {tcp: work / "tcp53.hits", udp: work / "udp443.hits"}
+counts = dict.fromkeys(paths, 0)
+
+def record(sock):
+    path = paths[sock]
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(f"{counts[sock]}\n")
+    tmp.replace(path)
+
+for sock in paths:
+    record(sock)
+while True:
+    for sock in select.select(list(paths), [], [])[0]:
+        if sock is udp:
+            data, peer = udp.recvfrom(65535)
+            counts[udp] += 1
+            record(udp)
+            udp.sendto(data, peer)
+        else:
+            conn, _ = tcp.accept()
+            with conn:
+                counts[tcp] += 1
+                record(tcp)
+                conn.settimeout(1)
+                try:
+                    conn.sendall(conn.recv(4096))
+                except (ConnectionError, socket.timeout):
+                    pass
+PY
+ECHO_PID=$!
+
 # Packet captures on WAN1 & WAN2 bridges (-U for immediate packet-buffered flush!)
 tcpdump -U -i br_cg_w1 -nn -vv -w "$WORK/wan1.pcap" 2>/dev/null &
 TCPDUMP1_PID=$!
 tcpdump -U -i br_cg_w2 -nn -vv -w "$WORK/wan2.pcap" 2>/dev/null &
 TCPDUMP2_PID=$!
-python3 "$SCRIPT_DIR/probe/fingerprint_probe.py" --iface br_cg_w1 --out "$WORK/probe_w1.jsonl" --duration 300 &
+python3 "$SCRIPT_DIR/probe/fingerprint_probe.py" --iface br_cg_w1 --out "$WORK/probe_w1.jsonl" --duration 0 &
 PROBE1_PID=$!
 
 echo "=== [3/6] Booting CampusWRT x86_64 VM under QEMU/KVM ==="
@@ -239,7 +291,7 @@ QEMU_PID=$!
 # Helper to run SSH inside VM (OpenWrt default root has empty password)
 vm_ssh() {
 	python3 - "$1" <<'PY'
-import os, pty, select, sys, time
+import os, pty, select, signal, sys, time
 cmd = sys.argv[1]
 pid, fd = pty.fork()
 if pid == 0:
@@ -253,28 +305,43 @@ if pid == 0:
     ])
 out = bytearray()
 sent_pw = False
-deadline = time.time() + 25
-while time.time() < deadline:
-    r, _, _ = select.select([fd], [], [], 0.3)
-    if fd in r:
+deadline = time.monotonic() + 25
+status = None
+reading = True
+while time.monotonic() < deadline:
+    r, _, _ = select.select([fd] if reading else [], [], [], 0.05)
+    if r:
         try:
             c = os.read(fd, 4096)
-            if not c:
-                break
+            reading = bool(c)
             out.extend(c)
             if not sent_pw and b"password:" in out.lower():
                 os.write(fd, b"\n")
                 sent_pw = True
         except OSError:
+            reading = False
+        if reading:
+            continue  # Drain buffered output before reaping.
+    wp, st = os.waitpid(pid, os.WNOHANG)
+    if wp == pid:
+        status = st
+        break
+timed_out = status is None
+if timed_out:
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError:
+            pass
+        grace = time.monotonic() + 1
+        while time.monotonic() < grace:
+            wp, st = os.waitpid(pid, os.WNOHANG)
+            if wp == pid:
+                status = st
+                break
+            time.sleep(0.02)
+        if status is not None:
             break
-    else:
-        wp, st = os.waitpid(pid, os.WNOHANG)
-        if wp == pid:
-            break
-try:
-    _, status = os.waitpid(pid, 0)
-except ChildProcessError:
-    status = 0
 os.close(fd)
 txt = out.decode("utf-8", errors="replace")
 # Strip password prompt if present
@@ -282,7 +349,7 @@ if "password:" in txt.lower():
     lines = txt.splitlines()
     txt = "\n".join(l for l in lines if "password:" not in l.lower()).lstrip("\r\n")
 sys.stdout.write(txt)
-sys.exit(os.waitstatus_to_exitcode(status) if status else 0)
+sys.exit(124 if timed_out else os.waitstatus_to_exitcode(status))
 PY
 }
 
@@ -323,20 +390,34 @@ vm_ssh "campusguard-verify" | tr -d '\r'
 if ! python3 - "$WORK/verify_single.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-assert d["arch"] == "x86_64", f"bad arch: {d['arch']}"
-assert d["enabled"] == 1, "campusguard not enabled"
-assert d["ebpf_jit"] == 1, "ebpf_jit not enabled"
-assert d["ebpf_tc_active"] == 1, "uarf Aya eBPF clsact hook not attached"
-assert d["uarf_running"] == 1, "uarf-core not running"
-assert d["nfq_bound"] >= 4, f"expected >=4 NFQUEUE workers bound, got {d['nfq_bound']}"
-assert d["nft_campusguard"] == 1, "nft campusguard table missing"
-assert d["nft_uarf"] == 1, "nft UARF postrouting dispatch missing"
-assert d["flow_offloading_sw"] == 0 and d["flow_offloading_hw"] == 0, "flow offloading must be 0"
-assert d["firewall_forward"] == "REJECT" and d["firewall_syn_flood"] == 1, "firewall not hardened"
-assert d["sysctl_tcp_timestamps"] == 0, "tcp_timestamps not 0"
-assert d["wan_pc_ip"].startswith("10.88.1."), f"wan did not get DHCP IP: {d['wan_pc_ip']}"
-assert d["dhcp_vendorid"] == "MSFT 5.0", f"wrong vendorid: {d['dhcp_vendorid']}"
-assert d["dns_blocklist"] == 1 and d["ntp_server"] == 1, "dns/ntp config missing"
+if not (d["arch"] == "x86_64"):
+    raise SystemExit(f"bad arch: {d['arch']}")
+if not (d["enabled"] == 1):
+    raise SystemExit("campusguard not enabled")
+if not (d["ebpf_jit"] == 1):
+    raise SystemExit("ebpf_jit not enabled")
+if not (d["ebpf_tc_active"] == 1):
+    raise SystemExit("uarf Aya eBPF clsact hook not attached")
+if not (d["uarf_running"] == 1):
+    raise SystemExit("uarf-core not running")
+if not (d["nfq_bound"] >= 4):
+    raise SystemExit(f"expected >=4 NFQUEUE workers bound, got {d['nfq_bound']}")
+if not (d["nft_campusguard"] == 1):
+    raise SystemExit("nft campusguard table missing")
+if not (d["nft_uarf"] == 1):
+    raise SystemExit("nft UARF postrouting dispatch missing")
+if not (d["flow_offloading_sw"] == 0 and d["flow_offloading_hw"] == 0):
+    raise SystemExit("flow offloading must be 0")
+if not (d["firewall_forward"] == "REJECT" and d["firewall_syn_flood"] == 1):
+    raise SystemExit("firewall not hardened")
+if not (d["sysctl_tcp_timestamps"] == 0):
+    raise SystemExit("tcp_timestamps not 0")
+if not (d["wan_pc_ip"].startswith("10.88.1.")):
+    raise SystemExit(f"wan did not get DHCP IP: {d['wan_pc_ip']}")
+if not (d["dhcp_vendorid"] == "MSFT 5.0"):
+    raise SystemExit(f"wrong vendorid: {d['dhcp_vendorid']}")
+if not (d["dns_blocklist"] == 1 and d["ntp_server"] == 1):
+    raise SystemExit("dns/ntp config missing")
 print("JSON_ASSERT_OK")
 PY
 then
@@ -438,6 +519,17 @@ else
 	fail "DNS hijack/telemetry test failed (got: $DNS_RES)"
 fi
 
+# Match protocol and port as well as comment (cg_dns_tcp also labels DoT rules).
+rule_packets() {
+	vm_ssh "nft -nn list $1" | awk -v port="$2" -v label="$3" '
+		index($0, port " ") && index($0, label) {
+			for (i=1; i<NF; i++) if ($i=="packets" && $(i+1) ~ /^[0-9]+$/) {
+				total += $(i+1); found=1
+			}
+		}
+		END {if (!found) exit 1; print total+0}'
+}
+
 TCP53_RES="$(ip netns exec ns_cg_mb python3 - <<'PY'
 import socket
 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -450,57 +542,79 @@ except ConnectionRefusedError:
 except Exception as e:
     print(type(e).__name__)
 PY
-)"
-if [ "$TCP53_RES" = "REFUSED" ]; then
-	pass "DNS TCP/53 bypass blocked with TCP RST (REFUSED)"
+)" || TCP53_RES=ERROR
+DNS_COUNT="$(rule_packets 'table inet campusguard' 'tcp dport 53' 'cg_dns_tcp')" || DNS_COUNT=missing
+if kill -0 "$ECHO_PID" && [ "$TCP53_RES" = REFUSED ] && [ "$(<"$WORK/tcp53.hits")" = 0 ] &&
+	[ "$DNS_COUNT" != missing ] && [ "$DNS_COUNT" -gt 0 ]; then
+	pass "External TCP/53 refused with zero listener hits and cg_dns_tcp packets=$DNS_COUNT"
 else
-	fail "DNS TCP/53 bypass block unexpected result: $TCP53_RES"
+	fail "External DNS TCP/53: result=$TCP53_RES cg_dns_tcp=$DNS_COUNT (expected refusal and zero hits)"
+fi
+if ip netns exec ns_cg_mb python3 -c 'import socket; socket.create_connection(("192.168.100.1", 53), 2).close()'; then
+	pass "Router DNS accepts TCP/53 (RFC 7766)"
+else
+	fail "Router DNS TCP/53 connection failed"
 fi
 
-# Opt-in QUIC UDP/443 block verification (default is 0 to preserve mobile game CDN downloads)
-vm_ssh "uci set campusguard.main.block_quic='1'; uci commit campusguard; /etc/init.d/campusguard reload" >/dev/null 2>&1
-sleep 1
-QUIC_RES="$(ip netns exec ns_cg_mb python3 - <<'PY'
+# Use a fresh flow for each phase, including restoration.
+for block in 0 1 0; do
+	vm_ssh "uci set campusguard.main.block_quic='$block' && uci commit campusguard && /etc/init.d/campusguard reload" >/dev/null
+	sleep 1
+	before="$(<"$WORK/udp443.hits")"
+	QUIC_RES="$(ip netns exec ns_cg_mb python3 - <<'PY'
 import socket
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.settimeout(1.5)
 s.connect(("203.0.113.10", 443))
 s.send(b"quic-probe")
 try:
-    s.recv(64)
-    print("RECV")
+    print("ECHO" if s.recv(64) == b"quic-probe" else "BAD_REPLY")
 except ConnectionRefusedError:
     print("REJECTED")
 except socket.timeout:
     print("TIMEOUT")
 PY
-)"
-vm_ssh "uci set campusguard.main.block_quic='0'; uci commit campusguard; /etc/init.d/campusguard reload" >/dev/null 2>&1
-if [ "$QUIC_RES" = "REJECTED" ]; then
-	pass "QUIC UDP/443 opt-in block verified cleanly (ICMP reject)"
-else
-	fail "QUIC UDP/443 block unexpected result: $QUIC_RES"
-fi
+)" || QUIC_RES=ERROR
+	if [ "$block" = 1 ]; then
+		QUIC_COUNT="$(rule_packets 'table inet campusguard' 'udp dport 443' 'cg_quic')" || QUIC_COUNT=missing
+		if kill -0 "$ECHO_PID" && [ "$QUIC_RES" = REJECTED ] && [ "$(<"$WORK/udp443.hits")" = "$before" ] &&
+			[ "$QUIC_COUNT" != missing ] && [ "$QUIC_COUNT" -gt 0 ]; then
+			pass "UDP/443 rejected with no new hits and cg_quic packets=$QUIC_COUNT"
+		else
+			fail "block_quic=1: result=$QUIC_RES cg_quic=$QUIC_COUNT (expected rejection and no new hits)"
+		fi
+	elif [ "$QUIC_RES" = ECHO ] && [ "$(<"$WORK/udp443.hits")" -gt "$before" ]; then
+		pass "block_quic=0: UDP/443 echo received and listener count increased"
+	else
+		fail "block_quic=0: UDP/443 echo check failed ($QUIC_RES)"
+	fi
+done
 
 # Send NTP UDP/123 probe to external 203.0.113.10:123 and verify zero leak on WAN1 + ntpd listening locally
-ip netns exec ns_cg_mb python3 - <<'PY' 2>/dev/null || true
+ntp_packets() {
+	rule_packets 'chain inet campusguard prerouting_nat' 'udp dport 123' 'redirect to :123'
+}
+NTP_BEFORE="$(ntp_packets)" || NTP_BEFORE=missing
+NTP_SENT=0
+if ip netns exec ns_cg_mb python3 - <<'PY'
 import socket
 pkt = b"\x1b" + b"\x00" * 47
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-s.settimeout(1.5)
-s.sendto(pkt, ("203.0.113.10", 123))
-try:
-    s.recvfrom(128)
-except Exception:
-    pass
+if not (s.sendto(pkt, ("203.0.113.10", 123)) == len(pkt)):
+    raise SystemExit("short NTP send")
 PY
-sleep 1
-NTP_LEAK="$(tcpdump -nn -r "$WORK/wan1.pcap" "udp port 123 and dst host 203.0.113.10" 2>/dev/null | wc -l || echo 0)"
+then
+	NTP_SENT=1
+fi
+sleep 2
+NTP_AFTER="$(ntp_packets)" || NTP_AFTER=missing
+NTP_LEAK="$(tcpdump -nn -r "$WORK/wan1.pcap" "udp dst port 123 and dst host 203.0.113.10" 2>/dev/null | wc -l)" || NTP_LEAK=error
 NTP_LISTEN="$(vm_ssh "awk '\$2 ~ /:007B\$/ {c++} END {print c+0}' /proc/net/udp /proc/net/udp6 2>/dev/null" | tr -d '\r' || echo 0)"
-if [ "${NTP_LEAK:-1}" -eq 0 ] && [ "${NTP_LISTEN:-0}" -ge 1 ]; then
+if [ "$NTP_SENT" = 1 ] && [ "$NTP_LEAK" = 0 ] && [ "${NTP_LISTEN:-0}" -ge 1 ] &&
+	[ "$NTP_BEFORE" != missing ] && [ "$NTP_AFTER" != missing ] && [ "$NTP_AFTER" -gt "$NTP_BEFORE" ]; then
 	pass "NTP UDP/123 hijacked locally (0 leaked packets on WAN1, sysntpd listening on :123)"
 else
-	fail "NTP hijack test failed (wan1_leaks=$NTP_LEAK, ntpd_listen=$NTP_LISTEN)"
+	fail "NTP test failed (sent=$NTP_SENT wan1_leaks=$NTP_LEAK ntpd_listen=$NTP_LISTEN redirect=$NTP_BEFORE->$NTP_AFTER)"
 fi
 
 echo "=== [5/6] Switching to Dual-Terminal Mode (dual_split: PC->WAN1 TTL128 / Mobile->WAN2 TTL64) ==="
@@ -582,22 +696,43 @@ uci set campusguard.testban.enabled='1'
 uci set campusguard.testban.comment='TestBan'
 uci set campusguard.testban.ip='192.168.100.102'
 uci set campusguard.testban.ban='1'
+uci commit campusguard
+/etc/init.d/campusguard reload
+" >/dev/null 2>&1
+sleep 2
+BAN_WAN_CURL="$(ip netns exec ns_cg_mb curl -s --max-time 3 http://203.0.113.10/banned || echo BLOCKED)"
+if [ "$BAN_WAN_CURL" = BLOCKED ] && ip netns exec ns_cg_mb ping -c 1 -W 2 192.168.100.1 >/dev/null; then
+	pass "Client ban blocks WAN while router LAN ping succeeds"
+else
+	fail "Client ban failed (WAN=$BAN_WAN_CURL, expected blocked WAN and reachable LAN)"
+fi
+
+vm_ssh "
+uci set campusguard.testban.ban='0'
 uci set campusguard.testban.dl_kbps='512'
 uci set campusguard.testban.ul_kbps='256'
 uci commit campusguard
 /etc/init.d/campusguard reload
 " >/dev/null 2>&1
 sleep 2
-BAN_NFT_OK="$(vm_ssh "nft list table inet campusguard | grep -c 'limit rate over 512 kbytes/second' || true" | tr -d '\r\n ')"
-BAN_WAN_CURL="$(ip netns exec ns_cg_mb curl -s --max-time 3 http://203.0.113.10/banned || echo BLOCKED)"
-BAN_LAN_PING="$(ip netns exec ns_cg_mb ping -c 1 -W 2 192.168.100.1 >/dev/null 2>&1 && echo LAN_OK || echo LAN_FAIL)"
+DL_RULE='ip daddr 192.168.100.102 limit rate over 512 kbytes/second'
+UL_RULE='ip saddr 192.168.100.102 limit rate over 256 kbytes/second'
+CAP_RULES="$(vm_ssh 'nft -nn list table inet campusguard')"
+if [[ "$CAP_RULES" == *"$DL_RULE"* && "$CAP_RULES" == *"$UL_RULE"* ]] &&
+	ip netns exec ns_cg_mb curl -fsS --max-time 5 http://203.0.113.10/capped | grep -q '"client_ip"'; then
+	pass "Unbanned client has download/upload limits (512/256 KB/s) and working WAN"
+else
+	fail "Client download/upload limit rules or capped WAN traffic failed"
+fi
+
 vm_ssh "uci delete campusguard.testban; uci commit campusguard; /etc/init.d/campusguard reload" >/dev/null 2>&1
 sleep 2
+CAP_RULES="$(vm_ssh 'nft -nn list table inet campusguard')"
 UNBAN_WAN_CURL="$(ip netns exec ns_cg_mb curl -s --max-time 5 http://203.0.113.10/unbanned || true)"
-if [ "${BAN_NFT_OK:-0}" -ge 1 ] && [ "$BAN_WAN_CURL" = "BLOCKED" ] && [ "$BAN_LAN_PING" = "LAN_OK" ] && echo "$UNBAN_WAN_CURL" | grep -q '"client_ip"'; then
-	pass "Per-Client One-Click Ban & KB/s nftables Rate Cap verified (WAN blocked, LAN reachable, unban restored)"
+if [[ "$CAP_RULES" != *"$DL_RULE"* && "$CAP_RULES" != *"$UL_RULE"* ]] && echo "$UNBAN_WAN_CURL" | grep -q '"client_ip"'; then
+	pass "Client caps removed and baseline WAN access restored"
 else
-	fail "Per-Client Ban/QoS test failed (nft=$BAN_NFT_OK wan=$BAN_WAN_CURL lan=$BAN_LAN_PING unban=$UNBAN_WAN_CURL)"
+	fail "Client caps or WAN access failed to return to baseline (WAN=$UNBAN_WAN_CURL)"
 fi
 
 # 5.7 Test Dual-WAN Simultaneous Interface-Bound WebLogin (Wired WAN1 PC UA + Wi-Fi/WAN2 Android UA + 302 {{QUERY}} + ARP/rp_filter sysctls)
@@ -655,17 +790,22 @@ campusauth-ctl test-weblogin2
 " >/dev/null 2>&1 || true
 
 kill "$DUAL_PORTAL_PID" 2>/dev/null || true
+wait "$DUAL_PORTAL_PID" 2>/dev/null || true
+DUAL_PORTAL_PID=""
 DUAL_SYSCTLS="$(vm_ssh 'echo "$(cat /proc/sys/net/ipv4/conf/all/arp_ignore):$(cat /proc/sys/net/ipv4/conf/all/arp_announce):$(cat /proc/sys/net/ipv4/conf/all/rp_filter)"' | tr -d '\r')"
 
 if python3 - "$WORK/dual_weblogin.log" "$DUAL_SYSCTLS" <<'PY'
 import json, sys
 recs = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 sysctls = sys.argv[2]
-assert sysctls == "1:2:2", f"expected dual sysctls 1:2:2, got {sysctls}"
+if not (sysctls == "1:2:2"):
+    raise SystemExit(f"expected dual sysctls 1:2:2, got {sysctls}")
 pc = [r for r in recs if r["client_ip"].startswith("10.88.1.") and "Windows NT 10.0" in r["ua"] and "u=stu_pc" in r["path"] and "q=wlanuserip=auto&ac=campus1" in r["path"]]
 mb = [r for r in recs if r["client_ip"].startswith("10.88.2.") and "Android 15" in r["ua"] and "u=stu_mb" in r["path"] and "q=wlanuserip=auto&ac=campus1" in r["path"]]
-assert pc, f"missing WAN1 PC weblogin: {recs}"
-assert mb, f"missing WAN2 Mobile weblogin: {recs}"
+if not pc:
+    raise SystemExit(f"missing WAN1 PC weblogin: {recs}")
+if not mb:
+    raise SystemExit(f"missing WAN2 Mobile weblogin: {recs}")
 print("DUAL_WEBLOGIN_OK")
 PY
 then
@@ -705,7 +845,8 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 inst = d["installed"]
 for k in ["mentohust", "minieap", "dogcom", "atclient", "campus_netkeeper", "campus_srun4k", "pppoe_server"]:
-    assert inst[k] == 1, f"missing {k}"
+    if not (inst[k] == 1):
+        raise SystemExit(f"missing {k}")
 print("CAMPUSAUTH_UBUS_OK")
 PY
 then
@@ -790,7 +931,7 @@ class P(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         elif self.path.startswith("/cgi-bin/srun_portal"):
-            import hashlib, hmac
+            import hashlib, hmac, re
             parsed = urllib.parse.urlparse(self.path)
             qs = urllib.parse.parse_qs(parsed.query)
             tok = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
@@ -798,12 +939,21 @@ class P(BaseHTTPRequestHandler):
             pw = qs.get("password", [""])[0]
             info = qs.get("info", [""])[0]
             chk = qs.get("chksum", [""])[0]
-            ac = qs.get("ac_id", ["1"])[0]
+            ac = qs.get("ac_id", [""])[0]
             ip = qs.get("ip", [""])[0]
             exp_hmd5 = hmac.new(tok.encode(), b"SrunP@ss+1&2", hashlib.md5).hexdigest()
             chk_raw = f"{tok}{u}{tok}{exp_hmd5}{tok}{ac}{tok}{ip}{tok}200{tok}1{tok}{info}"
             exp_chk = hashlib.sha1(chk_raw.encode()).hexdigest()
-            ok = (u == "2026001@edu" and pw == "{MD5}" + exp_hmd5 and info.startswith("{SRBX1}") and chk == exp_chk)
+            alphabet = "LVoJPiCN2R8G90yg+hmFHuacZ1OWMnrsSTXkYpUq/3dlbfKwv6xztjI7DeBE45QA"
+            encoded = info[7:]
+            ok = (
+                u == "2026001@edu" and pw == "{MD5}" + exp_hmd5
+                and ac == "1" and ip == "10.88.1.120"
+                and info.startswith("{SRBX1}") and len(encoded) >= 60
+                and len(encoded) % 4 == 0
+                and re.fullmatch(f"[{alphabet}]+={{0,2}}", encoded) is not None
+                and chk == exp_chk
+            )
             with open(log_path, "a") as f:
                 f.write(f"SRUN4K:ok={ok}:u={u}:chk_match={chk == exp_chk}:info_prefix={info[:7]}\n")
             body = b'jQuery1124001({"error":"ok","res":"ok","suc_msg":"login_ok"})' if ok else b'jQuery1124001({"error":"auth_err"})'
@@ -911,17 +1061,26 @@ fi
 # 7.5 Test PortalRelay timed bypass creation & clean restoration
 vm_ssh "
 uci set campusauth.portalrelay.client_ip='192.168.100.102'
-uci set campusauth.portalrelay.duration='60'
+uci set campusauth.portalrelay.duration='15'
 uci commit campusauth
 campusauth-ctl portalrelay-start
 " >/dev/null 2>&1
-PR_ON="$(vm_ssh "nft list table inet campusauth_relay 2>/dev/null | grep -c '192.168.100.102' || true" | tr -d '\r\n ')"
-vm_ssh "campusauth-ctl portalrelay-stop" >/dev/null 2>&1
-PR_OFF="$(vm_ssh "nft list table inet campusauth_relay >/dev/null 2>&1 && echo 1 || echo 0" | tr -d '\r')"
-if [ "${PR_ON:-0}" -ge 1 ] && [ "${PR_OFF:-1}" = "0" ]; then
-	pass "PortalRelay per-client nftables bypass & clean auto-restore verified"
+if vm_ssh '
+	nft list table inet campusauth_relay | grep -Fq "192.168.100.102" || exit 1
+	i=0
+	while [ "$i" -lt 22 ]; do
+		sleep 1
+		i=$((i + 1))
+		tables="$(nft list tables)" || exit 1
+		if ! echo "$tables" | grep -Fxq "table inet campusauth_relay"; then
+			exit 0
+		fi
+	done
+	exit 1
+'; then
+	pass "PortalRelay client table created and automatically removed within 22s"
 else
-	fail "PortalRelay test failed (on=$PR_ON off=$PR_OFF)"
+	fail "PortalRelay table creation or automatic expiry failed"
 fi
 
 echo "=== [8/8] Testing Ops Suite (ARPBind, CampusQoS eBPF, DoH, Live CDN, Scheduler, Watchdog, PPPoE-Srv, Diag & Wizard) ==="
@@ -965,15 +1124,23 @@ sr = json.load(open(sys.argv[2]))
 live_cnt = int((sys.argv[3] or "0").strip().splitlines()[0] or 0)
 noresolv = sys.argv[4].strip()
 idle_cnt = int((sys.argv[5] or "0").strip().splitlines()[0] or 0)
-assert st.get("running") is True, f"qos-core not running: {st}"
-assert "ecn_enabled" in st.get("config", {}), f"missing ecn_enabled: {st}"
-assert "media_pkts" in st.get("tiers", {}), f"missing P1-Media tier: {st}"
+if not (st.get("running") is True):
+    raise SystemExit(f"qos-core not running: {st}")
+if not ("ecn_enabled" in st.get("config", {})):
+    raise SystemExit(f"missing ecn_enabled: {st}")
+if not ("media_pkts" in st.get("tiers", {})):
+    raise SystemExit(f"missing P1-Media tier: {st}")
 bad_ips = [c.get("ip") for c in st.get("clients", []) if not str(c.get("ip", "")).startswith("192.168.100.")]
-assert not bad_ips, f"non-LAN IPs leaked into QoS client stats: {bad_ips}"
-assert sr.get("ok") is True and sr.get("priority") == "gaming", f"set_client failed: {sr}"
-assert idle_cnt == 0, f"cg_live_cdn should be pruned in monitor mode (0/0), got {idle_cnt}"
-assert live_cnt >= 2, f"cg_live_cdn rules missing when global shaping active: {live_cnt}"
-assert noresolv == "1", f"integrated DoH did not set noresolv=1: {noresolv}"
+if bad_ips:
+    raise SystemExit(f"non-LAN IPs leaked into QoS client stats: {bad_ips}")
+if not (sr.get("ok") is True and sr.get("priority") == "gaming"):
+    raise SystemExit(f"set_client failed: {sr}")
+if not (idle_cnt == 0):
+    raise SystemExit(f"cg_live_cdn should be pruned in monitor mode (0/0), got {idle_cnt}")
+if not (live_cnt >= 2):
+    raise SystemExit(f"cg_live_cdn rules missing when global shaping active: {live_cnt}")
+if not (noresolv == "1"):
+    raise SystemExit(f"integrated DoH did not set noresolv=1: {noresolv}")
 print("CAMPUSQOS_DOH_LIVE_OK")
 PY
 then
@@ -1032,9 +1199,12 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 c = json.load(open(sys.argv[2]))
 w = json.load(open(sys.argv[3]))
-assert len(d.get("steps", [])) == 7, f"expected 7 diag steps, got {len(d.get('steps', []))}"
-assert any(x.get("ip") == "192.168.100.102" and x.get("detected") == "pc" for x in c.get("clients", [])), f"MacBook not in clients: {c}"
-assert w.get("ok") is True and w.get("mode") == "single_pc", f"wizard failed: {w}"
+if not (len(d.get("steps", [])) == 7):
+    raise SystemExit(f"expected 7 diag steps, got {len(d.get('steps', []))}")
+if not any(x.get("ip") == "192.168.100.102" and x.get("detected") == "pc" for x in c.get("clients", [])):
+    raise SystemExit(f"MacBook not in clients: {c}")
+if not (w.get("ok") is True and w.get("mode") == "single_pc"):
+    raise SystemExit(f"wizard failed: {w}")
 print("DIAG_CLIENTS_WIZARD_OK")
 PY
 then
@@ -1088,7 +1258,8 @@ syns = [
     and r.get("dst_ip") == "203.0.113.10"
     and r.get("dport") == 80
 ]
-assert syns, f"no LAN->WAN1 SYN packets captured in {probe_path}"
+if not syns:
+    raise SystemExit(f"no LAN->WAN1 SYN packets captured in {probe_path}")
 
 samples = []
 seen = set()
@@ -1117,12 +1288,14 @@ with open(out_path, "w", encoding="utf-8") as f:
 bad_syns = [
     s for s in syns
     if s.get("ttl") != 128 or s.get("ipid") != 0 or s.get("ts_present") is not False
+    or s.get("df") is not True or s.get("options_valid") is not True
 ]
-assert not bad_syns, f"SYN normalization violation on WAN1: {bad_syns[:5]}"
+if bad_syns:
+    raise SystemExit(f"SYN normalization violation on WAN1: {bad_syns[:5]}")
 print(f"PROBE_SYN_OK count={len(syns)}")
 PY
 then
-	pass "Adversarial probe (br_cg_w1): all LAN->WAN1 SYNs verified (ttl==128, ipid==0, ts_present==false) & saved fingerprint.json"
+	pass "WAN1 SYNs verified (TTL 128, IPID 0, DF set, valid options without timestamps); saved fingerprint.json"
 else
 	fail "Adversarial probe (br_cg_w1) SYN fingerprint assertion failed"
 	head -n 20 "$WORK/probe_w1.jsonl" 2>/dev/null || true
@@ -1138,7 +1311,8 @@ for d in dhcps:
     h = d.get("options", {}).get("60")
     if h:
         opt60_vals.append(bytes.fromhex(h).decode("latin1"))
-assert "MSFT 5.0" in opt60_vals, f"expected DHCP option 60 == 'MSFT 5.0' on WAN1, got {opt60_vals}"
+if not ("MSFT 5.0" in opt60_vals):
+    raise SystemExit(f"expected DHCP option 60 == 'MSFT 5.0' on WAN1, got {opt60_vals}")
 print(f"PROBE_DHCP_OK opt60={opt60_vals}")
 PY
 then
