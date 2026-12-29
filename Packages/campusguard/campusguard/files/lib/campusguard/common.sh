@@ -26,7 +26,8 @@ cg_valid_mac() {
 }
 
 cg_json_esc() {
-	printf '%s' "$1" | tr '[:cntrl:]' ' ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+	# BusyBox tr does not support POSIX [:cntrl:] (would map literal c/n/t/r/l/[:]).
+	printf '%s' "$1" | tr '\000-\037\177' ' ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
 }
 
 # Only a UARF-owned TCX link on this device, or its named legacy classifier.
