@@ -354,9 +354,24 @@ cg_apply_nft_rules() (
 		dhcp_mb_elems="${sets#*|}"
 	fi
 
-	# Helper to dump live dnsmasq nftset dynamic IP elements only when ruleset actually reloads
+	# nft JSON reports remaining whole seconds. Never turn an expired or
+	# unparseable lease into a new 24-hour entry on a ruleset replacement.
 	_cg_dump_nft_set_elems() {
-		nft list set inet campusguard "$1" 2>/dev/null | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | sort -u | tr '\n' ',' | sed 's/,$//; s/,/, /g'
+		nft -j list set inet campusguard "$1" 2>/dev/null | ucode -e '
+			import { stdin } from "fs";
+			const raw = stdin.read("all");
+			if (!raw) exit(0);
+			let sep = "";
+			for (let obj in json(raw).nftables) {
+				for (let item in (obj.set?.elem ?? [])) {
+					const ip = item.elem?.val;
+					const ttl = item.elem?.expires;
+					if (type(ttl) != "int" || ttl < 1 || type(ip) != "string" ||
+					    !match(ip, /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/)) continue;
+					printf("%s%s timeout %ds", sep, ip, ttl > 86400 ? 86400 : ttl);
+					sep = ", ";
+				}
+			}'
 	}
 	local cur_game_ips="" cur_live_ips="" cur_pc_only_ips="" cur_mb_only_ips="" cur_drop_udp_ips=""
 
@@ -852,12 +867,12 @@ cg_apply_nft_rules() (
 		return 0
 	fi
 
-	if [ "$dpi_split" = "1" ] && nft list table inet campusguard >/dev/null 2>&1; then
-		cur_game_ips="$(_cg_dump_nft_set_elems game_cdn_ips)"
-		cur_live_ips="$(_cg_dump_nft_set_elems live_cdn_ips)"
-		cur_pc_only_ips="$(_cg_dump_nft_set_elems pc_only_ips)"
-		cur_mb_only_ips="$(_cg_dump_nft_set_elems mobile_only_ips)"
-		cur_drop_udp_ips="$(_cg_dump_nft_set_elems dpi_drop_udp_ips)"
+	if nft list table inet campusguard >/dev/null 2>&1; then
+		cur_game_ips="$(_cg_dump_nft_set_elems game_cdn_ips)" || return 1
+		cur_live_ips="$(_cg_dump_nft_set_elems live_cdn_ips)" || return 1
+		cur_pc_only_ips="$(_cg_dump_nft_set_elems pc_only_ips)" || return 1
+		cur_mb_only_ips="$(_cg_dump_nft_set_elems mobile_only_ips)" || return 1
+		cur_drop_udp_ips="$(_cg_dump_nft_set_elems dpi_drop_udp_ips)" || return 1
 	fi
 	_cg_emit_nft_ruleset 1 "$ft_active" "$want_hw" > "$CG_NFT_FILE" || return 1
 

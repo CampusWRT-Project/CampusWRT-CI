@@ -312,20 +312,42 @@ jobs:
         id: x86-e2e
         if: ${{ !inputs.WRT_TEST && env.WRT_TARGET == 'x86' }}
         run: |
+          set -eo pipefail
+          REPORT="$RUNNER_TEMP/x86-e2e.log"
+          phase=kvm
+          trap 'printf "phase=%s exit=%d\n" "$phase" "$?" >> "$REPORT"' EXIT
           if [ ! -c /dev/kvm ] || ! sudo test -w /dev/kvm; then
             echo "::error::KVM unavailable. Blocking unverified x86 publication."
             exit 1
           fi
+          phase=dependencies
           sudo apt-get -yqq update
           sudo apt-get install -y --no-install-recommends \
             dnsmasq-base iptables iproute2 iputils-ping openssh-client ovmf qemu-system-x86 tcpdump
+          phase=image
           IMG_TEST=$(find ./wrt/upload/ -type f -name '*squashfs-combined.img.gz' | head -n 1 || true)
           [ -n "$IMG_TEST" ] || IMG_TEST=$(find ./wrt/upload/ -type f -name '*squashfs-combined-efi.img.gz' | head -n 1 || true)
           if [ -z "$IMG_TEST" ]; then
             echo "ERROR: x86_64 squashfs combined image not found in ./wrt/upload/" >&2
             exit 1
           fi
-          sudo "$GITHUB_WORKSPACE/Scripts/test-x86-vm.sh" "$IMG_TEST"
+          phase=vm
+          # Allow only fixed labels and line numbers. Guest output, pcap files,
+          # serial logs and credentials must stay out of the uploaded report.
+          sudo "$GITHUB_WORKSPACE/Scripts/test-x86-vm.sh" "$IMG_TEST" |
+            awk -v report="$REPORT" '
+              /^KVM_CHECK (PASS|FAIL) line=[0-9]+$/ { print >> report }
+              /^=== \[[0-9]+\/[0-9]+\] / { print "stage", $2 >> report }
+              { print; fflush() }
+            '
+
+      - name: Upload sanitized x86 verification results
+        if: ${{ always() && !inputs.WRT_TEST && env.WRT_TARGET == 'x86' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: x86-e2e-${{ env.WRT_CONFIG }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/x86-e2e.log
+          if-no-files-found: warn
 
       - name: Release Firmware
         if: ${{ !inputs.WRT_TEST && (env.WRT_TARGET != 'x86' || steps.x86-e2e.outcome == 'success') }}

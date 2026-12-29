@@ -51,7 +51,7 @@ logger -t campusguard-portal "Portal keepalive started (interval=${interval}s, c
 
 while true; do
 	valid_http_url "$check_url" || check_url="http://connect.rom.miui.com/generate_204"
-	code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -A "$probe_ua" -o /dev/null -w '%{http_code}' --max-time 5 -- "$check_url" 2>/dev/null || true)"
+	code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -A "$probe_ua" -o /dev/null -w '%{http_code}' --max-time 5 -- "$check_url" 2>/dev/null)" || code="000"
 	[ -n "$code" ] || code="000"
 	if [ "$code" != "204" ] && [ "$code" != "200" ]; then
 		logger -t campusguard-portal "Connectivity check returned HTTP ${code}; attempting portal login"

@@ -63,7 +63,7 @@ return view.extend({
 				E('div', { 'class': 'cw-grid' }, [
 					cgui.kpi(
 						_('核心引擎与内核'),
-						uarfOn ? _('运行正常') : _('未运行'),
+						uarfOn ? _('运行正常') : (cur.uarf_degraded ? _('双线降级') : _('未运行')),
 						'%s · Linux %s · BBR(%s) · NFQ=%s'.format(cur.arch || '-', cur.kernel || '-', cur.sysctl_cc || '-', cur.nfq_bound || 0),
 						uarfOn ? 'ok' : 'err',
 						ebpfOn ? 'eBPF 在线' : '纯 NFQ'
@@ -216,8 +216,8 @@ return view.extend({
 		o.default = '4';
 
 		o = s.taboption('ua_dpi', form.ListValue, 'nfq_fail_open', _('NFQUEUE 重载容错策略'));
-		o.value('1', _('不断网优先（队列繁忙/重载时 bypass 放行，默认推荐）'));
-		o.value('0', _('严格零泄漏（队列未就绪时丢弃明文包，绝不漏出原始 UA）'));
+		o.value('1', _('无监听进程时放行（重载或服务停止期间，不适用于队列满）'));
+		o.value('0', _('无监听进程时丢弃排队的数据包'));
 		o.default = '1';
 
 		o = s.taboption('ua_dpi', form.Flag, 'desync_reorder', _('DPI 抗检测：首包乱序分片 (desync_reorder)'),

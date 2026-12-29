@@ -127,9 +127,15 @@ return view.extend({
 			}
 			if (document.hidden) return Promise.resolve();
 			return callSummary().then(function(cur) {
+				if (!cur || !cur.running)
+					throw new Error(_('未收到认证进程状态。'));
 				overviewHost.innerHTML = '';
-				overviewHost.appendChild(renderOverview(cur || {}));
-			}).catch(function() {});
+				overviewHost.appendChild(renderOverview(cur));
+			}).catch(function(err) {
+				overviewHost.innerHTML = '';
+				overviewHost.appendChild(E('p', { 'class': 'alert-message warning' },
+					[ _('认证状态刷新失败，将自动重试。') + ' ' + String(err) ]));
+			});
 		};
 		poll.add(pollFn, 5);
 

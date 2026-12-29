@@ -95,11 +95,11 @@ static void nk_generate_pin(const char *raw_user, const char *radius, char prefi
 
 	if (mode == 2) {
 		/* Hainan sxplugin hex PIN format: \r\n + 8-hex(time_hash) + 4-hex(md5[0..1]) + raw_user */
-		snprintf(out, out_sz, "\r%c%02x%02x%02x%02x%02x%02x%s",
+		snprintf(out, out_sz, "\r%c%02x%02x%02x%02x%02x%02x",
 			prefix1,
 			time_hash[0], time_hash[1], time_hash[2], time_hash[3],
-			after_md5[0], after_md5[1],
-			raw_user);
+			after_md5[0], after_md5[1]);
+		memcpy(out + prefix_len, raw_user, user_len + 1);
 		return;
 	}
 

@@ -316,7 +316,7 @@ return view.extend({
 		for (var j = 0; j < filtered.length; j++) {
 			var it = filtered[j];
 			var dev = it.host ? (it.host + ' (' + it.ip + ')') : it.ip;
-			var roleCls = it.role === 'MB' ? 'cg-tag mb' : 'cg-tag pc';
+			var roleCls = it.role === 'PC+MB' ? 'cg-tag' : (it.role === 'MB' ? 'cg-tag mb' : 'cg-tag pc');
 			frag.appendChild(E('tr', {}, [
 				E('td', { 'class': 'cg-mono', 'style': 'white-space:nowrap;' }, [String(dev)]),
 				E('td', {}, E('span', { 'class': roleCls }, [String(it.role || 'PC')])),
@@ -363,6 +363,9 @@ return view.extend({
 		if (d.enabled && u.running) {
 			els.status_pill.className = 'cg-pill ok';
 			els.status_txt.textContent = ebpfOn ? '运行中 · eBPF TCX + NFQUEUE' : '运行中 · NFQUEUE 模式';
+		} else if (d.enabled && u.degraded) {
+			els.status_pill.className = 'cg-pill warn';
+			els.status_txt.textContent = '双线降级 · 仅 ' + u.active_roles.join('+') + ' 正常上报';
 		} else if (d.enabled) {
 			els.status_pill.className = 'cg-pill warn';
 			els.status_txt.textContent = '等待引擎上报';

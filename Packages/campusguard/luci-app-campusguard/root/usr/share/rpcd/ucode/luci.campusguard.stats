@@ -228,22 +228,24 @@ function empty_uarf() {
 }
 
 function is_fresh_stats(inst, now) {
-	if (!inst)
+	// Older companion builds have no lifecycle field.
+	if (!inst || (inst.state ?? 'running') != 'running')
 		return false;
 	const age = now - (+(inst.ts ?? 0));
 	return (age >= -5 && age < 15);
 }
 
-function merge_uarf(list, leases) {
+function merge_uarf(list, leases, dual) {
 	const acc = empty_uarf();
 	const sample_map = {};
+	const roles = {};
 	const now = time();
 
 	for (let entry in list) {
 		const inst = entry.data;
 		if (!is_fresh_stats(inst, now))
 			continue;
-		acc.running = true;
+		roles[entry.role] = true;
 		if ((inst.ts ?? 0) > acc.ts) acc.ts = inst.ts;
 		if ((inst.uptime_s ?? 0) > acc.uptime_s) acc.uptime_s = inst.uptime_s;
 		acc.queues += +(inst.queues ?? 0);
@@ -273,6 +275,8 @@ function merge_uarf(list, leases) {
 				continue;
 			const key = `${ip}\t${ua}`;
 			if (sample_map[key]) {
+				if (sample_map[key].role != entry.role)
+					sample_map[key].role = 'PC+MB';
 				sample_map[key].hits += +(s.hits ?? 0);
 				if ((s.last_seen ?? 0) > sample_map[key].last_seen)
 					sample_map[key].last_seen = s.last_seen;
@@ -289,6 +293,9 @@ function merge_uarf(list, leases) {
 		}
 	}
 
+	acc.running = dual ? !!(roles.PC && roles.MB) : length(keys(roles)) > 0;
+	acc.degraded = dual && !acc.running && length(keys(roles)) == 1;
+	acc.active_roles = keys(roles);
 	const arr = values(sample_map);
 	sort(arr, (a, b) => (b.last_seen - a.last_seen) || (b.hits - a.hits));
 	acc.ua_samples = slice(arr, 0, 32);
@@ -316,12 +323,14 @@ function read_summary() {
 	const now = time();
 	const totals = { ua_rewritten: 0, ipid_zeroed: 0 };
 	let fresh = running;
+	let active_roles = 0;
 	for (let suffix in (mode == 'dual_split' ? ['_pc', '_mb'] : [''])) {
 		const inst = read_json_file(`/tmp/campusguard/uarf_stats${suffix}.json`);
 		if (!is_fresh_stats(inst, now)) {
 			fresh = false;
 			continue;
 		}
+		active_roles++;
 		for (let key in keys(totals)) totals[key] += +(inst.totals?.[key] ?? 0);
 	}
 	const nft = read_nft_stats(true);
@@ -340,7 +349,8 @@ function read_summary() {
 		nfq_bound: queues ? length(split(queues, '\n')) : 0,
 		mode,
 		flow_offload_mode: main.flow_offload_mode || (main.disable_flow_offload == '0' ? 'passthrough' : 'strict'),
-		uarf_running: running ? 1 : 0,
+		uarf_running: fresh ? 1 : 0,
+		uarf_degraded: running && mode == 'dual_split' && active_roles == 1,
 		ebpf_tc_active: attached ? 1 : 0,
 		nft_campusguard: nft.loaded ? 1 : 0,
 		wan_pc_dev: net[pc]?.l3_device || net[pc]?.device,
@@ -382,7 +392,7 @@ const methods = {
 			}
 
 			const now = time();
-			const uarf = merge_uarf(instances, leases);
+			const uarf = merge_uarf(instances, leases, mode == 'dual_split');
 			const fresh_pc = is_fresh_stats(uarf_pc, now) ? uarf_pc : null;
 			const fresh_mb = is_fresh_stats(uarf_mb, now) ? uarf_mb : null;
 			const nft = read_nft_stats();

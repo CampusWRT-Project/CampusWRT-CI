@@ -11,6 +11,22 @@
 	init_proto "$@"
 }
 
+# Use one ABI for both modules, including in the install and VM checks.
+netkeeper_plugins() {
+	local dir version
+	version="$(/usr/sbin/pppd --version 2>&1 | awk '$1 == "pppd" && $2 == "version" { print $3; exit }')"
+	for dir in /usr/lib/pppd/*; do
+		[ -z "$version" ] || [ "${dir##*/}" = "$version" ] || continue
+		[ -f "$dir/campus_netkeeper.so" ] || continue
+		nk_pppoe="$dir/pppoe.so"
+		[ -f "$nk_pppoe" ] || nk_pppoe="$dir/rp-pppoe.so"
+		[ -f "$nk_pppoe" ] || continue
+		nk_plugin="$dir/campus_netkeeper.so"
+		return 0
+	done
+	return 1
+}
+
 proto_netkeeper_init_config() {
 	proto_config_add_string username
 	proto_config_add_string password
@@ -33,6 +49,12 @@ proto_netkeeper_setup() {
 	local config="$1"
 	local iface="$2"
 	case "$config" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
+
+	local nk_pppoe nk_plugin
+	netkeeper_plugins || {
+		proto_notify_error "$config" MISSING_PLUGIN
+		return 1
+	}
 
 	local username password nk_province nk_radius nk_prefix auth_proto wait_8021x keepalive mtu ac service host_uniq pppd_options ipv6
 	json_get_vars username password nk_province nk_radius nk_prefix auth_proto wait_8021x keepalive mtu ac service host_uniq pppd_options ipv6
@@ -109,12 +131,12 @@ proto_netkeeper_setup() {
 		ip-down-script /lib/netifd/ppp-down \
 		mtu "$mtu" mru "$mtu" \
 		noauth noaccomp nopcomp nocrtscts \
-		plugin rp-pppoe.so \
+		plugin "$nk_pppoe" \
 		${ac:+rp_pppoe_ac "$ac"} \
 		${service:+rp_pppoe_service "$service"} \
 		${host_uniq:+host-uniq "$host_uniq"} \
 		"nic-$iface" \
-		plugin campus_netkeeper.so \
+		plugin "$nk_plugin" \
 		nk_province "$nk_province" \
 		nk_rawuser "$username" \
 		nk_passfile "$passfile" \
@@ -130,9 +152,5 @@ proto_netkeeper_teardown() {
 }
 
 [ -n "$INCLUDE_ONLY" ] || {
-	for plugin in /usr/lib/pppd/*/campus_netkeeper.so; do
-		[ -f "$plugin" ] || continue
-		add_protocol netkeeper
-		break
-	done
+	netkeeper_plugins && add_protocol netkeeper
 }

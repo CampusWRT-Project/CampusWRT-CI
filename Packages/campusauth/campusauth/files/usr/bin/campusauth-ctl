@@ -120,7 +120,14 @@ EOF
 	command -v atclient >/dev/null 2>&1 && has_at=1
 	command -v esurfingclient >/dev/null 2>&1 && has_esc=1
 	command -v mwan-core >/dev/null 2>&1 && has_mwan=1
-	command -v campus-nk-pin >/dev/null 2>&1 && [ -n "$(ls /usr/lib/pppd/*/campus_netkeeper.so 2>/dev/null)" ] && has_nk=1
+	if command -v campus-nk-pin >/dev/null 2>&1 && [ -x /usr/sbin/pppd ] &&
+	   [ -r /lib/netifd/proto/netkeeper.sh ] && (
+		INCLUDE_ONLY=1
+		. /lib/netifd/proto/netkeeper.sh
+		netkeeper_plugins
+	); then
+		has_nk=1
+	fi
 	command -v campus-srun-sign >/dev/null 2>&1 && has_srun=1
 	command -v pppoe-server >/dev/null 2>&1 && has_pppoesrv=1
 	command -v pppoe-relay >/dev/null 2>&1 && has_pppoerel=1

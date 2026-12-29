@@ -29,9 +29,12 @@ jobs:
         run: |
           set -euo pipefail
           CUTOFF="$(date -u -d '3 days ago' '+%Y-%m-%dT%H:%M:%SZ')"
-          gh api --paginate "repos/${GH_REPO}/actions/runs?per_page=100" \
-            --jq ".workflow_runs[] | select(.status == \"completed\" and .created_at < \"${CUTOFF}\") | .id" |
-            while IFS= read -r RUN_ID; do
-              [ -n "$RUN_ID" ] || continue
-              gh api -X DELETE "repos/${GH_REPO}/actions/runs/${RUN_ID}" >/dev/null 2>&1 || true
-            done
+          if ! RUNS="$(gh api --paginate "repos/${GH_REPO}/actions/runs?per_page=100" \
+            --jq ".workflow_runs[] | select(.status == \"completed\" and .created_at < \"${CUTOFF}\") | .id")"; then
+            echo "::warning::Skipping workflow cleanup because listing failed. Daily builds will still run."
+            exit 0
+          fi
+          while IFS= read -r RUN_ID; do
+            [ -n "$RUN_ID" ] || continue
+            gh api -X DELETE "repos/${GH_REPO}/actions/runs/${RUN_ID}" >/dev/null 2>&1 || true
+          done <<< "$RUNS"

@@ -18,7 +18,9 @@ _validate_field() {
 }
 
 ca_apply_schedules() {
-	mkdir -p /etc/crontabs
+	ca_init_runtime || return 1
+	local pending=/tmp/campusauth/cron_reload_pending
+	mkdir -p /etc/crontabs || return 1
 	[ -f "$CRON_FILE" ] || : > "$CRON_FILE"
 
 	local tmp failed=0
@@ -64,9 +66,14 @@ ca_apply_schedules() {
 	fi
 
 	if ! cmp -s "$CRON_FILE" "$tmp" 2>/dev/null; then
-		mv -f "$tmp" "$CRON_FILE" || return 1
-		/etc/init.d/cron reload >/dev/null 2>&1 || /etc/init.d/cron restart >/dev/null 2>&1
+		if ! : > "$pending" || ! mv -f "$tmp" "$CRON_FILE"; then
+			rm -f "$tmp"
+			return 1
+		fi
 	else
 		rm -f "$tmp"
 	fi
+	[ -f "$pending" ] || return 0
+	/etc/init.d/cron reload >/dev/null 2>&1 || /etc/init.d/cron restart >/dev/null 2>&1 || return 1
+	rm -f "$pending"
 }

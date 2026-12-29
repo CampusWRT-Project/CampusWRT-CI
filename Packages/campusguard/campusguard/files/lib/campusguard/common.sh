@@ -29,23 +29,42 @@ cg_json_esc() {
 	printf '%s' "$1" | tr '[:cntrl:]' ' ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
 }
 
-# Only a UARF-owned TCX link on this device, or its named legacy classifier.
+# Match the current procd instance to its live stats before trusting a link.
+# Only the PC instance owns the ingress program in dual mode.
 cg_uarf_ebpf_attached() {
-	local dev="$1" idx="" pid
-	if [ -r "/sys/class/net/$dev/ifindex" ]; then
-		read -r idx < "/sys/class/net/$dev/ifindex"
-		for pid in $(pidof uarf-core 2>/dev/null); do
-			awk -v idx="$idx" '
-				FNR == 1 { tcx = iface = 0 }
-				$1 == "link_type:" && $2 == "tcx" { tcx = 1 }
-				$1 == "ifindex:" && idx > 0 && $2 == idx { iface = 1 }
-				tcx && iface { found = 1; exit }
-				END { exit !found }
-			' /proc/"$pid"/fdinfo/* 2>/dev/null && return 0
-		done
+	local dev="$1" mode="${2:-}" idx pid start instance=uarf stats=/tmp/campusguard/uarf_stats
+	[ -n "$mode" ] || read -r mode < /tmp/campusguard/active_mode || return 1
+	if [ "$mode" = dual_split ]; then
+		instance=uarf_pc
+		stats="${stats}_pc"
 	fi
-	tc filter show dev "$dev" ingress 2>/dev/null |
-		grep -Eq '(^|[^A-Za-z0-9_-])(uarf_tc_fastpath|uarf-ebpf)([^A-Za-z0-9_-]|$)'
+	read -r idx < "/sys/class/net/$dev/ifindex" || return 1
+	pid="$(ubus call service list '{"name":"campusguard"}' 2>/dev/null |
+		jsonfilter -e "@.campusguard.instances.$instance.pid")"
+	case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$(cat "/proc/$pid/comm" 2>/dev/null)" = uarf-core ] || return 1
+	start="$(awk '{print $22}' "/proc/$pid/stat" 2>/dev/null)" || return 1
+	[ -n "$start" ] || return 1
+	ucode -e '
+		import { readfile } from "fs";
+		const s = json(readfile(ARGV[0]) || "{}");
+		const age = time() - s.ts;
+		if (s.pid != int(ARGV[1]) || type(s.ts) != "int" || age < -5 || age >= 15 ||
+		    (s.state ?? "running") != "running" || s.ebpf?.attached !== true ||
+		    s.ebpf.iface != ARGV[2] || (s.ebpf_direction ?? s.ebpf.dir) != "ingress")
+			exit(1);
+	' "$stats.json" "$pid" "$dev" 2>/dev/null || return 1
+	awk -v idx="$idx" '
+		FNR == 1 { tcx = iface = ingress = 0 }
+		$1 == "link_type:" && $2 == "tcx" { tcx = 1 }
+		$1 == "ifindex:" && idx > 0 && $2 == idx { iface = 1 }
+		$1 == "attach_type:" && ($2 == 46 || $2 == "ingress") { ingress = 1 }
+		tcx && iface && ingress { found = 1; exit }
+		END { exit !found }
+	' /proc/"$pid"/fdinfo/* 2>/dev/null ||
+		tc filter show dev "$dev" ingress 2>/dev/null |
+			grep -Eq '(^|[^A-Za-z0-9_-])(uarf_tc_fastpath|uarf-ebpf)([^A-Za-z0-9_-]|$)' || return 1
+	[ "$(awk '{print $22}' "/proc/$pid/stat" 2>/dev/null)" = "$start" ]
 }
 
 # Keep empty TSV columns. The newest record for an address wins.

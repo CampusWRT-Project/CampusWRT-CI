@@ -521,6 +521,21 @@ function update_esurfing_json(enabled, lines) {
 	write_private_json(json_path, doc);
 }
 
+// Hotplug may run synchronously inside ifdown, or queue behind an earlier reload.
+function set_mwan_suspended(suspend) {
+	const dir = '/tmp/campus-mwan';
+	const marker = dir + '/suspended';
+	mkdir(dir, 0o700);
+	const st = lstat(dir);
+	if (!st || st.type != 'directory' || st.uid != 0 || (st.mode & 0o077))
+		die('Unsafe CampusMWAN state directory');
+	if (suspend) {
+		write_private_json(marker, { suspended: true });
+	} else if (lstat(marker) && !unlink(marker)) {
+		die('Cannot resume CampusMWAN');
+	}
+}
+
 function sync_campusmwan(cfg, lines) {
 	if (!stat('/etc/init.d/campusmwan')) return;
 	const u = cursor();
@@ -566,6 +581,7 @@ function sync_campusmwan(cfg, lines) {
 		u.set('campusmwan', l.iface, 'up_count', '2');
 	}
 	commit_required(u, 'campusmwan');
+	set_mwan_suspended(false);
 	run_required(['/etc/init.d/campusmwan', 'restart']);
 }
 
@@ -931,6 +947,7 @@ function get_status() {
 }
 
 function stop_multidial() {
+	set_mwan_suspended(true);
 	stop_weblogin_workers();
 	update_esurfing_json(false, []);
 	if (stat('/etc/init.d/esurfingclient')) run_required(['/etc/init.d/esurfingclient', 'stop']);

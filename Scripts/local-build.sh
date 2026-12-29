@@ -86,15 +86,26 @@ fi
 
 "$CI_ROOT/.github/scripts/collect-build-reports.sh"
 
+# make defconfig resolves the selected board and subtarget, even for
+# multi-profile builds. Other directories may belong to earlier builds.
+BOARD="$(sed -n 's/^CONFIG_TARGET_BOARD="\([^"]*\)"$/\1/p' .config)"
+SUBTARGET="$(sed -n 's/^CONFIG_TARGET_SUBTARGET="\([^"]*\)"$/\1/p' .config)"
+if [[ "$BOARD" != "$WRT_TARGET" || ! "$BOARD" =~ ^[A-Za-z0-9_-]+$ || ! "$SUBTARGET" =~ ^[A-Za-z0-9_-]+$ ]]; then
+	echo "Missing or mismatched target in .config for $WRT_CONFIG" >&2
+	exit 1
+fi
+TARGET_DIR="./bin/targets/$BOARD/$SUBTARGET"
+[ -d "$TARGET_DIR" ] || { echo "Missing build output: $TARGET_DIR" >&2; exit 1; }
+
 OUT_DIR="$CI_ROOT/dist/$WRT_CONFIG"
 mkdir -p "$OUT_DIR"
 rm -f "$OUT_DIR"/*
 
 # Copy target images and manifests
-find ./bin/targets/ -type f \( -name '*.img.gz' -o -name '*.img' -o -name '*.qcow2' -o -name '*.vmdk' -o -name '*.bin' -o -name '*.ubi' -o -name '*.itb' -o -name '*.fip' -o -name '*.trx' -o -name '*.tar' -o -name '*.manifest' \) -exec cp -f -t "$OUT_DIR/" -- {} +
+find "$TARGET_DIR" -maxdepth 1 -type f \( -name '*.img.gz' -o -name '*.img' -o -name '*.qcow2' -o -name '*.vmdk' -o -name '*.bin' -o -name '*.ubi' -o -name '*.itb' -o -name '*.fip' -o -name '*.trx' -o -name '*.tar' -o -name '*.manifest' \) -exec cp -f -t "$OUT_DIR/" -- {} +
 
 # Ensure qcow2 & vmdk are present for x86_64 VM builds
-if [[ "${WRT_CONFIG^^}" == X86* ]]; then
+if [[ "$BOARD/$SUBTARGET" == x86/64 ]]; then
 	IMG_GZ=$(find "$OUT_DIR" -type f -name '*squashfs-combined-efi.img.gz' | head -n 1 || true)
 	[ -n "$IMG_GZ" ] || IMG_GZ=$(find "$OUT_DIR" -type f -name '*squashfs-combined.img.gz' | head -n 1 || true)
 	QCOW2=$(find "$OUT_DIR" -type f -name '*.qcow2' -print -quit)

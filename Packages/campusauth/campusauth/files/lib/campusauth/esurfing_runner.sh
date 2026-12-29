@@ -98,7 +98,11 @@ do_wispr_login() {
 	: > "$hdr"
 	: > "$body"
 	: > "$resp"
-	code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -D "$hdr" -o "$body" -w '%{http_code}' -A "$ua" --max-time 8 -- "$probe_url" 2>/dev/null || true)"
+	code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -D "$hdr" -o "$body" -w '%{http_code}' -A "$ua" --max-time 8 -- "$probe_url" 2>/dev/null)" || {
+		log_msg "Probe transfer failed"
+		rm -f "$hdr" "$body" "$resp"
+		return 1
+	}
 	[ -n "$code" ] || code="000"
 
 	if [ "$code" = "204" ]; then
@@ -116,11 +120,10 @@ do_wispr_login() {
 	if [ -n "$loc" ] && ca_valid_http_url "$loc"; then
 		log_msg "Portal redirect detected (${code})"
 		: > "$body"
-		if [ -n "$wan_dev" ]; then
-			curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -L --max-redirs 3 -o "$body" -A "$ua" --max-time 8 -- "$loc" 2>/dev/null || true
-		else
-			curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -L --max-redirs 3 -o "$body" -A "$ua" --max-time 8 -- "$loc" 2>/dev/null || true
-		fi
+		curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -L --max-redirs 3 -o "$body" -A "$ua" --max-time 8 -- "$loc" 2>/dev/null || {
+			rm -f "$hdr" "$body" "$resp"
+			return 1
+		}
 	fi
 
 	local login_url
@@ -160,13 +163,11 @@ do_wispr_login() {
 			enc(ENVIRON["_u"]), enc(ENVIRON["_p"]), enc(ENVIRON["_s"]), enc(ENVIRON["_g"])
 	}')"
 	: > "$resp"
-	if [ -n "$wan_dev" ]; then
-		printf '%s' "$post_body" | curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -o "$resp" -A "$ua" --max-time 10 \
-			--data-binary @- -- "$login_url" 2>/dev/null || true
-	else
-		printf '%s' "$post_body" | curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -o "$resp" -A "$ua" --max-time 10 \
-			--data-binary @- -- "$login_url" 2>/dev/null || true
-	fi
+	printf '%s' "$post_body" | curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -o "$resp" -A "$ua" --max-time 10 \
+		--data-binary @- -- "$login_url" 2>/dev/null || {
+		rm -f "$hdr" "$body" "$resp"
+		return 1
+	}
 	post_body=""
 
 	local rcode rmsg logoff_url ok=1
@@ -196,8 +197,10 @@ park_procd_daemon() {
 if [ "$profile" = "yunnan_pppoe" ]; then
 	prefixed_user="!^B6EA${username}"
 	if [ "$(uci -q get "network.${iface}.proto")" != "pppoe" ] || \
-	   [ "$(uci -q get "network.${iface}.username")" != "$prefixed_user" ]; then
-		ESURFING_PASS="$password" /usr/bin/campus-switch-pppoe "$iface" "$prefixed_user" "" "pppoe" 20 || true
+	   [ "$(uci -q get "network.${iface}.username")" != "$prefixed_user" ] || \
+	   [ "$(uci -q get "network.${iface}.password")" != "$password" ] || \
+	   ! ca_iface_ipv4 "$iface" pppoe >/dev/null; then
+		ESURFING_PASS="$password" /usr/bin/campus-switch-pppoe "$iface" "$prefixed_user" "" "pppoe" 20 || exit 1
 		log_msg "Applied Yunnan ESurfing PPPoE prefix (!^B6EA) to ${iface}"
 	fi
 	park_procd_daemon
@@ -206,11 +209,11 @@ fi
 # Handle Yunnan DHCP -> WISPr Auth -> PPPoE switch flow (switch_dhcp + switch_pppoe equivalent)
 if [ "$profile" = "yunnan_dhcp_pppoe" ]; then
 	log_msg "Starting Yunnan DHCP->Auth->PPPoE flow on ${iface}"
-	/usr/bin/campus-switch-dhcp "$iface" 20 || true
+	/usr/bin/campus-switch-dhcp "$iface" 20 || exit 1
 	profile="yunnan_web"
-	do_wispr_login || true
+	do_wispr_login || exit 1
 	prefixed_user="!^B6EA${username}"
-	ESURFING_PASS="$password" /usr/bin/campus-switch-pppoe "$iface" "$prefixed_user" "" "pppoe" 25 || true
+	ESURFING_PASS="$password" /usr/bin/campus-switch-pppoe "$iface" "$prefixed_user" "" "pppoe" 25 || exit 1
 	park_procd_daemon
 fi
 

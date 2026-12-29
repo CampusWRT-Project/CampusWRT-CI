@@ -40,7 +40,7 @@ probe_online() {
 		else
 			probe_ua="$(uci -q get campusguard.main.pc_ua || echo 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36')"
 		fi
-		code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' -A "$probe_ua" -o /dev/null -w '%{http_code}' --max-time 4 -- "$check_url" 2>/dev/null || true)"
+		code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' -A "$probe_ua" -o /dev/null -w '%{http_code}' --max-time 4 -- "$check_url" 2>/dev/null)" || code="000"
 		[ -n "$code" ] || code="000"
 		# Authoritative HTTP check: when check_url is configured, captive-portal 302 redirects
 		# or timeouts must NOT be masked by campus gateway ICMP ping permissiveness.
@@ -93,7 +93,26 @@ if [ "$ONCE" = "1" ]; then
 fi
 
 log_msg "Watchdog started (targets='${targets}' check_url='${check_url}' interval=${interval}s max_fail=${max_fail} action=${action})"
+# Save the next allowed recovery before restarting our own supervisor.
+state=/tmp/campusauth/watchdog.state
 fail_cnt=0
+backoff=20
+retry_at=0
+if [ -f "$state" ]; then
+	read -r fail_cnt backoff retry_at < "$state"
+	case "$fail_cnt:$backoff:$retry_at" in
+		*[!0-9:]*|:*|*::*|*:) fail_cnt=0; backoff=20; retry_at=0 ;;
+	esac
+fi
+
+save_watchdog() {
+	local tmp
+	tmp="$(mktemp "$state.XXXXXX")" || return 1
+	printf '%s %s %s\n' "$fail_cnt" "$backoff" "$retry_at" > "$tmp" && mv -f "$tmp" "$state" && return 0
+	rm -f "$tmp"
+	return 1
+}
+
 while true; do
 	if probe_online; then
 		if [ "$fail_cnt" -gt 0 ]; then
@@ -101,13 +120,24 @@ while true; do
 			[ -x /lib/campusauth/notify.sh ] && /lib/campusauth/notify.sh recover "校园网已自动恢复" "看门狗在 ${fail_cnt} 次探测失败后确认外网已恢复连通。" >/dev/null 2>&1 &
 		fi
 		fail_cnt=0
+		backoff=20
+		retry_at=0
+		rm -f "$state"
 	else
 		fail_cnt=$((fail_cnt + 1))
 		log_msg "Probe failed (${fail_cnt}/${max_fail})"
-		if [ "$fail_cnt" -ge "$max_fail" ]; then
-			trigger_recovery
-			fail_cnt=0
-			sleep 20
+		now="$(awk '{print int($1)}' /proc/uptime)"
+		if [ "$fail_cnt" -ge "$max_fail" ] && [ "$now" -ge "$retry_at" ]; then
+			retry_at=$((now + backoff))
+			backoff=$((backoff * 2))
+			[ "$backoff" -le 600 ] || backoff=600
+			if save_watchdog; then
+				trigger_recovery
+			else
+				log_msg "Unable to persist watchdog state, deferring recovery"
+			fi
+		else
+			save_watchdog || log_msg "Unable to persist watchdog state"
 		fi
 	fi
 	sleep "$interval"

@@ -151,12 +151,16 @@ return view.extend({
 		var btnReload = E('button', {
 			'class': 'cbi-button cbi-button-reset',
 			'click': function() {
-				callReload().then(function() {
+				return callReload().then(function(result) {
+					if (!result || result.ok !== true)
+						throw new Error(_('CampusGuard 重载失败，请检查系统日志。'));
 					return callStatus();
 				}).then(function(res) {
 					bodyHost.innerHTML = '';
 					bodyHost.appendChild(self._renderBody(res));
 					ui.addNotification(null, E('p', _('CampusGuard 防检测引擎已重新加载。')), 'info');
+				}).catch(function(err) {
+					ui.addNotification(null, E('p', {}, [String(err)]), 'error');
 				});
 			}
 		}, _('重载引擎'));

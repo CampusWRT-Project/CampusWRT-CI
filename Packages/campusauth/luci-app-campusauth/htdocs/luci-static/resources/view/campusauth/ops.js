@@ -61,8 +61,12 @@ return view.extend({
 						'click': function() {
 							return m.save().then(function() {
 								return callApplySched();
-							}).then(function() {
+							}).then(function(result) {
+								if (!result || result.ok !== true)
+									throw new Error(_('定时任务同步或 cron 重载失败，请重试。'));
 								ui.addNotification(null, E('p', _('定时任务已同步写入 /etc/crontabs/root 并重载 cron。')), 'info');
+							}).catch(function(err) {
+								ui.addNotification(null, E('p', {}, [String(err)]), 'error');
 							});
 						}
 					}, _('同步定时任务到 Cron')),

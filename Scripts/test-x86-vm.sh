@@ -56,11 +56,13 @@ FAIL_CNT=0
 
 pass() {
 	PASS_CNT=$((PASS_CNT + 1))
+	printf 'KVM_CHECK PASS line=%d\n' "${BASH_LINENO[0]}"
 	printf '\033[1;32m[PASS]\033[0m %s\n' "$1"
 }
 
 fail() {
 	FAIL_CNT=$((FAIL_CNT + 1))
+	printf 'KVM_CHECK FAIL line=%d\n' "${BASH_LINENO[0]}"
 	printf '\033[1;31m[FAIL]\033[0m %s\n' "$1"
 }
 
@@ -239,7 +241,7 @@ QEMU_PID=$!
 # Helper to run SSH inside VM (OpenWrt default root has empty password)
 vm_ssh() {
 	python3 - "$1" <<'PY'
-import os, pty, select, sys, time
+import os, pty, select, signal, sys, time
 cmd = sys.argv[1]
 pid, fd = pty.fork()
 if pid == 0:
@@ -253,28 +255,44 @@ if pid == 0:
     ])
 out = bytearray()
 sent_pw = False
-deadline = time.time() + 25
-while time.time() < deadline:
-    r, _, _ = select.select([fd], [], [], 0.3)
-    if fd in r:
+deadline = time.monotonic() + 25
+status = None
+eof = False
+while status is None:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        break
+    if not eof and select.select([fd], [], [], min(0.3, remaining))[0]:
         try:
-            c = os.read(fd, 4096)
-            if not c:
-                break
-            out.extend(c)
-            if not sent_pw and b"password:" in out.lower():
-                os.write(fd, b"\n")
-                sent_pw = True
+            chunk = os.read(fd, 4096)
+            if chunk:
+                out.extend(chunk)
+                if not sent_pw and b"password:" in out.lower():
+                    os.write(fd, b"\n")
+                    sent_pw = True
+                continue
         except OSError:
-            break
-    else:
+            pass  # Linux returns EIO when the last slave closes.
+        eof = True
+    wp, st = os.waitpid(pid, os.WNOHANG)
+    if wp == pid:
+        status = st
+    elif eof:
+        time.sleep(min(0.05, remaining))
+
+timed_out = status is None
+if timed_out:
+    os.kill(pid, signal.SIGTERM)
+    grace = time.monotonic() + 0.5
+    while time.monotonic() < grace:
         wp, st = os.waitpid(pid, os.WNOHANG)
         if wp == pid:
+            status = st
             break
-try:
-    _, status = os.waitpid(pid, 0)
-except ChildProcessError:
-    status = 0
+        time.sleep(0.02)
+    if status is None:
+        os.kill(pid, signal.SIGKILL)
+        _, status = os.waitpid(pid, 0)
 os.close(fd)
 txt = out.decode("utf-8", errors="replace")
 # Strip password prompt if present
@@ -282,7 +300,7 @@ if "password:" in txt.lower():
     lines = txt.splitlines()
     txt = "\n".join(l for l in lines if "password:" not in l.lower()).lstrip("\r\n")
 sys.stdout.write(txt)
-sys.exit(os.waitstatus_to_exitcode(status) if status else 0)
+sys.exit(124 if timed_out else os.waitstatus_to_exitcode(status))
 PY
 }
 
@@ -726,9 +744,15 @@ else
 	fail "NetKeeper PIN output unexpected (CQ=$NK_PIN_CQ HB=$NK_PIN_HB HN=$NK_PIN_HN)"
 fi
 
-NK_PPPD_OUT="$(vm_ssh 'pppd plugin campus_netkeeper.so nk_province chongqing nk_rawuser test@cq pty "true" nodetach logfd 1 dump dryrun 2>&1 || true' | tr -d '\r')"
-if echo "$NK_PPPD_OUT" | grep -q "nk_province chongqing" && ! echo "$NK_PPPD_OUT" | grep -qiE "incompatible|unrecognized|cannot open|symbol not found|failed to load"; then
-	pass "pppd 2.5+ dynamically loaded campus_netkeeper.so and parsed nk_province/nk_rawuser cleanly"
+if NK_PPPD_OUT="$(vm_ssh '
+[ -x /usr/sbin/pppd ] || exit 1
+INCLUDE_ONLY=1
+. /lib/netifd/proto/netkeeper.sh
+netkeeper_plugins || exit 1
+pppd plugin "$nk_pppoe" nic-eth1 plugin "$nk_plugin" nk_province chongqing nk_rawuser test@cq noauth nodetach logfd 1 dump dryrun 2>&1
+' | tr -d '\r')" &&
+   echo "$NK_PPPD_OUT" | grep -q "nk_province chongqing" && ! echo "$NK_PPPD_OUT" | grep -qiE "incompatible|unrecognized|cannot open|symbol not found|failed to load"; then
+	pass "pppd 2.5+ dynamically loaded PPPoE and campus_netkeeper.so and parsed nk_province/nk_rawuser cleanly"
 else
 	fail "pppd failed to load campus_netkeeper.so: $NK_PPPD_OUT"
 fi
