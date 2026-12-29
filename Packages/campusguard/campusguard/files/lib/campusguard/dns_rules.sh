@@ -313,7 +313,6 @@ address=/p2p.bilivideo.com/
 address=/p2p.douyucdn.cn/
 address=/pcdn.douyucdn.cn/
 address=/p2p.douyu.com/
-address=/p2p.qq.com/
 address=/p2p.huya.com/
 address=/pcdn.huya.com/
 address=/vcloud-p2p.com/
@@ -329,12 +328,12 @@ EOF
 			cat >> "$tmpf" <<'EOF'
 # CampusGuard DPI-style nftset traffic classification (mirrors dpimark.ko)
 # 1. Game patch/resource CDNs, storefronts, anti-cheat & game servers -> bypass UARF NFQUEUE & fast-path flowtable (L3 TTL/IPID stays active)
-nftset=/down.qq.com/down-update.qq.com/downv6.qq.com/dldir1.qq.com/dnet.mb.qq.com/dlied1.qq.com/dlied6.qq.com/4#inet#campusguard#game_cdn_ips
-nftset=/dlied1.myapp.com/dlied4.myapp.com/dlied5.myapp.com/dlied5sdk.myapp.com/sqdd.myapp.com/tcdn.qq.com/cdn-go.cn/4#inet#campusguard#game_cdn_ips
+nftset=/down.qq.com/down-update.qq.com/downv6.qq.com/dldir1.qq.com/dnet.mb.qq.com/dlied1.qq.com/dlied4.qq.com/dlied5.qq.com/dlied6.qq.com/game.gtimg.cn/down.myapp.com/myqcloud.com/qcloudcdn.com/cdntips.net/cdntips.com/tcdnlive.com/qqgamecdn.com/mgame.qq.com/4#inet#campusguard#game_cdn_ips
+nftset=/dlied1.myapp.com/dlied2.myapp.com/dlied3.myapp.com/dlied4.myapp.com/dlied5.myapp.com/dlied5sdk.myapp.com/sqdd.myapp.com/tcdn.qq.com/cdn-go.cn/4#inet#campusguard#game_cdn_ips
 nftset=/gcloudsdk.com/gcloud.qq.com/gcloudcs.com/gcloudsvcs.com/gcld.qq.com/smoba.qq.com/pvp.qq.com/sgame.qq.com/sgameglobal.com/msdk.qq.com/itop.qq.com/puffer.qq.com/dolphin.qq.com/tcdnos.com/igame.qq.com/ingame.qq.com/tgpa.qq.com/4#inet#campusguard#game_cdn_ips
 nftset=/wegame.com/wegame.com.cn/tgp.qq.com/rail.qq.com/game.qq.com/qt.qq.com/ptlogin2.qq.com/4#inet#campusguard#game_cdn_ips
 nftset=/anticheatexpert.com/gamesafe.qq.com/ace.qq.com/tguard.qq.com/tp.qq.com/pvp.ingame.qq.com/val.qq.com/valorant.qq.com/val-api.qq.com/4#inet#campusguard#game_cdn_ips
-nftset=/biligame.net/biligame.com/manjuu.com/biliapi.net/4#inet#campusguard#game_cdn_ips
+nftset=/biligame.net/biligame.com/manjuu.com/4#inet#campusguard#game_cdn_ips
 nftset=/steamcontent.com/steamstatic.com/steamgames.com/steampowered.com/steamcommunity.com/valve.net/steamserver.net/4#inet#campusguard#game_cdn_ips
 nftset=/mihoyo.com/yuanshen.com/hoyoverse.com/starrails.com/zenlesszonezero.com/mhyurl.cn/4#inet#campusguard#game_cdn_ips
 nftset=/hypergryph.com/kurogames.com/nie.netease.com/gdl.netease.com/papegames.com/lilithgames.com/seasungames.com/4#inet#campusguard#game_cdn_ips

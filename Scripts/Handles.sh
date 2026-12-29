@@ -451,3 +451,24 @@ if [ -f "$QCA_PPE_C" ] && [ -f "$QCA_PPE_PATCH" ]; then
 		rm -f "$TMP_PPE_PATCH"
 	fi
 fi
+
+#    (c) Qualcomm nss-wifi-drv patch: enable SRC_MAC_VALID for routed macvlan flows
+#        so Wi-Fi stations offloaded through NSS preserve mdw*/mdm* source MACs.
+NSS_WIFI_FLOW_C="./package/qca-nss/nss-wifi-drv/src/nss_flow.c"
+NSS_WIFI_PATCH="$PATCHES_DIR/qualcommax/991-nss-wifi-drv-macvlan-src-mac.patch"
+if [ -f "$NSS_WIFI_FLOW_C" ] && [ -f "$NSS_WIFI_PATCH" ]; then
+	if grep -q 'nss_flow_src_mac(core,' "$NSS_WIFI_FLOW_C"; then
+		echo "=== Qualcomm nss-wifi-drv macvlan SRC_MAC patch already applied ==="
+	else
+		echo "=== Applying Qualcomm nss-wifi-drv macvlan SRC_MAC patch ==="
+		TMP_NSS_PATCH="$(mktemp)"
+		tr -d '\r' < "$NSS_WIFI_PATCH" > "$TMP_NSS_PATCH"
+		if patch -p1 --dry-run --forward --batch -i "$TMP_NSS_PATCH" >/dev/null 2>&1; then
+			patch -p1 --forward --batch --no-backup-if-mismatch -i "$TMP_NSS_PATCH"
+			echo "Qualcomm nss-wifi-drv macvlan SRC_MAC patch applied cleanly."
+		else
+			echo "WARNING: Qualcomm nss-wifi-drv macvlan SRC_MAC patch did not apply cleanly against upstream; skipping."
+		fi
+		rm -f "$TMP_NSS_PATCH"
+	fi
+fi

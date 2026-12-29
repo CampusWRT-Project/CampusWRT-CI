@@ -1,0 +1,126 @@
+From: CampusWRT <campuswrt@local>
+Subject: [PATCH] nss-wifi-drv: enable SRC_MAC override for routed macvlan flows
+
+When a routed Wi-Fi flow exits a physical NSS-armed Ethernet port through
+an upper interface with a distinct MAC address (such as a single-line
+multi-dial macvlan WAN like mdw1/mdm2), nf_flow_table passes the upper
+interface's MAC in FLOW_ACTION_MANGLE(ETH) -> d->smac.
+
+Previously, nss_flow_send_v4() and nss_flow_send_v6() only populated
+src_mac_rule and set NSS_IPV4/IPV6_RULE_CREATE_SRC_MAC_VALID when a DSA
+service_tag was present. For non-DSA macvlan uppers, the NSS firmware
+transmitted offloaded Wi-Fi frames using the underlying physical port's
+base MAC instead of the macvlan's MAC, causing campus/ISP IP-MAC binding
+(e.g. Ruijie/Dr.COM) to drop offloaded Wi-Fi flows.
+
+Fix this by:
+- Enabling NSS_SRC_MAC_FLOW_VALID / NSS_SRC_MAC_RETURN_VALID on routed
+  non-PPPoE flows whenever a non-Wi-Fi physical NSS port's egress smac
+  differs from the port's base dev_addr (while keeping DSA service_tag
+  behavior unchanged).
+- Checking smac changes unconditionally on routed flow refreshes in
+  nss_flow_replace() so MAC updates on macvlan uppers trigger rule
+  reinstallation.
+
+Signed-off-by: CampusWRT <campuswrt@local>
+---
+--- a/package/qca-nss/nss-wifi-drv/src/nss_flow.c
++++ b/package/qca-nss/nss-wifi-drv/src/nss_flow.c
+@@ -1204,13 +1204,53 @@ static_assert(NSS_IPV4_CR_BUFFER_ALLOC_FAIL_ERROR ==
+ 
+ /* The firmware's source MAC fields follow the connection sides: a
+  * packet going back to the flow side uses the flow side's source MAC.
++ *
++ * In addition to DSA service-tag conduits, routed flows exiting a physical
++ * port through an upper interface with its own MAC (such as a macvlan
++ * multi-dial WAN) must override the physical port's default source MAC.
+  */
+-static void nss_flow_src_mac(struct nss_src_mac_rule *rule,
+-			     const struct nss_flow_entry *e)
++static bool nss_flow_src_mac(struct nss_core *core,
++			     struct nss_src_mac_rule *rule,
++			     const struct nss_flow_entry *e,
++			     const struct nss_flow_encap *x)
+ {
+-	rule->mac_valid_flags = NSS_SRC_MAC_FLOW_VALID | NSS_SRC_MAC_RETURN_VALID;
+-	nss_flow_mac(rule->flow_src_mac, e->dir[FLOW_OFFLOAD_DIR_REPLY].smac);
+-	nss_flow_mac(rule->return_src_mac, e->dir[FLOW_OFFLOAD_DIR_ORIGINAL].smac);
++	const u8 *flow_smac = e->dir[FLOW_OFFLOAD_DIR_REPLY].smac;
++	const u8 *ret_smac = e->dir[FLOW_OFFLOAD_DIR_ORIGINAL].smac;
++	int flow_if = e->dir[FLOW_OFFLOAD_DIR_ORIGINAL].ifnum;
++	int ret_if = e->dir[FLOW_OFFLOAD_DIR_REPLY].ifnum;
++
++	rule->mac_valid_flags = 0;
++	if (e->dir[0].service_tag || e->dir[1].service_tag) {
++		rule->mac_valid_flags = NSS_SRC_MAC_FLOW_VALID |
++					NSS_SRC_MAC_RETURN_VALID;
++		nss_flow_mac(rule->flow_src_mac, flow_smac);
++		nss_flow_mac(rule->return_src_mac, ret_smac);
++		return true;
++	}
++
++	guard(rcu)();
++	if (x->pppoe[0] < 0 && is_valid_ether_addr(flow_smac) &&
++	    flow_if >= 0 && flow_if < NSS_INTERFACE_MAX) {
++		struct net_device *dev = rcu_dereference(core->iface[flow_if]);
++
++		if (dev && !nss_dev_is_wifi(dev) &&
++		    !ether_addr_equal(flow_smac, dev->dev_addr)) {
++			rule->mac_valid_flags |= NSS_SRC_MAC_FLOW_VALID;
++			nss_flow_mac(rule->flow_src_mac, flow_smac);
++		}
++	}
++	if (x->pppoe[1] < 0 && is_valid_ether_addr(ret_smac) &&
++	    ret_if >= 0 && ret_if < NSS_INTERFACE_MAX) {
++		struct net_device *dev = rcu_dereference(core->iface[ret_if]);
++
++		if (dev && !nss_dev_is_wifi(dev) &&
++		    !ether_addr_equal(ret_smac, dev->dev_addr)) {
++			rule->mac_valid_flags |= NSS_SRC_MAC_RETURN_VALID;
++			nss_flow_mac(rule->return_src_mac, ret_smac);
++		}
++	}
++
++	return rule->mac_valid_flags != 0;
+ }
+ 
+ static int nss_flow_send_v4(struct nss_core *core, struct nss_flow_entry *e,
+@@ -1278,12 +1318,9 @@ static int nss_flow_send_v4(struct nss_core *core, struct nss_flow_entry *e,
+ 	c->valid_flags = NSS_IPV4_RULE_CREATE_CONN_VALID |
+ 			 NSS_IPV4_RULE_CREATE_QOS_VALID |
+ 			 NSS_IPV4_RULE_CREATE_NEXTHOP_VALID;
+-	if (!e->bridged && (e->dir[0].service_tag || e->dir[1].service_tag)) {
+-		nss_flow_src_mac(&c->src_mac_rule, e);
+-		c->valid_flags |= NSS_IPV4_RULE_CREATE_SRC_MAC_VALID;
+-	}
+-
+ 	nss_flow_encap_get(e, &x);
++	if (!e->bridged && nss_flow_src_mac(core, &c->src_mac_rule, e, &x))
++		c->valid_flags |= NSS_IPV4_RULE_CREATE_SRC_MAC_VALID;
+ 	if (x.vlan[0] != NSS_FLOW_VLAN_NONE || x.vlan[1] != NSS_FLOW_VLAN_NONE) {
+ 		c->vlan_primary_rule.ingress_vlan_tag = x.vlan[0];
+ 		c->vlan_primary_rule.egress_vlan_tag = x.vlan[1];
+@@ -1397,12 +1434,9 @@ static int nss_flow_send_v6(struct nss_core *core, struct nss_flow_entry *e,
+ 	c->valid_flags = NSS_IPV6_RULE_CREATE_CONN_VALID |
+ 			 NSS_IPV6_RULE_CREATE_QOS_VALID |
+ 			 NSS_IPV6_RULE_CREATE_NEXTHOP_VALID;
+-	if (!e->bridged && (e->dir[0].service_tag || e->dir[1].service_tag)) {
+-		nss_flow_src_mac(&c->src_mac_rule, e);
+-		c->valid_flags |= NSS_IPV6_RULE_CREATE_SRC_MAC_VALID;
+-	}
+-
+ 	nss_flow_encap_get(e, &x);
++	if (!e->bridged && nss_flow_src_mac(core, &c->src_mac_rule, e, &x))
++		c->valid_flags |= NSS_IPV6_RULE_CREATE_SRC_MAC_VALID;
+ 	if (x.vlan[0] != NSS_FLOW_VLAN_NONE || x.vlan[1] != NSS_FLOW_VLAN_NONE) {
+ 		c->vlan_primary_rule.ingress_vlan_tag = x.vlan[0];
+ 		c->vlan_primary_rule.egress_vlan_tag = x.vlan[1];
+@@ -1764,7 +1798,7 @@ static int nss_flow_replace(struct nss_core *core, struct flow_cls_offload *f)
+ 		    old.vid == e->dir[dir].vid &&
+ 		    old.vtpid == e->dir[dir].vtpid &&
+ 		    old.service_tag == e->dir[dir].service_tag &&
+-		    (e->bridged || !locked || ether_addr_equal(old.smac, e->dir[dir].smac)))
++		    (e->bridged || ether_addr_equal(old.smac, e->dir[dir].smac)))
+ 			return 0;
+ 		ret = nss_flow_withdraw(core, e);
+ 		if (ret) {
