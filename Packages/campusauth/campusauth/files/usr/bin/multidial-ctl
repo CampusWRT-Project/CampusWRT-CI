@@ -287,7 +287,7 @@ function load_multidial_config() {
 	if (!(balance_mode in ['weighted', 'failover', 'lowest_rtt'])) balance_mode = 'weighted';
 	let sticky_mode = u.get('multidial', 'main', 'sticky_mode') || 'flow';
 	if (!(sticky_mode in ['flow', 'dst', 'src', 'none'])) sticky_mode = 'flow';
-	const probe_targets = u.get('multidial', 'main', 'probe_targets') || '223.5.5.5:443,1.12.12.12:443';
+	const probe_targets = u.get('multidial', 'main', 'probe_targets') || '223.5.5.5:443,1.12.12.12:443,119.29.29.29:443';
 
 	const wl_preset = u.get('multidial', 'main', 'wl_preset') || 'srun4k';
 	const wl_login_url = u.get('multidial', 'main', 'wl_login_url') || '';
@@ -535,8 +535,8 @@ function sync_campusmwan(cfg, lines) {
 		u.set('campusmwan', l.iface, 'probe_mode', 'tcp');
 		u.set('campusmwan', l.iface, 'targets', cfg.probe_targets);
 		u.set('campusmwan', l.iface, 'interval_ms', '3000');
-		u.set('campusmwan', l.iface, 'timeout_ms', '1500');
-		u.set('campusmwan', l.iface, 'down_count', '5');
+		u.set('campusmwan', l.iface, 'timeout_ms', '3000');
+		u.set('campusmwan', l.iface, 'down_count', '8');
 		u.set('campusmwan', l.iface, 'up_count', '2');
 	}
 	u.commit('campusmwan');

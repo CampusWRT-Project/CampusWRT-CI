@@ -53,6 +53,28 @@ cg_apply_dns_rules() {
 		uci set dhcp.@dnsmasq[0].filter_https='0'
 		changed_dhcp=1
 	fi
+	# Clamp overly aggressive upstream ROM cache TTLs (e.g. 3600s) so rotated/dead CDN IPs do not stall apps for an hour
+	local cur_min_ttl cur_stale_ttl
+	cur_min_ttl="$(uci -q get dhcp.@dnsmasq[0].min_cache_ttl)"
+	case "$cur_min_ttl" in
+		''|*[!0-9]*) ;;
+		*)
+			if [ "$cur_min_ttl" -gt 120 ]; then
+				uci set dhcp.@dnsmasq[0].min_cache_ttl='60'
+				changed_dhcp=1
+			fi
+			;;
+	esac
+	cur_stale_ttl="$(uci -q get dhcp.@dnsmasq[0].use_stale_cache)"
+	case "$cur_stale_ttl" in
+		''|*[!0-9]*) ;;
+		*)
+			if [ "$cur_stale_ttl" -gt 600 ]; then
+				uci set dhcp.@dnsmasq[0].use_stale_cache='300'
+				changed_dhcp=1
+			fi
+			;;
+	esac
 
 	if [ "$dns_upstream_mode" = "campus_dhcp" ]; then
 		if [ -x /etc/init.d/https-dns-proxy ]; then
