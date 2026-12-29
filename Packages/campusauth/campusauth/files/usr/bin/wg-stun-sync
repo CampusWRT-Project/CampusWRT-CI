@@ -138,6 +138,31 @@ case "$NEW_EP" in
 		ep_port="${NEW_EP##*:}"
 		;;
 esac
+if [ -n "$ep_host" ]; then
+	# If netifd pinned a /32 host route for ep_host on a higher-metric/flapping WAN (e.g. a
+	# secondary macvlan winning the boot-time DHCP race), realign it to the lowest-metric default.
+	case "$ep_host" in
+		*:*) ;;
+		*)
+			best_def="$(ip -4 route show default 2>/dev/null | head -n1 || true)"
+			best_gw="$(printf '%s\n' "$best_def" | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')"
+			best_dev="$(printf '%s\n' "$best_def" | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')"
+			best_src="$(printf '%s\n' "$best_def" | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')"
+			cur_host_rt="$(ip -4 route show exact "${ep_host}/32" 2>/dev/null | head -n1 || true)"
+			cur_host_dev="$(printf '%s\n' "$cur_host_rt" | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')"
+			if [ -n "$best_dev" ] && [ -n "$cur_host_dev" ] && [ "$cur_host_dev" != "$best_dev" ] && [ "$best_dev" != "$IFACE" ]; then
+				if [ -n "$best_gw" ] && [ -n "$best_src" ]; then
+					ip -4 route replace "${ep_host}/32" via "$best_gw" dev "$best_dev" src "$best_src" 2>/dev/null || true
+				elif [ -n "$best_gw" ]; then
+					ip -4 route replace "${ep_host}/32" via "$best_gw" dev "$best_dev" 2>/dev/null || true
+				else
+					ip -4 route replace "${ep_host}/32" dev "$best_dev" 2>/dev/null || true
+				fi
+				ip -4 route del "${ep_host}/32" dev "$cur_host_dev" 2>/dev/null || true
+			fi
+			;;
+	esac
+fi
 if command -v conntrack >/dev/null 2>&1 && [ -n "$ep_host" ] && [ -n "$ep_port" ]; then
 	case "$ep_host" in
 		*:*) conntrack -D -f ipv6 -p udp -d "$ep_host" --dport "$ep_port" >/dev/null 2>&1 || true ;;

@@ -464,3 +464,61 @@ if [[ "${WRT_TARGET:-qualcommax}" == qualcommax ]]; then
 			"$PATCHES_DIR/qualcommax/991-nss-wifi-drv-macvlan-src-mac.patch"
 	fi
 fi
+
+#    (d) Qualcomm IPQ6000 unregulated CPU frequency guard: boards without cpu-supply
+#        (e.g. ZN M2, CMIOT AX18, Link NN6000 v1/v2, GL-AX1800) cannot raise core voltage
+#        above boot default and must stay capped at the silicon-rated 1.2 GHz OPP.
+IPQ6000_OPP_PATCH="$PATCHES_DIR/qualcommax/992-cpufreq-ipq6000-cap-unregulated-1200mhz.patch"
+if [ -f "$IPQ6000_OPP_PATCH" ]; then
+	for QCA_PDIR in ./target/linux/qualcommax/patches-6.*; do
+		[ -d "$QCA_PDIR" ] || continue
+		if grep -rq 'opp-1512000000' "$QCA_PDIR" 2>/dev/null; then
+			echo "=== Installing IPQ6000 unregulated 1.2GHz CPU OPP cap into $QCA_PDIR ==="
+			tr -d '\r' < "$IPQ6000_OPP_PATCH" > "$QCA_PDIR/992-cpufreq-ipq6000-cap-unregulated-1200mhz.patch"
+		fi
+	done
+fi
+
+#    (e) Qualcomm nss-wifi-drv log shadow timer optimization: relax default 200us (5000Hz)
+#        CPU0 polling to 50ms (20Hz), cutting idle CPU0 arch_timer interrupts by ~98%.
+NSS_WIFI_RING_C="./package/qca-nss/nss-wifi-drv/src/nss_ring.c"
+NSS_POLL_PATCH="$PATCHES_DIR/qualcommax/993-nss-wifi-drv-log-poll-interval.patch"
+if [ -f "$NSS_WIFI_RING_C" ] && [ -f "$NSS_POLL_PATCH" ]; then
+	if grep -q 'nss_log_poll_us = 50000;' "$NSS_WIFI_RING_C"; then
+		echo "=== Qualcomm nss-wifi-drv log_poll_us patch already applied ==="
+	else
+		echo "=== Applying Qualcomm nss-wifi-drv log_poll_us 50ms patch ==="
+		TMP_POLL_PATCH="$(mktemp)"
+		tr -d '\r' < "$NSS_POLL_PATCH" > "$TMP_POLL_PATCH"
+		if patch -p1 --dry-run --forward --batch -i "$TMP_POLL_PATCH" >/dev/null 2>&1; then
+			patch -p1 --forward --batch --no-backup-if-mismatch -i "$TMP_POLL_PATCH"
+			echo "Qualcomm nss-wifi-drv log_poll_us patch applied cleanly."
+		else
+			echo "WARNING: Qualcomm nss-wifi-drv log_poll_us patch did not apply cleanly; skipping."
+		fi
+		rm -f "$TMP_POLL_PATCH"
+	fi
+fi
+
+#    (f) Qualcomm pstore/ramoops activation: activate the 1 MiB ramoops@4ed00000 reserved
+#        memory region already present in IPQ60xx/IPQ807x DTS so kernel panics survive reboot.
+for QCA_KCFG in ./target/linux/qualcommax/config-6.*; do
+	[ -f "$QCA_KCFG" ] || continue
+	if ! grep -q '^CONFIG_PSTORE_RAM=y$' "$QCA_KCFG"; then
+		echo "=== Enabling CONFIG_PSTORE_RAM in $QCA_KCFG ==="
+		for sym in \
+			"CONFIG_PSTORE=y" \
+			"CONFIG_PSTORE_DEFAULT_KMSG_BYTES=10240" \
+			"CONFIG_PSTORE_COMPRESS=y" \
+			"CONFIG_PSTORE_CONSOLE=y" \
+			"CONFIG_PSTORE_RAM=y" \
+			"CONFIG_REED_SOLOMON=y" \
+			"CONFIG_REED_SOLOMON_ENC8=y" \
+			"CONFIG_REED_SOLOMON_DEC8=y"
+		do
+			key="${sym%%=*}"
+			sed -i "/^# ${key} is not set$/d; /^${key}=/d" "$QCA_KCFG"
+			echo "$sym" >> "$QCA_KCFG"
+		done
+	fi
+done
