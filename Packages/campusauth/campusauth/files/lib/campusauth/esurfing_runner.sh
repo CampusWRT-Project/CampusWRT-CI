@@ -23,10 +23,7 @@ GUID_FILE="/etc/campusauth/esurfing.guid"
 
 log_msg() {
 	printf '%s [esurfing] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG"
-	# Cap log size to protect tmpfs on low-RAM ARM routers
-	if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 65536 ]; then
-		tail -n 200 "$LOG" > "${LOG}.tmp.$$" && mv -f "${LOG}.tmp.$$" "$LOG"
-	fi
+	ca_trim_log "$LOG"
 }
 
 ensure_guid() {
@@ -117,7 +114,7 @@ do_wispr_login() {
 
 	# Fetch portal XML if redirected
 	if [ -n "$loc" ] && ca_valid_http_url "$loc"; then
-		log_msg "Portal redirect detected (${code}) -> ${loc}"
+		log_msg "Portal redirect detected (${code})"
 		: > "$body"
 		if [ -n "$wan_dev" ]; then
 			curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -L --max-redirs 3 -o "$body" -A "$ua" --max-time 8 -- "$loc" 2>/dev/null || true
@@ -144,7 +141,7 @@ do_wispr_login() {
 		return 1
 	fi
 
-	log_msg "Posting WISPr login (${profile}, dev=${wan_dev:-auto}, guid=${guid}) to ${login_url}"
+	log_msg "Posting WISPr login (${profile}, dev=${wan_dev:-auto})"
 	# URL-encode and pass form fields via stdin (--data-binary @-) so password never appears in /proc/<pid>/cmdline.
 	local post_body
 	post_body="$(_u="$post_user" _p="$password" _s="$probe_url" _g="$guid" LC_ALL=C awk '
@@ -177,7 +174,7 @@ do_wispr_login() {
 	rmsg="$(extract_xml_tag "ReplyMessage" "$resp")"
 	logoff_url="$(extract_xml_tag "LogoffURL" "$resp")"
 	[ -n "$logoff_url" ] && ca_valid_http_url "$logoff_url" && printf '%s\n' "$logoff_url" > /tmp/campusauth/esurfing_logoff_url
-	log_msg "WISPr login result: ResponseCode=${rcode:-unknown} ReplyMessage=${rmsg:-none}"
+	log_msg "WISPr login result: ResponseCode=${rcode:-unknown}"
 
 	if [ "$rcode" = "50" ] || { [ -z "$rcode" ] && printf '%s' "$rmsg" | grep -qiE 'success|login.*ok|已登录'; }; then
 		ok=0

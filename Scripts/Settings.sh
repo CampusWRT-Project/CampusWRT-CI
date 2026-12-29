@@ -13,6 +13,11 @@ WRT_WORD="${WRT_WORD:-12345678}"
 WRT_MARK="${WRT_MARK:-CampusWRT}"
 WRT_DATE="${WRT_DATE:-$(TZ=UTC-8 date +"%y.%m.%d-%H.%M")}"
 
+# The following values are embedded in generated shell, JS and Kconfig files.
+[[ "$WRT_THEME" =~ ^[A-Za-z0-9_-]+$ && "$WRT_NAME" =~ ^[A-Za-z0-9_.-]+$ ]] || exit 1
+[[ "$WRT_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || exit 1
+[[ "$WRT_MARK" =~ ^[A-Za-z0-9_.-]+$ && "$WRT_DATE" =~ ^[A-Za-z0-9_.-]+$ ]] || exit 1
+
 sed_escape() {
 	printf '%s' "$1" | sed -e 's/[\/&\\]/\\&/g'
 }
@@ -160,7 +165,16 @@ if [ -f "$CI_ROOT/Config/PRIVATE.txt" ]; then
 fi
 
 if [ -n "${WRT_PACKAGE:-}" ]; then
-	printf '%s\n' "$WRT_PACKAGE" >> ./.config
+	# Accept both real newlines and the literal separator in workflow_dispatch.
+	while IFS= read -r line; do
+		line=${line%$'\r'}
+		[[ -z "$line" || "$line" == \#* && "$line" != *" is not set" ]] && continue
+		if [[ ! "$line" =~ ^(CONFIG_[A-Za-z0-9_.+-]+=|\#\ CONFIG_[A-Za-z0-9_.+-]+\ is\ not\ set$) || "$line" == *'$'* || "$line" == *\\ ]]; then
+			echo "Invalid extra Kconfig assignment" >&2
+			exit 1
+		fi
+		printf '%s\n' "$line"
+	done <<< "${WRT_PACKAGE//\\n/$'\n'}" >> ./.config
 fi
 
 # Qualcomm qualcommax WIFI-NO: switch Q6 DTS to nowifi.dtsi for extra free RAM (VIKINGYFY parity)

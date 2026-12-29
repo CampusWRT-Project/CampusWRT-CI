@@ -6,7 +6,7 @@
 
 'use strict';
 
-import { readfile, writefile, lsdir, stat, unlink } from 'fs';
+import { readfile, writefile, lsdir, stat, lstat, mkdir, open, rename, unlink } from 'fs';
 import { cursor } from 'uci';
 import { connect } from 'ubus';
 
@@ -43,8 +43,19 @@ function run_quiet(argv) {
 	return system(['/bin/sh', '-c', '"$@" >/dev/null 2>&1', '_', ...argv]);
 }
 
-function sh_sq(s) {
-	return "'" + replace('' + (s ?? ''), "'", "'\\''") + "'";
+// Publish credentials only after both the write and close have succeeded.
+function write_private_json(path, doc) {
+	const pid = match(readfile('/proc/self/stat') || '', /^(\d+)/)?.[1];
+	if (!pid) die('Cannot determine process ID');
+	const tmp = `${path}.tmp.${pid}`;
+	const fp = open(tmp, 'wx', 0o600);
+	if (!fp) die('Cannot create temporary configuration');
+	const data = sprintf('%.2J\n', doc);
+	const written = fp.write(data);
+	if (!fp.close() || written != length(data) || !rename(tmp, path)) {
+		unlink(tmp);
+		die('Cannot save configuration');
+	}
 }
 
 function slot_fwmark_hex(slot) {
@@ -110,8 +121,15 @@ function read_weblogin_running_ifaces() {
 }
 
 function stop_weblogin_workers() {
+	for (let path in ['/tmp/campusauth', MD_WL_DIR]) {
+		mkdir(path, 0o700);
+		const st = lstat(path);
+		if (!st || st.type != 'directory' || st.uid != 0 || (st.mode & 0o077))
+			die('Unsafe WebLogin state directory');
+	}
 	const entries = lsdir(MD_WL_DIR) ?? [];
 	for (let f in entries) {
+		if (!match(f, /^md_[wm][0-9]+\.(pid|json|env)$/)) continue;
 		if (match(f, /\.pid$/)) {
 			const pid = int(trim(readfile(`${MD_WL_DIR}/${f}`) || '0'));
 			if (pid > 1) {
@@ -127,29 +145,23 @@ function stop_weblogin_workers() {
 function start_weblogin_workers(cfg, lines) {
 	stop_weblogin_workers();
 	if (!cfg.enabled || cfg.auth_proto != 'weblogin' || length(lines) == 0) return;
-	run_quiet(['mkdir', '-p', MD_WL_DIR]);
-	run_quiet(['chmod', '700', MD_WL_DIR]);
 
 	for (let l in lines) {
-		const env_path = `${MD_WL_DIR}/${l.iface}.env`;
-		const pid_path = `${MD_WL_DIR}/${l.iface}.pid`;
-		const ua = (l.role == 'wireless') ? AND_UA : WIN_UA;
-		const content =
-			`preset=${sh_sq(cfg.wl_preset)}\n` +
-			`iface=${sh_sq(l.iface)}\n` +
-			`username=${sh_sq(l.username)}\n` +
-			`password=${sh_sq(l.password)}\n` +
-			`login_url=${sh_sq(cfg.wl_login_url)}\n` +
-			`post_data=${sh_sq(cfg.wl_post_data)}\n` +
-			`check_url=${sh_sq(cfg.wl_check_url)}\n` +
-			`srun_ac_id=${sh_sq(cfg.wl_srun_ac_id)}\n` +
-			`ua=${sh_sq(ua)}\n` +
-			`interval=60\n` +
-			`MD_PID_FILE=${sh_sq(pid_path)}\n`;
-		writefile(env_path, content);
-		run_quiet(['chmod', '600', env_path]);
+		const path = `${MD_WL_DIR}/${l.iface}.json`;
+		write_private_json(path, {
+			preset: cfg.wl_preset,
+			iface: l.iface,
+			username: l.username,
+			password: l.password,
+			login_url: cfg.wl_login_url,
+			post_data: cfg.wl_post_data,
+			check_url: cfg.wl_check_url,
+			srun_ac_id: cfg.wl_srun_ac_id,
+			ua: l.role == 'wireless' ? AND_UA : WIN_UA
+		});
 		system(['/bin/sh', '-c',
-			`/lib/campusauth/weblogin_runner.sh --md-env ${sh_sq(env_path)} </dev/null >/dev/null 2>&1 1000>&- &`
+			'/lib/campusauth/weblogin_runner.sh --md-env "$1" </dev/null >/dev/null 2>&1 1000>&- &',
+			'_', path
 		]);
 	}
 }
@@ -488,11 +500,7 @@ function update_esurfing_json(enabled, lines) {
 	}
 
 	run_quiet(['mkdir', '-p', cfg_dir]);
-	const self_pid = match(readfile('/proc/self/stat') || '', /^(\d+)/)?.[1] || '0';
-	const tmp_path = `${json_path}.tmp.${self_pid}`;
-	writefile(tmp_path, sprintf('%.2J\n', doc));
-	run_quiet(['chmod', '600', tmp_path]);
-	run_quiet(['mv', '-f', tmp_path, json_path]);
+	write_private_json(json_path, doc);
 }
 
 function sync_campusmwan(cfg, lines) {
@@ -756,20 +764,19 @@ function apply_multidial_inner() {
 	};
 }
 
-function apply_multidial() {
+function with_lock(operation) {
 	run_quiet(['mkdir', '-p', '/var/lock']);
-	if (system(['lock', '-n', '/var/lock/multidial.lock']) != 0) {
+	if (system(['lock', '-n', '/var/lock/multidial.lock']) != 0)
 		return { ok: false, error: 'multidial operation already in progress' };
-	}
-	let res;
+
+	let result;
 	try {
-		res = apply_multidial_inner();
+		result = operation();
 	} catch (e) {
-		run_quiet(['lock', '-u', '/var/lock/multidial.lock']);
-		return { ok: false, error: `${e}` };
+		result = { ok: false, error: `${e}` };
 	}
 	run_quiet(['lock', '-u', '/var/lock/multidial.lock']);
-	return res;
+	return result;
 }
 
 function get_status() {
@@ -883,31 +890,23 @@ function get_status() {
 }
 
 function stop_multidial() {
-	run_quiet(['mkdir', '-p', '/var/lock']);
-	const locked = (system(['lock', '-n', '/var/lock/multidial.lock']) == 0);
-	try {
-		stop_weblogin_workers();
-		update_esurfing_json(false, []);
-		if (stat('/etc/init.d/esurfingclient')) run_quiet(['/etc/init.d/esurfingclient', 'stop']);
-		if (stat('/etc/init.d/campusmwan')) run_quiet(['/etc/init.d/campusmwan', 'stop']);
-		const u_net = cursor();
-		u_net.load('network');
-		u_net.foreach('network', 'interface', (s) => {
-			if (match(s['.name'], /^md_[wm]\d+$/)) run_quiet(['ifdown', s['.name']]);
-		});
-	} catch (e) {
-		if (locked) run_quiet(['lock', '-u', '/var/lock/multidial.lock']);
-		return { ok: false, error: `${e}` };
-	}
-	if (locked) run_quiet(['lock', '-u', '/var/lock/multidial.lock']);
+	stop_weblogin_workers();
+	update_esurfing_json(false, []);
+	if (stat('/etc/init.d/esurfingclient')) run_quiet(['/etc/init.d/esurfingclient', 'stop']);
+	if (stat('/etc/init.d/campusmwan')) run_quiet(['/etc/init.d/campusmwan', 'stop']);
+	const u_net = cursor();
+	u_net.load('network');
+	u_net.foreach('network', 'interface', (s) => {
+		if (match(s['.name'], /^md_[wm]\d+$/)) run_quiet(['ifdown', s['.name']]);
+	});
 	return { ok: true };
 }
 
 const cmd = ARGV[0] || 'status';
 if (cmd == 'apply' || cmd == 'boot') {
-	print(sprintf('%J\n', apply_multidial()));
+	print(sprintf('%J\n', with_lock(apply_multidial_inner)));
 } else if (cmd == 'stop') {
-	print(sprintf('%J\n', stop_multidial()));
+	print(sprintf('%J\n', with_lock(stop_multidial)));
 } else if (cmd == 'status') {
 	print(sprintf('%J\n', get_status()));
 } else {

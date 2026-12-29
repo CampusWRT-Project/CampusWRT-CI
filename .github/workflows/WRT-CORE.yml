@@ -42,7 +42,6 @@ on:
         type: boolean
 
 env:
-  GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
   WRT_CONFIG: ${{inputs.WRT_CONFIG}}
   WRT_THEME: ${{inputs.WRT_THEME}}
   WRT_NAME: ${{inputs.WRT_NAME}}
@@ -59,12 +58,16 @@ jobs:
   core:
     name: ${{inputs.WRT_CONFIG}} (${{inputs.WRT_SOURCE}})
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       cache_prefix: ${{steps.initialize-values.outputs.cache_prefix}}
       cache_key: ${{steps.clone-code.outputs.cache_key}}
     steps:
       - name: Checkout CampusWRT-CI
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Initialize Build Host
         env:
@@ -88,6 +91,9 @@ jobs:
       - name: Initialize Build Metadata
         id: initialize-values
         run: |
+          [[ "$WRT_CONFIG" =~ ^[A-Za-z0-9_-]+$ && -f "./Config/$WRT_CONFIG.txt" ]] || exit 1
+          [[ "$WRT_SOURCE" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || exit 1
+          git check-ref-format --branch "$WRT_BRANCH" >/dev/null
           WRT_TARGET=$(grep -m 1 -oP '^CONFIG_TARGET_\K[^=_]+(?=\=y)' "./Config/$WRT_CONFIG.txt")
           WRT_SUBTARGET=$(grep -m 1 -oP "^CONFIG_TARGET_${WRT_TARGET}_\K[^=_]+(?=\=y)" "./Config/$WRT_CONFIG.txt")
           WRT_CACHE_SOURCE=${WRT_SOURCE//\//-}
@@ -116,7 +122,7 @@ jobs:
         run: |
           for attempt in 1 2 3 4; do
             rm -rf ./wrt/* ./wrt/.[!.]* ./wrt/..?* 2>/dev/null || true
-            if git clone --depth=1 --single-branch --branch "$WRT_BRANCH" "$WRT_REPO" ./wrt/; then
+            if git clone --depth=1 --single-branch --branch "$WRT_BRANCH" -- "$WRT_REPO" ./wrt/; then
               break
             fi
             [ "$attempt" -eq 4 ] && { echo "ERROR: failed to clone $WRT_REPO after 4 attempts" >&2; exit 1; }
@@ -137,7 +143,7 @@ jobs:
       - name: Restore Build Cache
         id: cache-restore
         if: ${{ !inputs.WRT_TEST }}
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           key: ${{env.WRT_CACHE_KEY}}
           restore-keys: ${{env.WRT_CACHE_PREFIX}}-
@@ -148,6 +154,8 @@ jobs:
 
       - name: Prepare Restored Build Cache
         if: ${{ !inputs.WRT_TEST && steps.cache-restore.outputs.cache-matched-key != '' }}
+        env:
+          MATCHED_KEY: ${{steps.cache-restore.outputs.cache-matched-key}}
         run: |
           # Validate restored host rustc before touching stamps: stale symlinks/binaries from older
           # runner or feed-rust caches break tools/bindgen with "librustc_driver-*.so: No such file".
@@ -171,7 +179,7 @@ jobs:
           done
           mkdir -p ./wrt/tmp
           echo "1" > ./wrt/tmp/.build
-          echo "restored build cache: ${{steps.cache-restore.outputs.cache-matched-key}}"
+          echo "restored build cache: $MATCHED_KEY"
 
       - name: Update Feeds
         run: |
@@ -232,7 +240,7 @@ jobs:
       - name: Upload Build Reports Artifact
         if: ${{ !inputs.WRT_TEST && always() }}
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: build-reports-${{env.WRT_CONFIG}}-${{env.WRT_DATE}}
           path: ./build-reports/*
@@ -241,7 +249,7 @@ jobs:
 
       - name: Save Build Cache
         if: ${{ !inputs.WRT_TEST && success() && steps.cache-restore.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           key: ${{env.WRT_CACHE_KEY}}
           path: |
@@ -275,7 +283,7 @@ jobs:
               fi
             fi
 
-            find ./bin/targets/ -type f \( -name '*.img.gz' -o -name '*.img' -o -name '*.qcow2' -o -name '*.vmdk' -o -name '*.bin' -o -name '*.ubi' -o -name '*.itb' -o -name '*.fip' -o -name '*.trx' -o -name '*.tar' -o -name '*.manifest' \) -exec cp -f {} ./upload/ \;
+            find ./bin/targets/ -type f \( -name '*.img.gz' -o -name '*.img' -o -name '*.qcow2' -o -name '*.vmdk' -o -name '*.bin' -o -name '*.ubi' -o -name '*.itb' -o -name '*.fip' -o -name '*.trx' -o -name '*.tar' -o -name '*.manifest' \) -exec cp -f -t ./upload/ -- {} +
             # Bundle auxiliary bootloader blobs (preloader / bl31-uboot / gpt / ram-bl2) into one archive
             # so MediaTek/ARM releases stay concise and do not trip GitHub Release secondary rate limits.
             (
@@ -287,13 +295,13 @@ jobs:
                 rm -f "${BL_FILES[@]}"
               fi
               rm -f sha256sums.txt
-              sha256sum * > sha256sums.txt
+              sha256sum -- * > sha256sums.txt
             )
           fi
 
       - name: Upload Dry-Run Config Artifact
         if: ${{ inputs.WRT_TEST }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: config-${{env.WRT_CONFIG}}-${{env.WRT_DATE}}
           path: ./wrt/upload/*
@@ -328,16 +336,16 @@ jobs:
           trap 'rm -f "$NOTES_FILE"' EXIT
           {
             printf '## CampusWRT (%s)\n' "${WRT_CONFIG}"
-            printf -- '- **Upstream**: `%s` (`%s` @ `%s`)\n' "${WRT_REPO}" "${WRT_BRANCH}" "${WRT_HASH}"
-            printf -- '- **Kernel**: `%s`\n' "${WRT_KVER}"
-            printf -- '- **Default Theme**: `%s`\n' "${WRT_THEME}"
-            printf -- '- **Default LAN IP**: `%s` (SSH & LuCI enabled, root password unset)\n' "${WRT_IP}"
-            printf -- '- **Included Core Apps**: `%s`\n' "${WRT_LIST}"
+            printf -- "- **Upstream**: \`%s\` (\`%s\` @ \`%s\`)\n" "${WRT_REPO}" "${WRT_BRANCH}" "${WRT_HASH}"
+            printf -- "- **Kernel**: \`%s\`\n" "${WRT_KVER}"
+            printf -- "- **Default Theme**: \`%s\`\n" "${WRT_THEME}"
+            printf -- "- **Default LAN IP**: \`%s\` (SSH & LuCI enabled, root password unset)\n" "${WRT_IP}"
+            printf -- "- **Included Core Apps**: \`%s\`\n" "${WRT_LIST}"
           } > "$NOTES_FILE"
 
-          # Create release first (with retry in case of transient API lag)
+          # Keep incomplete uploads out of the public releases list.
           for attempt in 1 2 3 4; do
-            if gh release create "$TAG" --title "$TAG" --notes-file "$NOTES_FILE"; then
+            if gh release create "$TAG" --draft --title "$TAG" --notes-file "$NOTES_FILE"; then
               break
             fi
             [ "$attempt" -eq 4 ] && exit 1
@@ -364,13 +372,15 @@ jobs:
             sleep 0.6
           done
 
+          gh release edit "$TAG" --draft=false
+
           # Zero-downtime per-target release rollover: prune older releases & tags for THIS WRT_CONFIG
           # only AFTER the new release and all its assets have been uploaded successfully.
-          gh release list --repo "$GH_REPO" --limit 100 --json tagName --jq '.[].tagName' |
-            grep -E "^CampusWRT-${WRT_CONFIG}-[0-9]" |
+          gh release list --repo "$GH_REPO" --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' |
             while IFS= read -r OLD_TAG; do
-              [ -n "$OLD_TAG" ] || continue
-              [ "$OLD_TAG" = "$TAG" ] && continue
+              # An older concurrent job must never prune a newer release.
+              [[ "$OLD_TAG" =~ ^CampusWRT-$WRT_CONFIG-[0-9]{2}\.[0-9]{2}\.[0-9]{2}-[0-9]{2}\.[0-9]{2}\.[0-9]{2}$ ]] || continue
+              [[ "$OLD_TAG" < "$TAG" ]] || continue
               echo "Pruning superseded release for ${WRT_CONFIG}: ${OLD_TAG}"
               gh release delete "$OLD_TAG" --repo "$GH_REPO" --cleanup-tag --yes || \
                 echo "WARN: failed to prune old release ${OLD_TAG}"
@@ -381,6 +391,8 @@ jobs:
     needs: core
     if: ${{ !inputs.WRT_TEST && needs.core.result == 'success' }}
     runs-on: ubuntu-latest
+    permissions:
+      actions: write
     concurrency:
       group: campuswrt-cache-rollover-${{github.ref}}-${{needs.core.outputs.cache_prefix}}
       cancel-in-progress: false

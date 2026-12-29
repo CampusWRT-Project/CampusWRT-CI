@@ -9,7 +9,17 @@ CG_DNS_CONF="/tmp/dnsmasq.d/campusguard.conf"
 CG_DNS_MANAGED="/etc/campusguard/dns_managed"
 CG_CUSTOM_GAME_DOMAINS="/etc/campusguard/custom_game_domains.list"
 
-cg_apply_dns_rules() {
+cg_valid_bootstrap() {
+	local addr
+	case "$1" in ''|*[!0-9.,]*|,*|*,|*,,*) return 1 ;; esac
+	local IFS=,
+	set -- $1
+	for addr in "$@"; do
+		cg_valid_ipv4 "$addr" || return 1
+	done
+}
+
+cg_apply_dns_rules() (
 	local mode="$1"
 	local telemetry="$2"
 	local filter_aaaa="$3"
@@ -30,8 +40,10 @@ cg_apply_dns_rules() {
 	local changed_dhcp=0
 	local changed_sys=0
 
-	lock /tmp/campusguard-dns.lock
-	mkdir -p /tmp/dnsmasq.d
+	local doh_tmp="" tmpf=""
+	lock /tmp/campusguard-dns.lock || exit 1
+	trap 'rm -f "$doh_tmp" "$tmpf"; lock -u /tmp/campusguard-dns.lock' EXIT
+	mkdir -p /tmp/dnsmasq.d || exit 1
 
 	if [ "$(uci -q get dhcp.@dnsmasq[0].confdir)" != "/tmp/dnsmasq.d" ]; then
 		uci set dhcp.@dnsmasq[0].confdir='/tmp/dnsmasq.d'
@@ -123,26 +135,10 @@ cg_apply_dns_rules() {
 					p_boot="$(uci -q get campusguard.main.doh_primary_bootstrap || echo 223.5.5.5,223.6.6.6)"
 					s_url="$(uci -q get campusguard.main.doh_secondary_url || true)"
 					s_boot="$(uci -q get campusguard.main.doh_secondary_bootstrap || true)"
-					case "$p_url" in
-						https://*)
-							case "$p_url" in *\'*|*\"*|*' '*|*$(printf '\r')*|*'
-'*) p_url="https://223.5.5.5/dns-query" ;; esac
-							;;
-						*) p_url="https://223.5.5.5/dns-query" ;;
-					esac
-					printf '%s' "$p_boot" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}(,([0-9]{1,3}\.){3}[0-9]{1,3})*$' || p_boot="223.5.5.5,223.6.6.6"
-					if [ -n "$s_url" ]; then
-						case "$s_url" in
-							https://*)
-								case "$s_url" in *\'*|*\"*|*' '*|*$(printf '\r')*|*'
-'*) s_url="" ;; esac
-								;;
-							*) s_url="" ;;
-						esac
-					fi
-					if [ -n "$s_boot" ]; then
-						printf '%s' "$s_boot" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}(,([0-9]{1,3}\.){3}[0-9]{1,3})*$' || s_boot=""
-					fi
+					case "$p_url" in *[[:space:][:cntrl:]]*|*\'*|*\"*|*\\*) p_url="" ;; https://?*) ;; *) p_url="" ;; esac
+					case "$s_url" in *[[:space:][:cntrl:]]*|*\'*|*\"*|*\\*) s_url="" ;; https://?*) ;; *) s_url="" ;; esac
+					cg_valid_bootstrap "$p_boot" || p_boot=""
+					cg_valid_bootstrap "$s_boot" || s_boot=""
 					[ -n "$p_url" ] || p_url="https://223.5.5.5/dns-query"
 					[ -n "$p_boot" ] || p_boot="223.5.5.5,223.6.6.6"
 					;;
@@ -154,8 +150,8 @@ cg_apply_dns_rules() {
 					;;
 			esac
 
-			local doh_tmp="/tmp/campusguard-doh.uci.tmp.$$"
-			cat > "$doh_tmp" <<EOF
+			doh_tmp="$(mktemp /tmp/campusguard-doh.XXXXXX)" || exit 1
+			cat > "$doh_tmp" <<EOF || exit 1
 
 config main 'config'
 	option canary_domains_icloud '0'
@@ -178,7 +174,7 @@ config https-dns-proxy
 	option group 'nogroup'
 EOF
 			if [ -n "$s_url" ]; then
-				cat >> "$doh_tmp" <<EOF
+				cat >> "$doh_tmp" <<EOF || exit 1
 
 config https-dns-proxy
 	option resolver_url '${s_url}'
@@ -193,7 +189,7 @@ EOF
 			local doh_changed=0
 			if [ ! -f /etc/config/https-dns-proxy ] || ! cmp -s "$doh_tmp" /etc/config/https-dns-proxy; then
 				rm -f /tmp/.uci/https-dns-proxy
-				mv -f "$doh_tmp" /etc/config/https-dns-proxy
+				mv -f "$doh_tmp" /etc/config/https-dns-proxy || exit 1
 				doh_changed=1
 			else
 				rm -f "$doh_tmp"
@@ -230,8 +226,7 @@ EOF
 	fi
 
 	if [ "$telemetry" = "1" ] || [ "$block_httpdns" != "0" ] || [ "$block_pcdn" = "1" ] || [ "$dpi_split" = "1" ] || { [ "$dns_upstream_mode" = "doh" ] && [ "$campus_dns_pass" = "1" ]; }; then
-		local tmpf="/tmp/campusguard-dns.tmp.$$"
-		: > "$tmpf"
+		tmpf="$(mktemp /tmp/campusguard-dns.XXXXXX)" || exit 1
 		if [ "$telemetry" = "1" ]; then
 			cat >> "$tmpf" <<'EOF'
 # CampusGuard anti-telemetry & sharing-probe blocklist
@@ -389,23 +384,15 @@ EOF
 				done < "$CG_CUSTOM_GAME_DOMAINS"
 			fi
 
-			_cg_emit_uci_game_dom() {
-				local dom="$1"
+			_cg_emit_uci_domain() {
+				local dom="$1" target="$2"
 				dom="$(printf '%s' "$dom" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
-				[ -n "$dom" ] || return 0
-				printf '%s' "$dom" | grep -qE '^[A-Za-z0-9.-]+$' || return 0
-				echo "nftset=/${dom}/4#inet#campusguard#game_cdn_ips" >> "$tmpf"
-			}
-			_cg_emit_uci_drop_dom() {
-				local dom="$1"
-				dom="$(printf '%s' "$dom" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
-				[ -n "$dom" ] || return 0
-				printf '%s' "$dom" | grep -qE '^[A-Za-z0-9.-]+$' || return 0
-				echo "nftset=/${dom}/4#inet#campusguard#dpi_drop_udp_ips" >> "$tmpf"
+				case "$dom" in ''|*[!A-Za-z0-9.-]*) return 0 ;; esac
+				printf 'nftset=/%s/4#inet#campusguard#%s\n' "$dom" "$target" >> "$tmpf"
 			}
 			config_load campusguard
-			config_list_foreach main custom_game_domains _cg_emit_uci_game_dom
-			config_list_foreach main custom_drop_udp_domains _cg_emit_uci_drop_dom
+			config_list_foreach main custom_game_domains _cg_emit_uci_domain game_cdn_ips
+			config_list_foreach main custom_drop_udp_domains _cg_emit_uci_domain dpi_drop_udp_ips
 		fi
 
 		if [ "$dns_upstream_mode" = "doh" ] && [ "$campus_dns_pass" = "1" ]; then
@@ -416,7 +403,7 @@ EOF
 				wan_dns_list="$(awk '/^nameserver[[:space:]]+/ {print $2}' /tmp/resolv.conf.d/resolv.conf.auto)"
 			fi
 			for d_ip in $wan_dns_list; do
-				printf '%s' "$d_ip" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || continue
+				cg_valid_ipv4 "$d_ip" || continue
 				case "$d_ip" in 127.*|0.*) continue ;; esac
 				valid_dns="$valid_dns $d_ip"
 			done
@@ -446,8 +433,7 @@ EOF
 				_cg_emit_uci_campus_dom() {
 					local dom="$1" ip_item
 					dom="$(printf '%s' "$dom" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
-					[ -n "$dom" ] || return 0
-					printf '%s' "$dom" | grep -qE '^[A-Za-z0-9.-]+$' || return 0
+					case "$dom" in ''|*[!A-Za-z0-9.-]*) return 0 ;; esac
 					echo "rebind-domain-ok=/${dom}/" >> "$tmpf"
 					for ip_item in $valid_dns; do
 						echo "server=/${dom}/${ip_item}" >> "$tmpf"
@@ -462,7 +448,7 @@ EOF
 		fi
 
 		if [ ! -f "$CG_DNS_CONF" ] || ! cmp -s "$tmpf" "$CG_DNS_CONF"; then
-			mv -f "$tmpf" "$CG_DNS_CONF"
+			chmod 644 "$tmpf" && mv -f "$tmpf" "$CG_DNS_CONF" || exit 1
 			changed_dhcp=1
 		else
 			rm -f "$tmpf"
@@ -503,15 +489,14 @@ EOF
 		uci commit system
 		/etc/init.d/sysntpd restart >/dev/null 2>&1 || true
 	fi
-	lock -u /tmp/campusguard-dns.lock 2>/dev/null || true
-}
+)
 
 cg_clear_dns_rules() {
 	local changed_dhcp=0
 	local removed_doh=0
 	local was_managed=0
 
-	lock /tmp/campusguard-dns.lock
+	lock /tmp/campusguard-dns.lock || return 1
 	[ -f "$CG_DNS_MANAGED" ] && was_managed=1
 
 	if [ -f "$CG_DNS_CONF" ]; then

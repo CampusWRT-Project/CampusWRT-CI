@@ -88,7 +88,45 @@ cg_clear_nft_rules() {
 	rm -f "$CG_NFT_FILE" "$CG_NFT_SPEC"
 }
 
-cg_apply_nft_rules() {
+# Init and hotplug must calculate the same ranges. Validate UCI values before
+# shell arithmetic, which also interprets leading zeroes as octal.
+cg_prepare_queues() {
+	local cpu_cnt count
+	cpu_cnt="$(grep -c '^processor' /proc/cpuinfo 2>/dev/null)"
+	case "$cpu_cnt" in ''|0|*[!0-9]*) cpu_cnt=1 ;; esac
+	case "$uarf_queues" in
+		''|0*|*[!0-9]*|??????????*)
+			uarf_queues="$cpu_cnt"
+			[ "$uarf_queues" -gt 8 ] && uarf_queues=8
+			;;
+	esac
+	[ "$uarf_queues" -gt 16 ] && uarf_queues=16
+	[ "$uarf_queues" -gt "$cpu_cnt" ] && uarf_queues="$cpu_cnt"
+	for count in "$pc_q_start" "$mb_q_start"; do
+		case "$count" in ''|0?*|*[!0-9]*|??????*) return 1 ;; esac
+	done
+	dual_q_cnt=2
+	count="$uarf_queues"
+	if [ "$mode" = dual_split ]; then
+		dual_q_cnt=$((uarf_queues / 2))
+		[ "$dual_q_cnt" -ge 2 ] || dual_q_cnt=2
+		count="$dual_q_cnt"
+		[ "$mb_q_start" -ge "$((pc_q_start + count))" ] || mb_q_start=$((pc_q_start + count))
+	fi
+	[ "$((pc_q_start + count))" -le 65536 ] && [ "$((mb_q_start + dual_q_cnt))" -le 65536 ] || return 1
+	pc_q_spec="$pc_q_start"
+	[ "$count" -eq 1 ] || pc_q_spec="${pc_q_start}-$((pc_q_start + count - 1))"
+	mb_q_spec="${mb_q_start}-$((mb_q_start + dual_q_cnt - 1))"
+}
+
+cg_valid_device() {
+	case "$1" in ''|.|..|*[!A-Za-z0-9_:.@-]*) return 1 ;; esac
+	[ "${#1}" -le 15 ]
+}
+
+cg_apply_nft_rules() (
+	lock /var/lock/campusguard-nft.lock || exit 1
+	trap 'lock -u /var/lock/campusguard-nft.lock' EXIT
 	local mode="$1"
 	local ttl_enabled="$2"
 	local ttl_value="$3"
@@ -127,6 +165,12 @@ cg_apply_nft_rules() {
 	local ipid_enabled="${31:-$per_packet_l3}"
 	case "$flow_offload_min_bytes" in ''|*[!0-9]*) flow_offload_min_bytes=524288 ;; esac
 
+	local ttl
+	for ttl in "$ttl_value" "$pc_ttl_thresh"; do
+		case "$ttl" in ''|*[!0-9]*|0?*|????*) return 1 ;; esac
+		[ "$ttl" -le 255 ] || return 1
+	done
+
 	local q_bypass=" bypass"
 	[ "$nfq_fail_open" = "0" ] && q_bypass=""
 
@@ -158,7 +202,7 @@ cg_apply_nft_rules() {
 	mb_q_expr="$(_cg_nfq_expr "$mb_q_spec" "$q_bypass")"
 
 	network_flush_cache
-	local lan_dev lan_ip lan_net wan_pc_dev wan_mb_dev wan_pc_ip wan_mb_ip
+	local lan_dev lan_ip lan_net wan_pc_dev wan_mb_dev
 	network_get_device lan_dev lan
 	[ -n "$lan_dev" ] || lan_dev="br-lan"
 	network_get_ipaddr lan_ip lan
@@ -188,17 +232,19 @@ cg_apply_nft_rules() {
 
 	network_get_device wan_pc_dev "$wan_pc_iface"
 	[ -n "$wan_pc_dev" ] || wan_pc_dev="$(uci -q get "network.${wan_pc_iface}.device")"
-	network_get_ipaddr wan_pc_ip "$wan_pc_iface"
 	network_get_device wan_mb_dev "$wan_mb_iface"
 	[ -n "$wan_mb_dev" ] || wan_mb_dev="$(uci -q get "network.${wan_mb_iface}.device")"
-	network_get_ipaddr wan_mb_ip "$wan_mb_iface"
+	cg_valid_device "$lan_dev" || return 1
+	[ -z "$wan_pc_dev" ] || cg_valid_device "$wan_pc_dev" || return 1
+	[ -z "$wan_mb_dev" ] || cg_valid_device "$wan_mb_dev" || return 1
+	lan_ip="${lan_ip%%/*}"
+	[ -z "$lan_ip" ] || cg_valid_ipv4 "$lan_ip" || return 1
 
 	# Collect per-client UCI policies (manual route override, ban, HttpDNS bypass, KB/s rate cap)
 	local manual_pc_elems="" manual_mb_elems="" banned_ip_elems="" banned_mac_elems="" rate_limited_elems="" httpdns_bypass_elems=""
 	local dhcp_pc_elems="" dhcp_mb_elems=""
 	local rate_rules_file="/tmp/campusguard/rate_rules.nft.frag"
-	mkdir -p /tmp/campusguard
-	: > "$rate_rules_file"
+	: > "$rate_rules_file" || return 1
 
 	_cg_append_elem() {
 		local cur="$1" val="$2"
@@ -222,14 +268,8 @@ cg_apply_nft_rules() {
 		config_get c_dl "$cfg" dl_kbps 0
 		config_get c_ul "$cfg" ul_kbps 0
 
-		# Validate IPv4 format strictly before emitting nft syntax
-		if [ -n "$c_ip" ] && ! printf '%s' "$c_ip" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
-			c_ip=""
-		fi
-		# Validate MAC format strictly
-		if [ -n "$c_mac" ] && ! printf '%s' "$c_mac" | grep -qE '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$'; then
-			c_mac=""
-		fi
+		cg_valid_ipv4 "$c_ip" || c_ip=""
+		cg_valid_mac "$c_mac" || c_mac=""
 
 		if [ "$c_ban" = "1" ]; then
 			[ -n "$c_ip" ] && banned_ip_elems="$(_cg_append_elem "$banned_ip_elems" "$c_ip")"
@@ -244,10 +284,10 @@ cg_apply_nft_rules() {
 			esac
 
 			case "$c_dl" in
-				''|*[!0-9]*) c_dl=0 ;;
+				''|*[!0-9]*|0?*|??????????*) c_dl=0 ;;
 			esac
 			case "$c_ul" in
-				''|*[!0-9]*) c_ul=0 ;;
+				''|*[!0-9]*|0?*|??????????*) c_ul=0 ;;
 			esac
 
 			if [ "$c_dl" -gt 0 ]; then
@@ -277,9 +317,9 @@ cg_apply_nft_rules() {
 		config_get q_ip "$cfg" ip ""
 		config_get q_dl "$cfg" dl_kbps 0
 		config_get q_ul "$cfg" ul_kbps 0
-		printf '%s' "$q_ip" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || return 0
-		case "$q_dl" in ''|*[!0-9]*) q_dl=0 ;; esac
-		case "$q_ul" in ''|*[!0-9]*) q_ul=0 ;; esac
+		cg_valid_ipv4 "$q_ip" || return 0
+		case "$q_dl" in ''|*[!0-9]*|0?*|??????????*) q_dl=0 ;; esac
+		case "$q_ul" in ''|*[!0-9]*|0?*|??????????*) q_ul=0 ;; esac
 		if [ "$q_dl" -gt 0 ] || [ "$q_ul" -gt 0 ]; then
 			case ", $rate_limited_elems," in
 				*", $q_ip,"*) ;;
@@ -306,7 +346,7 @@ cg_apply_nft_rules() {
 	if [ "$dhcp_classify" = "1" ] && [ -f "$CG_DHCP_DB" ]; then
 		while IFS='	' read -r d_ip d_mac d_host d_vendor d_cls d_ts; do
 			[ -n "$d_ip" ] || continue
-			printf '%s' "$d_ip" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || continue
+			cg_valid_ipv4 "$d_ip" || continue
 			case "$d_cls" in
 				pc)     dhcp_pc_elems="$(_cg_append_elem "$dhcp_pc_elems" "$d_ip")" ;;
 				mobile) dhcp_mb_elems="$(_cg_append_elem "$dhcp_mb_elems" "$d_ip")" ;;
@@ -334,7 +374,7 @@ cg_apply_nft_rules() {
 	if [ "$ecm_selective_hw" != "1" ] && { [ "$flow_offload_mode" = "selective_hw" ] || [ "$flow_offload_mode" = "selective_sw" ]; }; then
 		_cg_add_ft_dev() {
 			local d="$1"
-			[ -n "$d" ] || return 0
+			cg_valid_device "$d" || return 0
 			[ -d "/sys/class/net/$d" ] || return 0
 			case "$d" in
 				lo|tun*|singtun*|utun*|Meta|wg*) return 0 ;;
@@ -389,15 +429,13 @@ cg_apply_nft_rules() {
 					network_get_device w_dev "$w_iface"
 					[ -n "$w_dev" ] || w_dev="$(uci -q get "network.${w_iface}.device")"
 				fi
-				[ -n "$w_dev" ] || return 0
+				cg_valid_device "$w_dev" || return 0
 				_cg_add_ft_dev "$w_dev"
-				if [ -L "/sys/class/net/${w_dev}/lower_"* ] 2>/dev/null; then
-					local llink
-					for llink in "/sys/class/net/${w_dev}/lower_"*; do
-						[ -e "$llink" ] || continue
-						_cg_add_ft_dev "$(basename "$(readlink -f "$llink")")"
-					done
-				fi
+				local llink
+				for llink in "/sys/class/net/${w_dev}/lower_"*; do
+					[ -L "$llink" ] || continue
+					_cg_add_ft_dev "$(basename "$(readlink -f "$llink")")"
+				done
 			}
 			config_load campusmwan
 			config_foreach _cg_collect_mwan_ft interface
@@ -412,6 +450,9 @@ cg_apply_nft_rules() {
 		local use_hw_ft="${3:-0}"
 		[ "$flow_offload_mode" = "selective_hw" ] && [ "$3" = "" ] && use_hw_ft=1
 
+		# A failed replacement rolls back the whole batch, retaining the live table.
+		echo "add table inet campusguard"
+		echo "delete table inet campusguard"
 		echo "table inet campusguard {"
 
 		if [ "$use_ft" = "1" ]; then
@@ -802,7 +843,7 @@ cg_apply_nft_rules() {
 	local spec_tmp="/tmp/campusguard/rules.spec.tmp"
 	local want_hw=0
 	[ "$flow_offload_mode" = "selective_hw" ] && want_hw=1
-	_cg_emit_nft_ruleset 0 "$ft_active" "$want_hw" > "$spec_tmp"
+	_cg_emit_nft_ruleset 0 "$ft_active" "$want_hw" > "$spec_tmp" || return 1
 
 	# Skip table delete/reload when live table exists and static ruleset spec is unchanged
 	# (avoids flushing PPE cg_ft flowtable & causing gaming micro-stutters on WAN DHCP renew)
@@ -818,29 +859,25 @@ cg_apply_nft_rules() {
 		cur_mb_only_ips="$(_cg_dump_nft_set_elems mobile_only_ips)"
 		cur_drop_udp_ips="$(_cg_dump_nft_set_elems dpi_drop_udp_ips)"
 	fi
-	_cg_emit_nft_ruleset 1 "$ft_active" "$want_hw" > "$CG_NFT_FILE"
+	_cg_emit_nft_ruleset 1 "$ft_active" "$want_hw" > "$CG_NFT_FILE" || return 1
 
 	local load_ok=0
-	nft delete table inet campusguard 2>/dev/null || true
 	if nft -f "$CG_NFT_FILE" 2>/dev/null; then
 		load_ok=1
 	elif [ "$ft_active" = "1" ] && [ "$flow_offload_mode" = "selective_hw" ]; then
 		# Driver/NIC does not support HW flags offload (e.g., virtual NIC): fall back to SW flowtable
 		logger -t campusguard "HW flowtable offload unsupported on current devices ($ft_devices); falling back to SW selective flowtable"
-		_cg_emit_nft_ruleset 1 1 0 > "$CG_NFT_FILE"
-		nft delete table inet campusguard 2>/dev/null || true
+		_cg_emit_nft_ruleset 1 1 0 > "$CG_NFT_FILE" || return 1
 		if nft -f "$CG_NFT_FILE" 2>/dev/null; then
 			load_ok=1
 		else
 			logger -t campusguard "SW flowtable load failed; loading core anti-detection ruleset without flowtable (restoring strict TTL)"
-			_cg_emit_nft_ruleset 1 0 0 > "$CG_NFT_FILE"
-			nft delete table inet campusguard 2>/dev/null || true
+			_cg_emit_nft_ruleset 1 0 0 > "$CG_NFT_FILE" || return 1
 			nft -f "$CG_NFT_FILE" && load_ok=1
 		fi
 	elif [ "$ft_active" = "1" ]; then
 		logger -t campusguard "Flowtable load failed; loading core anti-detection ruleset without flowtable (restoring strict TTL)"
-		_cg_emit_nft_ruleset 1 0 0 > "$CG_NFT_FILE"
-		nft delete table inet campusguard 2>/dev/null || true
+		_cg_emit_nft_ruleset 1 0 0 > "$CG_NFT_FILE" || return 1
 		nft -f "$CG_NFT_FILE" && load_ok=1
 	else
 		nft -f "$CG_NFT_FILE" && load_ok=1
@@ -849,6 +886,7 @@ cg_apply_nft_rules() {
 	if [ "$load_ok" = "1" ]; then
 		mv -f "$spec_tmp" "$CG_NFT_SPEC"
 	else
-		rm -f "$spec_tmp" "$CG_NFT_SPEC"
+		rm -f "$spec_tmp"
+		return 1
 	fi
-}
+)

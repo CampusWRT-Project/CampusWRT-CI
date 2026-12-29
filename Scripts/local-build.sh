@@ -20,6 +20,14 @@ export WRT_MARK="${WRT_MARK:-CampusWRT}"
 export WRT_DATE="${WRT_DATE:-$(TZ=UTC-8 date +"%y.%m.%d-%H.%M")}"
 JOBS="${JOBS:-$(nproc)}"
 
+if [[ ! "$WRT_CONFIG" =~ ^[A-Za-z0-9_-]+$ || ! -f "$CI_ROOT/Config/$WRT_CONFIG.txt" ]]; then
+	echo "Invalid build profile" >&2
+	exit 1
+fi
+WRT_TARGET="$(grep -m 1 -oP '^CONFIG_TARGET_\K[^=_]+(?=\=y)' "$CI_ROOT/Config/$WRT_CONFIG.txt")"
+WRT_WIFI="$(grep -oE 'WIFI-(YES|NO)$' <<< "${WRT_CONFIG^^}" || true)"
+export WRT_TARGET WRT_WIFI
+
 echo "=== CampusWRT Local Build ==="
 echo "Config : $WRT_CONFIG"
 echo "Source : $WRT_REPO ($WRT_BRANCH)"
@@ -28,10 +36,11 @@ echo "Jobs   : $JOBS"
 
 mkdir -p "$(dirname "$WRT_DIR")"
 if [ ! -d "$WRT_DIR/.git" ]; then
-	git clone --depth=1 --single-branch --branch "$WRT_BRANCH" "$WRT_REPO" "$WRT_DIR"
+	git clone --depth=1 --single-branch --branch "$WRT_BRANCH" -- "$WRT_REPO" "$WRT_DIR"
 fi
 
-cd "$WRT_DIR"
+cd -- "$WRT_DIR"
+WRT_DIR="$PWD"
 
 # Seed dl cache from existing OpenWrt builds if present (non-destructive hardlinks)
 if [ -d "$HOME/build/ponwrt/dl" ] && [ ! -f "$WRT_DIR/.dl_seeded" ]; then
@@ -51,8 +60,6 @@ fi
 
 # Re-index newly added custom packages under ./package/
 rm -f .config
-export WRT_TARGET="$(grep -m 1 -oP '^CONFIG_TARGET_\K[^=_]+(?=\=y)' "$CI_ROOT/Config/$WRT_CONFIG.txt" || true)"
-export WRT_WIFI="$(grep -oE 'WIFI-(YES|NO)$' <<< "${WRT_CONFIG^^}" || true)"
 cat "$CI_ROOT/Config/$WRT_CONFIG.txt" "$CI_ROOT/Config/GENERAL.txt" > .config
 "$CI_ROOT/Scripts/Settings.sh"
 "$CI_ROOT/.github/scripts/prepare-build-host.sh"
@@ -84,7 +91,7 @@ mkdir -p "$OUT_DIR"
 rm -f "$OUT_DIR"/*
 
 # Copy target images and manifests
-find ./bin/targets/ -type f \( -name '*.img.gz' -o -name '*.img' -o -name '*.qcow2' -o -name '*.vmdk' -o -name '*.bin' -o -name '*.ubi' -o -name '*.itb' -o -name '*.fip' -o -name '*.trx' -o -name '*.tar' -o -name '*.manifest' \) -exec cp -f {} "$OUT_DIR/" \;
+find ./bin/targets/ -type f \( -name '*.img.gz' -o -name '*.img' -o -name '*.qcow2' -o -name '*.vmdk' -o -name '*.bin' -o -name '*.ubi' -o -name '*.itb' -o -name '*.fip' -o -name '*.trx' -o -name '*.tar' -o -name '*.manifest' \) -exec cp -f -t "$OUT_DIR/" -- {} +
 
 # Ensure qcow2 & vmdk are present for x86_64 VM builds
 if [[ "${WRT_CONFIG^^}" == X86* ]]; then
@@ -105,6 +112,6 @@ if [[ "${WRT_CONFIG^^}" == X86* ]]; then
 	fi
 fi
 
-(cd "$OUT_DIR" && rm -f sha256sums.txt && sha256sum * > sha256sums.txt)
+(cd "$OUT_DIR" && rm -f sha256sums.txt && sha256sum -- * > sha256sums.txt)
 echo "=== BUILD COMPLETE: $OUT_DIR ==="
 ls -lh "$OUT_DIR"

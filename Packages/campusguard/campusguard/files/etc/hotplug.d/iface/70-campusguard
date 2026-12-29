@@ -13,7 +13,9 @@ wan_pc="$(uci -q get campusguard.dual.wan_pc_iface || echo wan)"
 wan_mb="$(uci -q get campusguard.dual.wan_mb_iface || echo wan_mb)"
 
 if [ "$INTERFACE" = "$wan_pc" ] || [ "$INTERFACE" = "$wan_mb" ]; then
-	lock /tmp/campusguard-hotplug.lock
+	. /lib/campusguard/common.sh
+	cg_init_runtime || exit 1
+	lock /tmp/campusguard-hotplug.lock || exit 1
 	trap 'lock -u /tmp/campusguard-hotplug.lock 2>/dev/null || true' EXIT
 
 	if [ "$mode" = "dual_split" ] && [ "$(uci -q get campusmwan.main.enabled 2>/dev/null || echo 0)" != "1" ]; then
@@ -75,37 +77,11 @@ if [ "$INTERFACE" = "$wan_pc" ] || [ "$INTERFACE" = "$wan_mb" ]; then
 	config_get mb_q_start dual mb_queue_start 10020
 	config_get_bool dhcp_classify dual dhcp_classify 1
 
-	cpu_cnt="$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 2)"
-	case "$cpu_cnt" in ''|*[!0-9]*) cpu_cnt=2 ;; esac
-	[ "$cpu_cnt" -lt 1 ] && cpu_cnt=1
-	case "$uarf_queues" in
-		auto|0|''|*[!0-9]*)
-			uarf_queues="$cpu_cnt"
-			[ "$uarf_queues" -gt 8 ] && uarf_queues=8
-			;;
-	esac
-	[ "$uarf_queues" -lt 1 ] && uarf_queues=1
-	[ "$uarf_queues" -gt 16 ] && uarf_queues=16
-	if [ "$uarf_queues" -gt "$cpu_cnt" ]; then
-		uarf_queues="$cpu_cnt"
-	fi
+	cg_prepare_queues || exit 1
+
 	uarf_active=0
 	if [ -x /usr/bin/uarf-core ] && { [ "$ua_enabled" = "1" ] || [ "$ipid_enabled" = "1" ] || [ "$tcpts_strip" = "1" ] || [ "$tcpwin_norm" = "1" ] || [ "$desync_reorder" = "1" ] || [ "$desync_inject" = "1" ]; }; then
 		uarf_active=1
-	fi
-	pc_q_spec=""
-	mb_q_spec=""
-	single_end=""
-	if [ "$mode" = "dual_split" ]; then
-		dual_q_cnt=$(( uarf_queues / 2 ))
-		[ "$dual_q_cnt" -lt 2 ] && dual_q_cnt=2
-		[ $(( pc_q_start + dual_q_cnt )) -gt "$mb_q_start" ] && mb_q_start=$(( pc_q_start + dual_q_cnt ))
-		pc_q_spec="${pc_q_start}-$((pc_q_start + dual_q_cnt - 1))"
-		mb_q_spec="${mb_q_start}-$((mb_q_start + dual_q_cnt - 1))"
-	else
-		single_end=$((pc_q_start + uarf_queues - 1))
-		[ "$single_end" -gt "$pc_q_start" ] && pc_q_spec="${pc_q_start}-${single_end}" || pc_q_spec="${pc_q_start}"
-		mb_q_spec="${mb_q_start}-$((mb_q_start + 1))"
 	fi
 
 	# Verify live Aya eBPF TCX / cls_bpf attachment on $lan_dev when uarf-core is already running;
@@ -146,10 +122,10 @@ if [ "$INTERFACE" = "$wan_pc" ] || [ "$INTERFACE" = "$wan_mb" ]; then
 		"$dns_hijack" "$dns_block_tcp53" "$ntp_hijack" "$block_quic" "$ipv6_guard" \
 		"$wan_pc" "$wan_mb" "$pc_ttl_thresh" "$ua_enabled" "$pc_q_spec" "$mb_q_spec" \
 		"$dhcp_classify" "$per_packet_l3" "$desync_inject" "$uarf_active" "$dpi_split" "$icmp_drop_low_ttl" "$desync_reorder" \
-		"$flow_offload_mode" "$flow_offload_min_bytes" "$dns_block_httpdns" "$ipv6_nat66" "$block_stun" "$nfq_fail_open" "$ipid_enabled"
+		"$flow_offload_mode" "$flow_offload_min_bytes" "$dns_block_httpdns" "$ipv6_nat66" "$block_stun" "$nfq_fail_open" "$ipid_enabled" || exit 1
 
 	# Sync school DHCP-assigned DNS into dnsmasq rules if WAN DNS changed (no-op via cmp -s when unchanged)
-	cg_apply_dns_rules "$mode" "$dns_telemetry_block" "$dns_filter_aaaa" "$ntp_hijack" "$dpi_split" "$dns_campus_passthrough" "$wan_pc" "$dns_upstream_mode" "$dns_block_httpdns" "$block_pcdn" "$ipv6_guard" "$ipv6_nat66"
+	cg_apply_dns_rules "$mode" "$dns_telemetry_block" "$dns_filter_aaaa" "$ntp_hijack" "$dpi_split" "$dns_campus_passthrough" "$wan_pc" "$dns_upstream_mode" "$dns_block_httpdns" "$block_pcdn" "$ipv6_guard" "$ipv6_nat66" || exit 1
 
 	# Only start/reload full service if uarf-core is not running yet (e.g. WAN came up late on boot)
 	if ! pidof uarf-core >/dev/null 2>&1; then

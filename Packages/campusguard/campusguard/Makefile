@@ -43,6 +43,7 @@ define Package/campusguard/install
 	$(INSTALL_BIN) ./files/etc/hotplug.d/dhcp/50-campusguard-classify $(1)/etc/hotplug.d/dhcp/50-campusguard-classify
 	$(INSTALL_BIN) ./files/etc/uci-defaults/99-campusguard $(1)/etc/uci-defaults/99-campusguard
 
+	$(INSTALL_DATA) ./files/lib/campusguard/common.sh $(1)/lib/campusguard/common.sh
 	$(INSTALL_DATA) ./files/lib/campusguard/dhcp_fingerprint.sh $(1)/lib/campusguard/dhcp_fingerprint.sh
 	$(INSTALL_DATA) ./files/lib/campusguard/dual_wan.sh $(1)/lib/campusguard/dual_wan.sh
 	$(INSTALL_DATA) ./files/lib/campusguard/nft_rules.sh $(1)/lib/campusguard/nft_rules.sh

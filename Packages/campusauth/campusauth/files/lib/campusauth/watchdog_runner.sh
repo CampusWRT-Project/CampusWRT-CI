@@ -13,9 +13,7 @@ LOG="/tmp/campusauth/watchdog.log"
 
 log_msg() {
 	printf '%s [watchdog] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG"
-	if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 65536 ]; then
-		tail -n 200 "$LOG" > "${LOG}.tmp.$$" && mv -f "${LOG}.tmp.$$" "$LOG"
-	fi
+	ca_trim_log "$LOG"
 }
 
 config_load campusauth

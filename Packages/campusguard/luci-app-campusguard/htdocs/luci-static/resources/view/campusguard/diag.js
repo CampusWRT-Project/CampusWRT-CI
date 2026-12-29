@@ -90,7 +90,7 @@ return view.extend({
 				cgui.pill('ok', '正常 ' + okCnt),
 				cgui.pill(warnCnt > 0 ? 'warn' : 'muted', '提醒 ' + warnCnt),
 				cgui.pill(failCnt > 0 ? 'err' : 'muted', '异常 ' + failCnt),
-				E('span', { 'style': 'font-size:12px;opacity:.68;margin-left:4px;' }, _('时间：') + ((d && d.timestamp) || '-'))
+				E('span', { 'style': 'font-size:12px;opacity:.68;margin-left:4px;' }, [_('时间：') + ((d && d.timestamp) || '-')])
 			]));
 
 			var rows = [];
@@ -153,7 +153,7 @@ return view.extend({
 			var tone = sc >= 90 ? 'ok' : (sc >= 75 ? 'warn' : 'err');
 			auditScoreHost.innerHTML = '';
 			auditScoreHost.appendChild(cgui.pill(tone, '防检测得分 ' + sc + ' / 100 · ' + (res.grade || '-')));
-			auditScoreHost.appendChild(E('span', { 'style': 'font-size:12px;opacity:.68;' }, '时间：' + (res.timestamp || '-')));
+			auditScoreHost.appendChild(E('span', { 'style': 'font-size:12px;opacity:.68;' }, ['时间：' + (res.timestamp || '-')]));
 
 			if (res.offload_trap) {
 				auditTrapBanner.style.display = '';
@@ -217,7 +217,7 @@ return view.extend({
 				auditRunning = false;
 				auditBtn.disabled = false;
 				auditBtn.textContent = '开始防检测体检';
-				ui.addNotification(null, E('p', '实时体检调用失败：' + String(err)), 'error');
+				ui.addNotification(null, E('p', {}, ['实时体检调用失败：' + String(err)]), 'error');
 			});
 		};
 

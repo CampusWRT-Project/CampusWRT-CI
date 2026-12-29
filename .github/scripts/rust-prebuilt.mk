@@ -14,12 +14,12 @@ define Host/Compile
 endef
 
 define Host/Install
-	$(INSTALL_DIR) $(STAGING_DIR)/host/bin
+	$(INSTALL_DIR) "$(STAGING_DIR)/host/bin"
 	ln -sfn "$(CI_RUST_ROOT)/bin/cargo" "$(STAGING_DIR)/host/bin/cargo"
 	ln -sfn "$(CI_RUST_ROOT)/bin/rustc" "$(STAGING_DIR)/host/bin/rustc"
 	ln -sfn "$(CI_RUST_ROOT)/bin/rustdoc" "$(STAGING_DIR)/host/bin/rustdoc"
 endef
 
 define Host/Uninstall
-	rm -f $(addprefix $(STAGING_DIR)/host/bin/,cargo rustc rustdoc)
+	rm -f "$(STAGING_DIR)/host/bin/cargo" "$(STAGING_DIR)/host/bin/rustc" "$(STAGING_DIR)/host/bin/rustdoc"
 endef

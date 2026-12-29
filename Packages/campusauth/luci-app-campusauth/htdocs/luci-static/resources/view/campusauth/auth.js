@@ -184,7 +184,7 @@ return view.extend({
 							if (res.srun_ac_id) uci.set('campusauth', 'weblogin', 'srun_ac_id', res.srun_ac_id);
 							uci.save().then(function() {
 								ui.hideModal();
-								ui.addNotification(null, E('p', _('已自动填入 WebLogin 预设 (' + res.preset + ') 与网关地址，请填写账号密码并保存应用。')), 'info');
+								ui.addNotification(null, E('p', {}, [_('已自动填入 WebLogin 预设 (' + res.preset + ') 与网关地址，请填写账号密码并保存应用。')]), 'info');
 								window.location.reload();
 							});
 						}
@@ -203,7 +203,7 @@ return view.extend({
 				ui.showModal(_('校园网协议自动探测结果'), body);
 			}).catch(function(err) {
 				ui.hideModal();
-				ui.addNotification(null, E('p', _('探测失败：') + String(err)), 'error');
+				ui.addNotification(null, E('p', {}, [_('探测失败：') + String(err)]), 'error');
 			});
 		};
 
@@ -421,12 +421,15 @@ return view.extend({
 		o.value('auto', _('自动 (Auto)')); o.value('pap', _('强制 PAP')); o.value('chap', _('强制 CHAP'));
 		o = s.option(form.Flag, 'wait_8021x', _('等待 802.1X 认证成功后再拨号')); o.rmempty = false;
 		o = s.option(form.Value, 'custom_radius', _('自定义 RADIUS 密钥（可选）'));
+		o.password = true;
 		o = s.option(form.Button, '_apply_nk', _('保存后一键应用到 WAN 接口'));
 		o.inputstyle = 'apply';
 		o.onclick = function() {
 			return m.save().then(function() {
 				return callApplyNK();
-			}).then(function() {
+			}).then(function(res) {
+				if (!res || !res.ok)
+					return ui.addNotification(null, E('p', _('NetKeeper 配置应用失败。')), 'error');
 				ui.addNotification(null, E('p', _('已将 NetKeeper 拨号配置写入 network 并触发重拨。')), 'info');
 			});
 		};
@@ -443,7 +446,9 @@ return view.extend({
 		o.onclick = function() {
 			return m.save().then(function() {
 				return callPortalRelay('start');
-			}).then(function() {
+			}).then(function(res) {
+				if (!res || !res.ok)
+					return ui.addNotification(null, E('p', _('限时认证窗口启动失败。')), 'error');
 				ui.addNotification(null, E('p', _('PortalRelay 限时放行窗口已开启，到期自动恢复 CampusGuard 防检测。')), 'info');
 			});
 		};

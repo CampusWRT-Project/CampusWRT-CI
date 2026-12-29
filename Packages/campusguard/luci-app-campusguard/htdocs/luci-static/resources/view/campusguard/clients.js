@@ -59,11 +59,11 @@ return view.extend({
 			return uci.save().then(function() {
 				return uci.apply();
 			}).then(function() {
-				ui.addNotification(null, E('p', _('已更新终端 %s 策略并重载 nftables。').format(c.ip || c.mac)), 'info');
+				ui.addNotification(null, E('p', {}, [_('已更新终端 %s 策略并重载 nftables。').format(c.ip || c.mac)]), 'info');
 				window.location.reload();
 			}).catch(function(err) {
 				quickBusy = false;
-				ui.addNotification(null, E('p', _('保存终端规则失败: %s').format(err && err.message ? err.message : String(err))), 'error');
+				ui.addNotification(null, E('p', {}, [_('保存终端规则失败: %s').format(err && err.message ? err.message : String(err))]), 'error');
 			});
 		};
 
@@ -71,7 +71,7 @@ return view.extend({
 			if (!c.ip) return;
 			callQosSetClient(c.ip, 0, 0, 'gaming').then(function(r) {
 				if (r && r.ok) {
-					ui.addNotification(null, E('p', _('已将 %s (%s) 设为 CampusQoS 电竞 VIP（P0 免排队，5ms 热生效）。').format(c.hostname || c.ip, c.ip)), 'info');
+					ui.addNotification(null, E('p', {}, [_('已将 %s (%s) 设为 CampusQoS 电竞 VIP（P0 免排队，5ms 热生效）。').format(c.hostname || c.ip, c.ip)]), 'info');
 				} else {
 					ui.addNotification(null, E('p', _('同步 CampusQoS 失败，请确认已安装并启用 CampusQoS。')), 'warning');
 				}

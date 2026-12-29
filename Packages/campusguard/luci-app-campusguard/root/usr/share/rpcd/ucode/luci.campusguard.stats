@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // High-performance in-process rpcd ucode telemetry collector for CampusGuard.
 // Runs directly inside rpcd (zero shell forks for tmpfs/procfs reads) with an
-// 800ms in-memory micro-cache for nftables per-CPU lock-free counters.
+// one-second cache for nftables per-CPU lock-free counters.
 
 'use strict';
 
@@ -44,7 +44,8 @@ function read_cpu_pct() {
 		return 0;
 	let idle = (+parts[4]) + (+(parts[5] ?? 0));
 	let total = 0;
-	for (let i = 1; i < length(parts); i++)
+	// guest and guest_nice are already counted in user and nice.
+	for (let i = 1; i < length(parts) && i <= 8; i++)
 		total += (+parts[i]);
 
 	let pct = _last_cpu_pct;
@@ -100,7 +101,7 @@ function read_lease_map() {
 
 function read_nft_stats() {
 	const now = time();
-	if (_nft_cache && (now - _nft_cache_ts) < 1)
+	if (_nft_cache && now == _nft_cache_ts)
 		return _nft_cache;
 
 	const counters = {
@@ -138,7 +139,7 @@ function read_nft_stats() {
 
 	// Use terse (-t) listing on hot 1s polling to skip serializing thousands of dynamic nftset IP elements
 	// inside single-threaded rpcd; refresh full set element counts only once every 15 seconds.
-	const need_sets = !_nft_sets_cache || (now - _nft_sets_ts) >= 15;
+	const need_sets = !_nft_sets_cache || now < _nft_sets_ts || (now - _nft_sets_ts) >= 15;
 	const nft_cmd = need_sets
 		? 'nft -j list table inet campusguard 2>/dev/null'
 		: 'nft -t -j list table inet campusguard 2>/dev/null';

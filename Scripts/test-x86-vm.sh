@@ -27,9 +27,8 @@ if [ "$(id -u)" -ne 0 ]; then
 	exit 1
 fi
 
-WORK="/tmp/campuswrt-vm-test"
-rm -rf "$WORK"
-mkdir -p "$WORK"
+WORK="$(mktemp -d /tmp/campuswrt-vm-test.XXXXXX)"
+echo "VM test files: $WORK"
 
 QEMU_PID=""
 DNSMASQ1_PID=""
@@ -41,6 +40,16 @@ PORTAL_MOCK_PID=""
 TCPDUMP1_PID=""
 TCPDUMP2_PID=""
 PROBE1_PID=""
+
+declare -A saved_sysctls=()
+set_test_sysctl() {
+	local name="$1" value="$2" original
+	original="$(sysctl -n "$name" 2>/dev/null)" || return 0
+	[ "$original" != "$value" ] || return 0
+	if sysctl -qw "$name=$value" 2>/dev/null; then
+		saved_sysctls["$name"]="$original"
+	fi
+}
 
 PASS_CNT=0
 FAIL_CNT=0
@@ -67,6 +76,12 @@ cleanup() {
 	iptables -D FORWARD -i br_cg_+ -j ACCEPT 2>/dev/null || true
 	iptables -D FORWARD -o br_cg_+ -j ACCEPT 2>/dev/null || true
 	iptables -D INPUT -i br_cg_+ -j ACCEPT 2>/dev/null || true
+	# Keep the logs for diagnosis without accumulating full firmware images.
+	rm -f -- "$WORK/disk.raw" "$WORK/vm-overlay.qcow2"
+	local name
+	for name in "${!saved_sysctls[@]}"; do
+		sysctl -qw "$name=${saved_sysctls[$name]}" || echo "Could not restore $name" >&2
+	done
 	ip addr del 203.0.113.10/32 dev lo 2>/dev/null || true
 	ip netns del ns_cg_pc 2>/dev/null || true
 	ip netns del ns_cg_mb 2>/dev/null || true
@@ -88,9 +103,9 @@ qemu-img create -f qcow2 -b "$RAW_IMG" -F raw "$VM_DISK" >/dev/null
 
 echo "=== [2/6] Creating isolated 3-NIC virtual lab (LAN + WAN1 + WAN2 + PC/Mobile clients) ==="
 # Ensure host Docker br_netfilter / iptables FORWARD DROP policy on CI runners never drops test bridge frames
-sysctl -qw net.ipv4.ip_forward=1 2>/dev/null || true
-sysctl -qw net.bridge.bridge-nf-call-iptables=0 2>/dev/null || true
-sysctl -qw net.bridge.bridge-nf-call-ip6tables=0 2>/dev/null || true
+set_test_sysctl net.ipv4.ip_forward 1
+set_test_sysctl net.bridge.bridge-nf-call-iptables 0
+set_test_sysctl net.bridge.bridge-nf-call-ip6tables 0
 iptables -I FORWARD -i br_cg_+ -j ACCEPT 2>/dev/null || true
 iptables -I FORWARD -o br_cg_+ -j ACCEPT 2>/dev/null || true
 iptables -I INPUT -i br_cg_+ -j ACCEPT 2>/dev/null || true
@@ -194,7 +209,7 @@ tcpdump -U -i br_cg_w1 -nn -vv -w "$WORK/wan1.pcap" 2>/dev/null &
 TCPDUMP1_PID=$!
 tcpdump -U -i br_cg_w2 -nn -vv -w "$WORK/wan2.pcap" 2>/dev/null &
 TCPDUMP2_PID=$!
-python3 "$SCRIPT_DIR/probe/fingerprint_probe.py" --iface br_cg_w1 --out "$WORK/probe_w1.jsonl" --duration 300 2>/dev/null &
+python3 "$SCRIPT_DIR/probe/fingerprint_probe.py" --iface br_cg_w1 --out "$WORK/probe_w1.jsonl" --duration 300 &
 PROBE1_PID=$!
 
 echo "=== [3/6] Booting CampusWRT x86_64 VM under QEMU/KVM ==="
@@ -589,8 +604,9 @@ fi
 cat > "$WORK/dual_portal.py" <<'PY'
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
-log_path = "/tmp/campuswrt-vm-test/dual_weblogin.log"
+log_path = Path(__file__).with_name("dual_weblogin.log")
 
 class DP(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -736,8 +752,9 @@ fi
 cat > "$WORK/mock_portal.py" <<'PY'
 import json, urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
-log_path = "/tmp/campuswrt-vm-test/portal_hits.log"
+log_path = Path(__file__).with_name("portal_hits.log")
 
 class P(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -1053,7 +1070,7 @@ fi
 # 8.7 Stop adversarial WAN1 fingerprint probe & verify SYN + DHCP Option 60 + save fingerprint.json
 if [ -n "$PROBE1_PID" ]; then
 	kill -TERM "$PROBE1_PID" 2>/dev/null || true
-	wait "$PROBE1_PID" 2>/dev/null || true
+	wait "$PROBE1_PID" || fail "WAN capture process failed"
 	PROBE1_PID=""
 fi
 if python3 - "$WORK/probe_w1.jsonl" "$WORK/fingerprint.json" <<'PY'

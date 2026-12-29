@@ -9,11 +9,13 @@ Uses Python 3 standard library only (AF_PACKET).
 
 import argparse
 import json
+import math
 import signal
 import socket
 import struct
 import sys
 import time
+from typing import Optional
 
 
 STOP = False
@@ -96,7 +98,8 @@ def _parse_dhcp(payload: bytes):
     return msg_type, opts
 
 
-def parse_frame(frame: bytes, ts: float):
+def parse_frame(frame: bytes, ts: float) -> Optional[dict]:
+    """Return one probe record, ignoring incomplete or unsupported datagrams."""
     if len(frame) < 14:
         return None
     eth_type = struct.unpack("!H", frame[12:14])[0]
@@ -114,16 +117,16 @@ def parse_frame(frame: bytes, ts: float):
     if (ver_ihl >> 4) != 4:
         return None
     ihl = (ver_ihl & 0x0F) * 4
-    if ihl < 20 or len(frame) < ip_off + ihl:
+    ip_end = ip_off + tot_len
+    if ihl < 20 or tot_len < ihl or ip_end > len(frame):
         return None
-    # Skip non-initial IPv4 fragments
-    if (frag_flags & 0x1FFF) != 0:
+    # We do not reassemble fragments, including the first one with MF set.
+    if frag_flags & 0x3FFF:
         return None
 
     src_ip = socket.inet_ntoa(frame[ip_off + 12 : ip_off + 16])
     dst_ip = socket.inet_ntoa(frame[ip_off + 16 : ip_off + 20])
     l4_off = ip_off + ihl
-    ip_end = min(len(frame), ip_off + tot_len) if tot_len >= ihl else len(frame)
 
     if proto == 6 and ip_end >= l4_off + 20:
         sport, dport, _seq, _ack, off_rsv, flags, window = struct.unpack(
@@ -158,7 +161,9 @@ def parse_frame(frame: bytes, ts: float):
     if proto == 17 and ip_end >= l4_off + 8:
         sport, dport, udp_len = struct.unpack("!HHH", frame[l4_off : l4_off + 6])
         if sport in (67, 68) or dport in (67, 68):
-            udp_end = min(ip_end, l4_off + udp_len) if udp_len >= 8 else ip_end
+            udp_end = l4_off + udp_len
+            if udp_len < 8 or udp_end > ip_end:
+                return None
             parsed = _parse_dhcp(frame[l4_off + 8 : udp_end])
             if parsed is None:
                 return None
@@ -195,7 +200,7 @@ def parse_frame(frame: bytes, ts: float):
     return None
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(
         description="Adversarial raw-socket fingerprint probe (TCP SYN, DHCP, ICMP)"
     )
@@ -208,17 +213,22 @@ def main():
         help="Capture duration in seconds (0 = until SIGTERM/SIGINT)",
     )
     args = parser.parse_args()
+    if not math.isfinite(args.duration) or args.duration < 0:
+        parser.error("--duration must be finite and nonnegative")
 
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
 
-    sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.ntohs(0x0003))
-    sock.bind((args.iface, 0))
-    sock.settimeout(0.25)
+    with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0003)) as sock:
+        sock.bind((args.iface, 0))
+        sock.settimeout(0.25)
+        return _capture(sock, args.out, args.duration)
 
-    deadline = (time.monotonic() + args.duration) if args.duration > 0 else None
 
-    with open(args.out, "w", encoding="utf-8") as fp:
+def _capture(sock: socket.socket, path: str, duration: float) -> int:
+    """Write JSON lines until stopped, surfacing capture failures to CI."""
+    deadline = time.monotonic() + duration if duration else None
+    with open(path, "w", encoding="utf-8") as fp:
         while not STOP:
             if deadline is not None and time.monotonic() >= deadline:
                 break
@@ -226,14 +236,11 @@ def main():
                 frame = sock.recv(65535)
             except socket.timeout:
                 continue
-            except OSError:
-                break
             rec = parse_frame(frame, time.time())
             if rec is not None:
                 fp.write(json.dumps(rec, separators=(",", ":")) + "\n")
                 fp.flush()
 
-    sock.close()
     return 0
 
 

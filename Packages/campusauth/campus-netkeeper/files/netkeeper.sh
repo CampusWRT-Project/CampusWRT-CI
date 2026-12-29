@@ -32,6 +32,7 @@ proto_netkeeper_init_config() {
 proto_netkeeper_setup() {
 	local config="$1"
 	local iface="$2"
+	case "$config" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
 
 	local username password nk_province nk_radius nk_prefix auth_proto wait_8021x keepalive mtu ac service host_uniq pppd_options ipv6
 	json_get_vars username password nk_province nk_radius nk_prefix auth_proto wait_8021x keepalive mtu ac service host_uniq pppd_options ipv6
@@ -65,13 +66,18 @@ proto_netkeeper_setup() {
 	fi
 
 	# Store password in a 0600 tmpfs file rather than passing cleartext on pppd CLI argv
-	mkdir -m 0700 -p /tmp/campusauth
-	chmod 700 /tmp/campusauth 2>/dev/null || true
-	local passfile="/tmp/campusauth/nk-${config}.pass"
-	( umask 077 && printf '%s\n' "$password" > "$passfile" )
+	local passfile="/var/run/campus-nk-${config}.pass" tmp
+	tmp="$(mktemp "${passfile}.XXXXXX")" || return 1
+	if ! printf '%s\n' "$password" > "$tmp" || ! mv -f "$tmp" "$passfile"; then
+		rm -f "$tmp"
+		return 1
+	fi
 
 	# Strip dangerous pppd command/plugin directives from user-supplied pppd_options
 	local safe_pppd_opts="" opt="" skip_next=0
+	# Split the list on whitespace only. Never expand it against the working tree.
+	local restore_glob=0
+	case "$-" in *f*) ;; *) set -f; restore_glob=1 ;; esac
 	for opt in $pppd_options; do
 		if [ "$skip_next" = "1" ]; then
 			skip_next=0
@@ -89,12 +95,15 @@ proto_netkeeper_setup() {
 		safe_pppd_opts="${safe_pppd_opts}${safe_pppd_opts:+ }${opt}"
 	done
 
+	[ "$restore_glob" = 0 ] || set +f
+	local ipv6_opt=""
+	[ "$ipv6" = 1 ] && ipv6_opt="+ipv6"
 	proto_run_command "$config" /usr/sbin/pppd \
 		nodetach ipparam "$config" \
 		ifname "pppoe-$config" \
 		lcp-echo-interval "$lcp_interval" lcp-echo-failure "$lcp_failure" lcp-echo-adaptive \
 		nodefaultroute usepeerdns persist maxfail 0 \
-		${ipv6:++ipv6} \
+		$ipv6_opt \
 		user "$username" \
 		ip-up-script /lib/netifd/ppp-up \
 		ip-down-script /lib/netifd/ppp-down \
@@ -115,10 +124,15 @@ proto_netkeeper_setup() {
 }
 
 proto_netkeeper_teardown() {
-	rm -f "/tmp/campusauth/nk-${1}.pass"
+	case "$1" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
+	rm -f "/var/run/campus-nk-${1}.pass"
 	proto_kill_command "$1"
 }
 
 [ -n "$INCLUDE_ONLY" ] || {
-	[ -f /usr/lib/pppd/*/campus_netkeeper.so ] && add_protocol netkeeper
+	for plugin in /usr/lib/pppd/*/campus_netkeeper.so; do
+		[ -f "$plugin" ] || continue
+		add_protocol netkeeper
+		break
+	done
 }

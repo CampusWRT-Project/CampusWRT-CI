@@ -7,7 +7,7 @@
 . /lib/campusauth/common.sh
 
 cmd="${1:-status}"
-shift 2>/dev/null || true
+[ "$#" -eq 0 ] || shift
 
 apply_netkeeper() {
 	config_load campusauth
@@ -23,12 +23,13 @@ apply_netkeeper() {
 	config_get_bool wait_8021x netkeeper wait_8021x 0
 	config_get orig_proto netkeeper orig_proto ""
 
+	case "$iface" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
 	cur_proto="$(uci -q get "network.${iface}.proto" || echo dhcp)"
 
 	if [ "$enabled" = "1" ]; then
 		if [ -n "$cur_proto" ] && [ "$cur_proto" != "netkeeper" ]; then
-			uci set "campusauth.netkeeper.orig_proto=${cur_proto}"
-			uci commit campusauth
+			uci set "campusauth.netkeeper.orig_proto=${cur_proto}" || return 1
+			uci commit campusauth || return 1
 		fi
 		{
 			printf "set network.%s.proto='netkeeper'\n" "$iface"
@@ -47,21 +48,21 @@ apply_netkeeper() {
 			else
 				printf "delete network.%s.nk_prefix\n" "$iface"
 			fi
-			printf "commit network\n"
-		} | uci -q batch
+		} | uci -q batch || return 1
+		uci commit network || return 1
 		chmod 600 /etc/config/network 2>/dev/null || true
 		ifup "$iface" >/dev/null 2>&1 &
 		echo '{"ok":true,"proto":"netkeeper"}'
 	elif [ "$cur_proto" = "netkeeper" ]; then
 		local restore_proto="${orig_proto:-dhcp}"
 		[ "$restore_proto" = "netkeeper" ] && restore_proto="dhcp"
-		uci set "network.${iface}.proto=${restore_proto}"
+		uci set "network.${iface}.proto=${restore_proto}" || return 1
 		uci -q delete "network.${iface}.nk_province" || true
 		uci -q delete "network.${iface}.nk_radius" || true
 		uci -q delete "network.${iface}.nk_prefix" || true
 		uci -q delete "network.${iface}.auth_proto" || true
 		uci -q delete "network.${iface}.wait_8021x" || true
-		uci commit network
+		uci commit network || return 1
 		chmod 600 /etc/config/network 2>/dev/null || true
 		ifup "$iface" >/dev/null 2>&1 &
 		printf '{"ok":true,"proto":"%s"}\n' "$(ca_json_esc "$restore_proto")"
@@ -165,7 +166,7 @@ case "$cmd" in
 		status_json
 		;;
 	apply-netkeeper)
-		apply_netkeeper
+		apply_netkeeper || echo '{"ok":false}'
 		;;
 	test-esurfing)
 		/lib/campusauth/esurfing_runner.sh --once
@@ -184,8 +185,11 @@ case "$cmd" in
 		;;
 	apply-schedules)
 		. /lib/campusauth/netsched.sh
-		ca_apply_schedules
-		echo '{"ok":true}'
+		if ca_apply_schedules; then
+			echo '{"ok":true}'
+		else
+			echo '{"ok":false}'
+		fi
 		;;
 	auto-ifdown)
 		/usr/bin/campus-auto-ifdown

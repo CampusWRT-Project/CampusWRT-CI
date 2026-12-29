@@ -9,15 +9,12 @@
 JSON_OUT=0
 CAP_SECS=0
 
-json_esc() {
-	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\r//g' -e 's/\t/ /g' | tr '\n' ' '
-}
+. /lib/campusguard/common.sh
 
 _json_int() {
 	local v="$1" def="${2:-0}"
-	case "$v" in
-		''|'-'|*[!0-9-]*) printf '%s' "$def" ;;
-		-*-*|*-) printf '%s' "$def" ;;
+	case "${v#-}" in
+		''|*[!0-9]*|0[0-9]*) printf '%s' "$def" ;;
 		*) printf '%s' "$v" ;;
 	esac
 }
@@ -26,10 +23,13 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 		--json) JSON_OUT=1 ;;
 		--capture)
-			shift
-			CAP_SECS="${1:-5}"
-			case "$CAP_SECS" in ''|*[!0-9]*) CAP_SECS=5 ;; esac
-			[ "$CAP_SECS" -gt 15 ] && CAP_SECS=15
+			[ "$#" -eq 1 ] || shift
+			CAP_SECS="$1"
+			case "$CAP_SECS" in
+				''|*[!0-9]*) CAP_SECS=5 ;;
+				[0-9]|1[0-5]) ;;
+				*) CAP_SECS=15 ;;
+			esac
 			;;
 	esac
 	shift
@@ -145,8 +145,7 @@ fi
 
 CAP_SUMMARY="skipped"
 if [ "$CAP_SECS" -gt 0 ] && [ -n "$WAN_PC_DEV" ] && command -v tcpdump >/dev/null 2>&1; then
-	CAP_TMP="$(mktemp /tmp/campusguard-cap.XXXXXX)"
-	chmod 600 "$CAP_TMP" 2>/dev/null || true
+	CAP_TMP="$(mktemp /tmp/campusguard-cap.XXXXXX)" || exit 1
 	trap 'rm -f "$CAP_TMP"' EXIT INT TERM
 	timeout "$CAP_SECS" tcpdump -i "$WAN_PC_DEV" -nn -v -c 50 "ip and src host ${WAN_PC_IP:-0.0.0.0}" > "$CAP_TMP" 2>/dev/null || true
 	TTLS="$(grep -oE 'ttl [0-9]+' "$CAP_TMP" | sort -u | tr '\n' ',' | sed 's/,$//')"
@@ -163,41 +162,41 @@ fi
 if [ "$JSON_OUT" -eq 1 ]; then
 	cat <<EOF
 {
-  "arch": "$(json_esc "$ARCH")",
-  "kernel": "$(json_esc "$KVER")",
+  "arch": "$(cg_json_esc "$ARCH")",
+  "kernel": "$(cg_json_esc "$KVER")",
   "enabled": $(_json_int "$ENABLED" 0),
-  "mode": "$(json_esc "$MODE")",
+  "mode": "$(cg_json_esc "$MODE")",
   "ebpf_jit": $(_json_int "$BPF_JIT" 0),
   "ebpf_tc_active": $(_json_int "$EBPF_TC_ACTIVE" 0),
   "uarf_running": $(_json_int "$UARF_RUNNING" 0),
   "nfq_bound": $(_json_int "${NFQ_BOUND:-0}" 0),
   "nft_campusguard": $(_json_int "$NFT_CG" 0),
   "nft_uarf": $(_json_int "$NFT_UARF" 0),
-  "flow_offload_mode": "$(json_esc "$FLOW_MODE")",
+  "flow_offload_mode": "$(cg_json_esc "$FLOW_MODE")",
   "cg_flowtable_state": $(_json_int "${CG_FLOWTABLE:-0}" 0),
   "flow_offloading_sw": $(_json_int "${FLOW_SW:-0}" 0),
   "flow_offloading_hw": $(_json_int "${FLOW_HW:-0}" 0),
-  "firewall_forward": "$(json_esc "$FW_FWD")",
+  "firewall_forward": "$(cg_json_esc "$FW_FWD")",
   "firewall_syn_flood": $(_json_int "${FW_SYN:-0}" 0),
   "sysctl_tcp_timestamps": $(_json_int "$TCP_TS" -1),
   "sysctl_tcp_ecn": $(_json_int "$TCP_ECN" -1),
-  "sysctl_port_range": "$(json_esc "$PORT_RANGE")",
+  "sysctl_port_range": "$(cg_json_esc "$PORT_RANGE")",
   "sysctl_syn_retries": $(_json_int "$SYN_RET" -1),
-  "sysctl_cc": "$(json_esc "$CC_ALGO")",
-  "wan_pc_dev": "$(json_esc "${WAN_PC_DEV:-none}")",
-  "wan_pc_ip": "$(json_esc "${WAN_PC_IP:-none}")",
-  "wan_mb_dev": "$(json_esc "${WAN_MB_DEV:-none}")",
-  "wan_mb_ip": "$(json_esc "${WAN_MB_IP:-none}")",
-  "dhcp_vendorid": "$(json_esc "${WAN_VID:-none}")",
-  "dhcp_hostname": "$(json_esc "${WAN_HOST:-none}")",
-  "dhcp_reqopts": "$(json_esc "${WAN_REQ:-none}")",
+  "sysctl_cc": "$(cg_json_esc "$CC_ALGO")",
+  "wan_pc_dev": "$(cg_json_esc "${WAN_PC_DEV:-none}")",
+  "wan_pc_ip": "$(cg_json_esc "${WAN_PC_IP:-none}")",
+  "wan_mb_dev": "$(cg_json_esc "${WAN_MB_DEV:-none}")",
+  "wan_mb_ip": "$(cg_json_esc "${WAN_MB_IP:-none}")",
+  "dhcp_vendorid": "$(cg_json_esc "${WAN_VID:-none}")",
+  "dhcp_hostname": "$(cg_json_esc "${WAN_HOST:-none}")",
+  "dhcp_reqopts": "$(cg_json_esc "${WAN_REQ:-none}")",
   "dns_blocklist": $(_json_int "$DNS_CONF" 0),
-  "dns_upstream_mode": "$(json_esc "$DNS_UPSTREAM_MODE")",
+  "dns_upstream_mode": "$(cg_json_esc "$DNS_UPSTREAM_MODE")",
   "doh_running": $(_json_int "${DOH_RUNNING:-0}" 0),
-  "doh_preset": "$(json_esc "$DOH_PRESET")",
-  "doh_endpoints": "$(json_esc "$DOH_ENDPOINTS")",
+  "doh_preset": "$(cg_json_esc "$DOH_PRESET")",
+  "doh_endpoints": "$(cg_json_esc "$DOH_ENDPOINTS")",
   "dns_block_httpdns": $(_json_int "${DNS_BLOCK_HTTPDNS_NUM:-1}" 1),
-  "dns_block_httpdns_mode": "$(json_esc "${DNS_BLOCK_HTTPDNS_MODE:-smart}")",
+  "dns_block_httpdns_mode": "$(cg_json_esc "${DNS_BLOCK_HTTPDNS_MODE:-smart}")",
   "dns_filter_aaaa": $(_json_int "${FILTER_AAAA:-0}" 0),
   "dns_filter_https": $(_json_int "${FILTER_HTTPS:-0}" 0),
   "ntp_server": $(_json_int "${NTP_SRV:-0}" 0),
@@ -215,7 +214,7 @@ if [ "$JSON_OUT" -eq 1 ]; then
   "packet_steering": $(_json_int "${PKT_STEER:-0}" 0),
   "table_1000_default": $(_json_int "${T1000_DEF:-0}" 0),
   "table_1001_default": $(_json_int "${T1001_DEF:-0}" 0),
-  "capture": "$(json_esc "$CAP_SUMMARY")"
+  "capture": "$(cg_json_esc "$CAP_SUMMARY")"
 }
 EOF
 	exit 0

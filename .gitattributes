@@ -1,0 +1,11 @@
+# Keep build inputs and extensionless OpenWrt scripts usable from WSL.
+.gitattributes text eol=lf
+*.sh text eol=lf
+*.mk text eol=lf
+Makefile text eol=lf
+Config/*.txt text eol=lf
+Scripts/deps.lock text eol=lf
+Scripts/probe/*.py text eol=lf
+Packages/**/files/** text=auto eol=lf
+Packages/**/root/usr/libexec/rpcd/* text eol=lf
+Packages/**/root/usr/share/rpcd/ucode/* text eol=lf

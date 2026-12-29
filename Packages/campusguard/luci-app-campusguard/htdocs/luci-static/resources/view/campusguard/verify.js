@@ -46,9 +46,9 @@ return view.extend({
 	_buildFlowBadge: function(st) {
 		var fm = st.flow_offload_mode || 'strict';
 		var ft = st.cg_flowtable_state || 0;
-		var fw4Off = (st.flow_offloading_sw == 0 && st.flow_offloading_hw == 0);
+		var fw4Off = (st.flow_offloading_sw === 0 && st.flow_offloading_hw === 0);
 		if (fm === 'selective_hw' || fm === 'selective_sw') {
-			var label = ft == 2 ? '选择性 PPE 硬件卸载' : (ft == 1 ? '选择性软件流表' : '等待 WAN 就绪');
+			var label = ft === 2 ? '选择性 PPE 硬件卸载' : (ft === 1 ? '选择性软件流表' : '等待 WAN 就绪');
 			return cgui.pill(fw4Off ? 'ok' : 'err', fw4Off ? label : '警告：全局 fw4 卸载未关闭');
 		}
 		if (fm === 'passthrough')
@@ -58,7 +58,7 @@ return view.extend({
 
 	_renderBody: function(st) {
 		st = st || {};
-		var allOk = (st.enabled == 1 && st.uarf_running == 1 && st.nft_campusguard == 1);
+		var allOk = (st.enabled === 1 && st.uarf_running === 1 && st.nft_campusguard === 1);
 		var hasCap = !!(st.capture && st.capture !== 'skipped');
 		var capText = hasCap
 			? st.capture
@@ -69,12 +69,12 @@ return view.extend({
 				kvCard(_('1. 核心引擎与内核基线'),
 					cgui.pill(allOk ? 'ok' : 'warn', allOk ? '运行正常' : '需检查'), [
 						[_('平台与内核'), '%s · Linux %s'.format(st.arch || '-', st.kernel || '-')],
-						[_('CampusGuard 状态'), cgui.pill(st.enabled == 1 ? 'ok' : 'err', st.enabled == 1 ? ('已启用 · ' + (st.mode || '-')) : '已停用')],
-						[_('UARF 核心引擎'), cgui.pill(st.uarf_running == 1 ? 'ok' : 'err', st.uarf_running == 1 ? ('运行中 · NFQ=' + (st.nfq_bound || 0)) : '未运行')],
-						[_('eBPF JIT / TCX 钩子'), cgui.pill(st.ebpf_tc_active == 1 ? 'ok' : 'warn', (st.ebpf_jit == 1 ? 'JIT开' : 'JIT关') + ' · ' + (st.ebpf_tc_active == 1 ? 'TCX 已挂载' : '未挂载'))],
-						[_('nftables 规则表'), cgui.pill(st.nft_campusguard == 1 ? 'ok' : 'err', 'table=' + (st.nft_campusguard ? 'OK' : 'NO') + ' · uarf=' + (st.nft_uarf ? 'OK' : 'NO'))],
+						[_('CampusGuard 状态'), cgui.pill(st.enabled === 1 ? 'ok' : 'err', st.enabled === 1 ? ('已启用 · ' + (st.mode || '-')) : '已停用')],
+						[_('UARF 核心引擎'), cgui.pill(st.uarf_running === 1 ? 'ok' : 'err', st.uarf_running === 1 ? ('运行中 · NFQ=' + (st.nfq_bound || 0)) : '未运行')],
+						[_('eBPF JIT / TCX 钩子'), cgui.pill(st.ebpf_tc_active === 1 ? 'ok' : 'warn', (st.ebpf_jit === 1 ? 'JIT开' : 'JIT关') + ' · ' + (st.ebpf_tc_active === 1 ? 'TCX 已挂载' : '未挂载'))],
+						[_('nftables 规则表'), cgui.pill(st.nft_campusguard === 1 ? 'ok' : 'err', 'table=' + (st.nft_campusguard ? 'OK' : 'NO') + ' · uarf=' + (st.nft_uarf ? 'OK' : 'NO'))],
 						[_('Flow Offloading / PPE'), this._buildFlowBadge(st)],
-						[_('多核网络分流 (RPS/RFS)'), cgui.pill(st.packet_steering >= 1 ? 'ok' : 'muted', st.packet_steering == 2 ? '全核均衡 (mode=2)' : (st.packet_steering == 1 ? '已开启 (mode=1)' : '未开启'))]
+						[_('多核网络分流 (RPS/RFS)'), cgui.pill(st.packet_steering >= 1 ? 'ok' : 'muted', st.packet_steering === 2 ? '全核均衡 (mode=2)' : (st.packet_steering === 1 ? '已开启 (mode=1)' : '未开启'))]
 					]),
 				kvCard(_('2. 协议栈与 DHCP 指纹'),
 					cgui.pill('info', st.dhcp_vendorid || '默认指纹', false), [
@@ -89,7 +89,7 @@ return view.extend({
 					cgui.pill(st.dpi_split ? 'ok' : 'muted', st.dpi_split ? '业务分流已开启' : '未开启', false), [
 						[_('内置 DoH 加密引擎'), st.dns_upstream_mode === 'campus_dhcp'
 							? cgui.pill('info', '校内 DHCP 直连模式', false)
-							: cgui.pill(st.doh_running == 1 ? 'ok' : 'err', st.doh_running == 1 ? ('运行中 · ' + (st.doh_endpoints || 'DoH')) : 'DoH 未运行')],
+							: cgui.pill(st.doh_running === 1 ? 'ok' : 'err', st.doh_running === 1 ? ('运行中 · ' + (st.doh_endpoints || 'DoH')) : 'DoH 未运行')],
 						[_('埋点 / PCDN / HTTP-DNS'), '埋点=%s · PCDN=%s · HTTP-DNS=%s'.format(st.dns_blocklist ? 'ON' : 'OFF', st.block_pcdn ? 'ON' : 'OFF', st.dns_block_httpdns_mode || (st.dns_block_httpdns ? 'smart' : 'off'))],
 						[_('AAAA / NTP / 低TTL Ping'), 'AAAA=%s · NTP=%s · Ping=%s'.format(st.dns_filter_aaaa ? 'ON' : 'OFF', st.ntp_server ? 'ON' : 'OFF', st.icmp_drop_low_ttl ? 'ON' : 'OFF')],
 						[_('IPv6 防护策略'), st.ipv6_guard ? '严格阻断 LAN IPv6' : (st.ipv6_nat66 ? '教育网 IPv6 NAT66 单终端伪装' : '放行 IPv6 + HopLimit 归一')],
@@ -143,7 +143,7 @@ return view.extend({
 					bodyHost.appendChild(self._renderBody(res));
 				}).catch(function(err) {
 					ui.hideModal();
-					ui.addNotification(null, E('p', String(err)), 'error');
+					ui.addNotification(null, E('p', {}, [String(err)]), 'error');
 				});
 			}
 		}, _('WAN 侧 5 秒抓包验真'));

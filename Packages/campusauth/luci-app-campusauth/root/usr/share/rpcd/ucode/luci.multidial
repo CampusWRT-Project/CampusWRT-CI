@@ -135,8 +135,8 @@ const methods = {
 					}
 				}
 			}
-			u.commit('multidial');
-			system(['chmod', '600', '/etc/config/multidial']);
+			if (!u.commit('multidial') || system(['chmod', '600', '/etc/config/multidial']) != 0)
+				return { ok: false, error: 'Cannot save multidial configuration' };
 
 			return run_ctl_json('apply');
 		}

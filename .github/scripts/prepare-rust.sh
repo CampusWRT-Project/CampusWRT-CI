@@ -56,11 +56,15 @@ fi
 
 PATH="$(dirname "$RUSTUP_BIN"):$PATH"
 export PATH
-RUST_TOOLCHAIN=$(rustup show active-toolchain | awk '{print $1}')
+RUST_TOOLCHAIN=$("$RUSTUP_BIN" show active-toolchain | awk 'NR == 1 {print $1}')
+if [[ -z "$RUST_TOOLCHAIN" || ! "$RUST_TARGET" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+	echo "Invalid rustup toolchain or target" >&2
+	exit 1
+fi
 printf 'Rust toolchain: %s\nRust target: %s\n' "$RUST_TOOLCHAIN" "$RUST_TARGET" | tee "$REPORT_DIR/rust-toolchain.txt"
 
-rustup target add --toolchain "$RUST_TOOLCHAIN" "$RUST_TARGET"
-RUST_ROOT=$(rustup run "$RUST_TOOLCHAIN" rustc --print sysroot)
+"$RUSTUP_BIN" target add --toolchain "$RUST_TOOLCHAIN" "$RUST_TARGET"
+RUST_ROOT=$("$RUSTUP_BIN" run "$RUST_TOOLCHAIN" rustc --print sysroot)
 test -d "$RUST_ROOT/lib/rustlib/$RUST_TARGET/lib"
 for tool in cargo rustc rustdoc; do
 	test -x "$RUST_ROOT/bin/$tool"
@@ -73,6 +77,11 @@ done
 
 # shellcheck disable=SC2016
 sed -i '/^include \.\/ci-prebuilt.mk$/d; /^$(eval $(call HostBuild))$/i include ./ci-prebuilt.mk' "$RUST_MAKEFILE"
+
+if ! grep -Fxq 'include ./ci-prebuilt.mk' "$RUST_MAKEFILE"; then
+	echo "Rust feed has no recognized HostBuild include point" >&2
+	exit 1
+fi
 
 if [ -d ./staging_dir/host/bin ]; then
 	ln -sfn "$RUST_ROOT/bin/cargo" ./staging_dir/host/bin/cargo

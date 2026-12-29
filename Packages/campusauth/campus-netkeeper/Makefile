@@ -34,7 +34,6 @@ endef
 define Build/Compile
 	$(TARGET_CC) $(TARGET_CFLAGS) -fPIC -shared \
 		-I$(STAGING_DIR)/usr/include \
-		-DPPPD_PLUGIN_VER=\"$(PPPD_VER)\" \
 		$(PKG_BUILD_DIR)/campus_netkeeper.c \
 		-o $(PKG_BUILD_DIR)/campus_netkeeper.so
 	$(TARGET_CC) $(TARGET_CFLAGS) -DSTANDALONE_CLI \

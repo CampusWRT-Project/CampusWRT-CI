@@ -373,7 +373,7 @@ return view.extend({
 
 		var modeLabel = d.mode === 'dual_split' ? '双线分流 (PC+MB)' : (d.mode === 'single_mb' ? '单终端 · 手机' : '单终端 · PC');
 		els.mode_pill.textContent = modeLabel + ' · TTL ' + (d.ttl_target || 128);
-		els.sys_pill.textContent = 'CPU ' + (sys.cpu_pct != null ? sys.cpu_pct.toFixed(1) : '0.0') + '% · 内存 ' +
+		els.sys_pill.textContent = 'CPU ' + (Number.isFinite(sys.cpu_pct) ? sys.cpu_pct.toFixed(1) : '0.0') + '% · 内存 ' +
 			(sys.mem && sys.mem.total_kb ? Math.round((sys.mem.used_kb * 100) / sys.mem.total_kb) + '%' : '-') +
 			' · 连接 ' + fmtNum(sys.conntrack_count) + '/' + fmtNum(sys.conntrack_max);
 		els.rtt_pill.textContent = 'RPC ' + (rtt > 0 ? rtt.toFixed(1) : '<1') + ' ms · 运行 ' + fmtDuration(u.uptime_s || 0);

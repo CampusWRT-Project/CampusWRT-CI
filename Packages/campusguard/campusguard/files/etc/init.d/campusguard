@@ -7,6 +7,7 @@ STOP=10
 
 . /lib/functions.sh
 . /lib/functions/network.sh
+. /lib/campusguard/common.sh
 . /lib/campusguard/dhcp_fingerprint.sh
 . /lib/campusguard/dual_wan.sh
 . /lib/campusguard/nft_rules.sh
@@ -94,6 +95,7 @@ cg_spawn_uarf_instance() {
 }
 
 start_service() {
+	cg_init_runtime || return 1
 	config_load campusguard
 
 	local enabled mode
@@ -174,22 +176,8 @@ start_service() {
 	config_get mb_dhcp dual mb_dhcp_profile "android"
 	config_get_bool dhcp_classify dual dhcp_classify 1
 
-	local cpu_cnt
-	cpu_cnt="$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 2)"
-	case "$cpu_cnt" in ''|*[!0-9]*) cpu_cnt=2 ;; esac
-	[ "$cpu_cnt" -lt 1 ] && cpu_cnt=1
-	# Adapt NFQUEUE worker concurrency to actual CPU core count (auto/0 scales up to 8; never oversubscribe cores)
-	case "$uarf_queues" in
-		auto|0|''|*[!0-9]*)
-			uarf_queues="$cpu_cnt"
-			[ "$uarf_queues" -gt 8 ] && uarf_queues=8
-			;;
-	esac
-	[ "$uarf_queues" -lt 1 ] && uarf_queues=1
-	[ "$uarf_queues" -gt 16 ] && uarf_queues=16
-	if [ "$uarf_queues" -gt "$cpu_cnt" ]; then
-		uarf_queues="$cpu_cnt"
-	fi
+	local pc_q_spec mb_q_spec dual_q_cnt
+	cg_prepare_queues || return 1
 
 	# Stop standalone uarf init service to avoid table/queue collisions
 	/etc/init.d/uarf stop >/dev/null 2>&1 || true
@@ -203,8 +191,8 @@ start_service() {
 		case "$flow_offload_mode" in
 			0|passthrough) ;;
 			*)
-				mkdir -p /tmp/campusguard
-				local ecm_tok="$$.$(date +%s)"
+				local ecm_tok
+				ecm_tok="$$.$(date +%s)"
 				local ecm_selective_ua="0"
 				if [ "$flow_offload_mode" = "selective_hw" ] && [ "$ttl_enabled" != "1" ] && [ "$ipid_enabled" != "1" ]; then
 					ecm_selective_ua="1"
@@ -267,25 +255,6 @@ start_service() {
 		uarf_active=1
 	fi
 
-	local pc_q_spec mb_q_spec single_end pc_end mb_end dual_q_cnt=2
-	if [ "$mode" = "dual_split" ]; then
-		dual_q_cnt=$(( uarf_queues / 2 ))
-		[ "$dual_q_cnt" -lt 2 ] && dual_q_cnt=2
-		[ $(( pc_q_start + dual_q_cnt )) -gt "$mb_q_start" ] && mb_q_start=$(( pc_q_start + dual_q_cnt ))
-		pc_end=$((pc_q_start + dual_q_cnt - 1))
-		mb_end=$((mb_q_start + dual_q_cnt - 1))
-		pc_q_spec="${pc_q_start}-${pc_end}"
-		mb_q_spec="${mb_q_start}-${mb_end}"
-	else
-		single_end=$((pc_q_start + uarf_queues - 1))
-		if [ "$single_end" -gt "$pc_q_start" ]; then
-			pc_q_spec="${pc_q_start}-${single_end}"
-		else
-			pc_q_spec="${pc_q_start}"
-		fi
-		mb_q_spec="${mb_q_start}-$((mb_q_start + 1))"
-	fi
-
 	# Check whether uarf-ebpf TCX/cls_bpf is actually attached on $lan_dev.
 	_cg_ebpf_is_attached() {
 		local dev="$1"
@@ -321,17 +290,16 @@ start_service() {
 		"$dns_hijack" "$dns_block_tcp53" "$ntp_hijack" "$block_quic" "$ipv6_guard" \
 		"$wan_pc_iface" "$wan_mb_iface" "$pc_ttl_thresh" "$ua_enabled" "$pc_q_spec" "$mb_q_spec" \
 		"$dhcp_classify" "$per_packet_l3" "$desync_inject" "$uarf_active" "$dpi_split" "$icmp_drop_low_ttl" "$desync_reorder" \
-		"$flow_offload_mode" "$flow_offload_min_bytes" "$dns_block_httpdns" "$ipv6_nat66" "$block_stun" "$nfq_fail_open" "$ipid_enabled"
+		"$flow_offload_mode" "$flow_offload_min_bytes" "$dns_block_httpdns" "$ipv6_nat66" "$block_stun" "$nfq_fail_open" "$ipid_enabled" || return 1
 
 	# 5. DNS telemetry blocklist, AAAA/HTTPS filter, NTP server, campus DHCP DNS passthrough & nftset DPI split
-	cg_apply_dns_rules "$mode" "$dns_telemetry_block" "$dns_filter_aaaa" "$ntp_hijack" "$dpi_split" "$dns_campus_passthrough" "$wan_pc_iface" "$dns_upstream_mode" "$dns_block_httpdns" "$block_pcdn" "$ipv6_guard" "$ipv6_nat66"
+	cg_apply_dns_rules "$mode" "$dns_telemetry_block" "$dns_filter_aaaa" "$ntp_hijack" "$dpi_split" "$dns_campus_passthrough" "$wan_pc_iface" "$dns_upstream_mode" "$dns_block_httpdns" "$block_pcdn" "$ipv6_guard" "$ipv6_nat66" || return 1
 
 	# 5.5 IPv6 LAN RA/DHCPv6 & ULA NAT66 leak guard
-	cg_apply_ipv6_policy "$ipv6_guard" "$ipv6_nat66" "$wan_pc_iface"
+	cg_apply_ipv6_policy "$ipv6_guard" "$ipv6_nat66" "$wan_pc_iface" || return 1
 
 	# 6. Launch UARF (CampusWRT-Project/ua2f-rs: Rust NFQUEUE Streaming HTTP DFA + Aya eBPF TCX + DPI Desync)
 	# Only clean up inactive mode's stale stats file so live dashboard never flashes offline on reload.
-	mkdir -p /tmp/campusguard
 	local clear_ecn="0"
 	if [ "$mode" = "single_pc" ] || [ "$mode" = "dual_split" ]; then
 		clear_ecn="1"
@@ -362,7 +330,8 @@ start_service() {
 		# Post-spawn eBPF TCX reconciler: procd starts uarf-core after start_service() returns;
 		# verify actual TCX attachment before relaxing per_packet_l3=0 (fail-closed if attachment fails).
 		if [ "$ebpf_offload" = "1" ] && [ -s "$UARF_EBPF_OBJ" ] && [ "$ipid_enabled" = "1" ]; then
-			local rec_tok="$$.$(date +%s)"
+			local rec_tok
+			rec_tok="$$.$(date +%s)"
 			printf '%s\n' "$rec_tok" > /tmp/campusguard/ebpf_verify.token
 			(
 				exec 1000>&-
@@ -410,7 +379,6 @@ start_service() {
 		procd_close_instance
 	fi
 
-	mkdir -p /tmp/campusguard
 	printf '%s\n' "$mode" > /tmp/campusguard/active_mode
 
 	# Surgical conntrack invalidation: only flush the global conntrack table when global
@@ -423,16 +391,15 @@ start_service() {
 	local cur_clients_tmp="/tmp/campusguard/clients.sig.new"
 	: > "$cur_clients_tmp"
 	_cg_dump_client_sig() {
-		local cfg="$1" c_en c_ip c_mac c_route c_ban c_hb c_dl c_ul
+		local cfg="$1" c_en c_ip c_route c_ban c_hb c_dl c_ul
 		config_get_bool c_en "$cfg" enabled 1
 		config_get c_ip "$cfg" ip ""
-		config_get c_mac "$cfg" mac ""
 		config_get c_route "$cfg" route "auto"
 		config_get_bool c_ban "$cfg" ban 0
 		config_get_bool c_hb "$cfg" httpdns_bypass 0
 		config_get c_dl "$cfg" dl_kbps 0
 		config_get c_ul "$cfg" ul_kbps 0
-		[ -n "$c_ip" ] && printf '%s\t%s:%s:%s:%s:%s:%s\n' "$c_ip" "$c_en" "$c_route" "$c_ban" "$c_hb" "$c_dl" "$c_ul" >> "$cur_clients_tmp"
+		cg_valid_ipv4 "$c_ip" && printf '%s\t%s:%s:%s:%s:%s:%s\n' "$c_ip" "$c_en" "$c_route" "$c_ban" "$c_hb" "$c_dl" "$c_ul" >> "$cur_clients_tmp"
 	}
 	config_foreach _cg_dump_client_sig client
 	sort -u "$cur_clients_tmp" -o "$cur_clients_tmp" 2>/dev/null || true
@@ -448,7 +415,7 @@ start_service() {
 		local changed_ips cip
 		changed_ips="$(awk -F '\t' 'NR==FNR {a[$1]=$2; next} {if (a[$1] != $2) print $1; delete a[$1]} END {for (k in a) print k}' /tmp/campusguard/clients.sig "$cur_clients_tmp" 2>/dev/null || true)"
 		for cip in $changed_ips; do
-			printf '%s' "$cip" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || continue
+			cg_valid_ipv4 "$cip" || continue
 			conntrack -D -s "$cip" >/dev/null 2>&1 || true
 			conntrack -D -d "$cip" >/dev/null 2>&1 || true
 		done
@@ -457,6 +424,7 @@ start_service() {
 }
 
 stop_service() {
+	cg_init_runtime || return 1
 	config_load campusguard
 	local enabled pc_table mb_table wan_pc_iface wan_mb_iface
 	config_get_bool enabled main enabled 0

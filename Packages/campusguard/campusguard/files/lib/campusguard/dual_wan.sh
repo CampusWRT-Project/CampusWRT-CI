@@ -244,9 +244,20 @@ cg_teardown_managed_dual_wan() {
 	rm -f /tmp/campusguard/dual_topology /tmp/campusguard/wan_mb_dev
 }
 
+# Never flush the kernel's default, main or local routing table.
+cg_valid_route_tables() {
+	local table
+	[ "$1" != "$2" ] || return 1
+	for table in "$1" "$2"; do
+		case "$table" in ''|*[!0-9]*|0*|253|254|255|???????????*) return 1 ;; esac
+		[ "$table" -le 4294967295 ] 2>/dev/null || return 1
+	done
+}
+
 cg_clear_policy_routes() {
 	local pc_table="${1:-1000}"
 	local mb_table="${2:-1001}"
+	cg_valid_route_tables "$pc_table" "$mb_table" || return 1
 	local had_cg_rules=0
 	local mwan_en="0"
 	[ "$(uci -q get campusmwan.main.enabled 2>/dev/null || echo 0)" = "1" ] && mwan_en="1"
@@ -270,6 +281,7 @@ cg_refresh_policy_routes() {
 	local wan_mb_iface="$2"
 	local pc_table="${3:-1000}"
 	local mb_table="${4:-1001}"
+	cg_valid_route_tables "$pc_table" "$mb_table" || return 1
 	local failover="${5:-fallback}"
 
 	network_flush_cache
@@ -300,7 +312,7 @@ cg_refresh_policy_routes() {
 
 	_cg_is_p2p_dev() {
 		case "$1" in
-			ppp*|pppoe-*|l2tp-*|wg*) return 0 ;;
+			ppp*|l2tp-*|wg*) return 0 ;;
 			*) return 1 ;;
 		esac
 	}

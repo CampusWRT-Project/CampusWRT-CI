@@ -21,10 +21,13 @@ ca_apply_schedules() {
 	mkdir -p /etc/crontabs
 	[ -f "$CRON_FILE" ] || : > "$CRON_FILE"
 
-	local tmp="${CRON_FILE}.campusauth.$$"
-	grep -v "$TAG" "$CRON_FILE" > "$tmp" 2>/dev/null || : > "$tmp"
+	local tmp failed=0
+	tmp="$(mktemp "${CRON_FILE}.campusauth.XXXXXX")" || return 1
+	if ! sed '/# campusauth-sched$/d' "$CRON_FILE" > "$tmp"; then
+		rm -f "$tmp"
+		return 1
+	fi
 
-	local added=0
 	_ca_add_sched() {
 		local cfg="$1"
 		local en act week hour min cmd
@@ -47,29 +50,23 @@ ca_apply_schedules() {
 			*)      return 0 ;;
 		esac
 
-		printf '%s %s * * %s %s %s\n' "$min" "$hour" "$week" "$cmd" "$TAG" >> "$tmp"
-		added=$((added + 1))
+		printf '%s %s * * %s %s %s\n' "$min" "$hour" "$week" "$cmd" "$TAG" >> "$tmp" || failed=1
 	}
 
-	config_load campusauth
+	if ! config_load campusauth; then
+		rm -f "$tmp"
+		return 1
+	fi
 	config_foreach _ca_add_sched schedule
+	if [ "$failed" -ne 0 ]; then
+		rm -f "$tmp"
+		return 1
+	fi
 
 	if ! cmp -s "$CRON_FILE" "$tmp" 2>/dev/null; then
-		mv -f "$tmp" "$CRON_FILE"
-		chmod 600 "$CRON_FILE"
-		/etc/init.d/cron reload >/dev/null 2>&1 || /etc/init.d/cron restart >/dev/null 2>&1 || true
+		mv -f "$tmp" "$CRON_FILE" || return 1
+		/etc/init.d/cron reload >/dev/null 2>&1 || /etc/init.d/cron restart >/dev/null 2>&1
 	else
 		rm -f "$tmp"
-	fi
-}
-
-ca_clear_schedules() {
-	[ -f "$CRON_FILE" ] || return 0
-	if grep -q "$TAG" "$CRON_FILE" 2>/dev/null; then
-		local tmp="${CRON_FILE}.campusauth.$$"
-		grep -v "$TAG" "$CRON_FILE" > "$tmp" 2>/dev/null || : > "$tmp"
-		mv -f "$tmp" "$CRON_FILE"
-		chmod 600 "$CRON_FILE"
-		/etc/init.d/cron reload >/dev/null 2>&1 || true
 	fi
 }

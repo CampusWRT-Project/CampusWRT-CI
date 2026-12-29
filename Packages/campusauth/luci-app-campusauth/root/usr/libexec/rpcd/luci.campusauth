@@ -12,6 +12,30 @@ resolve_allowed_file() {
 	esac
 }
 
+run_action() {
+	if "$@" >/dev/null 2>&1; then
+		echo '{"ok":true}'
+	else
+		echo '{"ok":false}'
+	fi
+}
+
+write_allowed_file() {
+	local path="$1" input="$2" tmp content
+	[ -n "$path" ] && [ ! -d "$path" ] || return 1
+	# Check jsonfilter itself before writing. A trailing tr would mask parse errors.
+	content="$(printf '%s' "$input" | jsonfilter -e '@.content')" || return 1
+	mkdir -p /etc/campusauth || return 1
+	tmp="$(mktemp "${path}.XXXXXX")" || return 1
+	if printf '%s\n' "$content" | tr -d '\r' > "$tmp" &&
+	   { [ "$path" != /etc/campusauth/weblogin-custom.sh ] || chmod 700 "$tmp"; } &&
+	   mv -f "$tmp" "$path"; then
+		return 0
+	fi
+	rm -f "$tmp"
+	return 1
+}
+
 case "$1" in
 	list)
 		echo '{"status":{},"log":{"name":"weblogin"},"reload":{},"apply_netkeeper":{},"test_weblogin":{},"test_weblogin2":{},"test_esurfing":{},"detect_portal":{"iface":"wan"},"test_notify":{},"portalrelay":{"action":"start"},"apply_schedules":{},"auto_ifdown":{},"auto_ifup":{},"read_file":{"target":"dogcom"},"write_file":{"target":"dogcom","content":""}}'
@@ -35,32 +59,19 @@ case "$1" in
 				json_dump
 				;;
 			reload)
-				/etc/init.d/campusauth reload >/dev/null 2>&1
-				echo '{"ok":true}'
+				run_action /etc/init.d/campusauth reload
 				;;
 			apply_netkeeper)
 				/usr/bin/campusauth-ctl apply-netkeeper
 				;;
 			test_weblogin)
-				if /usr/bin/campusauth-ctl test-weblogin >/dev/null 2>&1; then
-					echo '{"ok":true}'
-				else
-					echo '{"ok":false}'
-				fi
+				run_action /usr/bin/campusauth-ctl test-weblogin
 				;;
 			test_weblogin2)
-				if /usr/bin/campusauth-ctl test-weblogin2 >/dev/null 2>&1; then
-					echo '{"ok":true}'
-				else
-					echo '{"ok":false}'
-				fi
+				run_action /usr/bin/campusauth-ctl test-weblogin2
 				;;
 			test_esurfing)
-				if /usr/bin/campusauth-ctl test-esurfing >/dev/null 2>&1; then
-					echo '{"ok":true}'
-				else
-					echo '{"ok":false}'
-				fi
+				run_action /usr/bin/campusauth-ctl test-esurfing
 				;;
 			detect_portal)
 				input="$(cat)"
@@ -74,12 +85,10 @@ case "$1" in
 			portalrelay)
 				input="$(cat)"
 				act="$(printf '%s' "$input" | jsonfilter -e '@.action' 2>/dev/null || echo stop)"
-				if [ "$act" = "start" ]; then
-					/usr/bin/campusauth-ctl portalrelay-start >/dev/null 2>&1
-				else
-					/usr/bin/campusauth-ctl portalrelay-stop >/dev/null 2>&1
-				fi
-				echo '{"ok":true}'
+				case "$act" in
+					start|stop) run_action /usr/bin/campusauth-ctl "portalrelay-$act" ;;
+					*) echo '{"ok":false}' ;;
+				esac
 				;;
 			apply_schedules)
 				/usr/bin/campusauth-ctl apply-schedules
@@ -96,7 +105,7 @@ case "$1" in
 				input="$(cat)"
 				tgt="$(printf '%s' "$input" | jsonfilter -e '@.target' 2>/dev/null || echo dogcom)"
 				path="$(resolve_allowed_file "$tgt")"
-				if [ -n "$path" ] && [ -f "$path" ]; then
+				if [ -n "$path" ] && [ -f "$path" ] && [ ! -L "$path" ]; then
 					txt="$(tr -d '\000-\010\013\014\016-\037' < "$path")"
 					json_init
 					json_add_boolean "ok" 1
@@ -111,21 +120,7 @@ case "$1" in
 				input="$(cat)"
 				tgt="$(printf '%s' "$input" | jsonfilter -e '@.target' 2>/dev/null || echo '')"
 				path="$(resolve_allowed_file "$tgt")"
-				if [ -n "$path" ]; then
-					mkdir -p "$(dirname "$path")"
-					tmp="${path}.tmp.$$"
-					if ( umask 077 && printf '%s' "$input" | jsonfilter -e '@.content' | tr -d '\r' > "$tmp" 2>/dev/null ); then
-						[ "$tgt" = "dogcom" ] && chmod 600 "$tmp"
-						[ "$tgt" = "weblogin" ] && chmod 700 "$tmp"
-						mv -f "$tmp" "$path"
-						echo '{"ok":true}'
-					else
-						rm -f "$tmp"
-						echo '{"ok":false}'
-					fi
-				else
-					echo '{"ok":false}'
-				fi
+				run_action write_allowed_file "$path" "$input"
 				;;
 		esac
 		;;

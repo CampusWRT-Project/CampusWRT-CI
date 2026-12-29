@@ -6,7 +6,7 @@ Clean-room, open-source, multi-architecture (**x86_64 VM + ARM64 Routers**) clou
 
 - **Cross-Architecture by Design (`x86_64` + `ARM64`)**:
   - Core orchestration package `campusguard` and modern client-side JS UI `luci-app-campusguard` are pure `PKGARCH:=all` (zero Lua bytecode, zero out-of-tree `.ko` modules).
-  - Full-source CI builds ship `CONFIG_BPF_SYSCALL=y` (upstream kernel 6.18) + `kmod-sched-bpf` uniformly across `x86_64`, `MEDIATEK` (MT7981/MT7986/MT7987/MT7988, 65 profiles), `QUALCOMMAX` (IPQ60xx/IPQ807x), `QUALCOMMBE` (IPQ53xx/IPQ95xx), and `ROCKCHIP` (RK3328/RK3399/RK3568/RK3588: R2S/R4S/R5C/R5S/R6C/R6S), with [`maofan`](https://github.com/huladabang/luci-theme-maofan) (`luci-theme-maofan` + `luci-app-maofan` + `maofan-data` + `maofan-stun`) as the default LuCI theme.
+  - Full-source CI builds ship `CONFIG_BPF_SYSCALL=y` (upstream kernel 6.18) + `kmod-sched-bpf` uniformly across `x86_64`, `MEDIATEK` (MT7981/MT7986/MT7987/MT7988, 65 profiles), `QUALCOMMAX` (IPQ60xx/IPQ807x), `QUALCOMMBE` (IPQ53xx/IPQ95xx), and `ROCKCHIP` (RK3328/RK3399/RK3568/RK3588: R2S/R4S/R5C/R5S/R6C/R6S), with [`maofan`](https://github.com/huladabang/luci-theme-maofan) (`luci-theme-maofan` + `luci-app-maofan` + `maofan-data`) as the default LuCI theme.
 - **Modern Rust + Aya eBPF TCX + `nftables` Anti-Detection Stack**:
   - **L3/L7 Rewriting & DPI Desync (`CampusWRT-Project/ua2f-rs` — UARF)**: Zero-proxy Rust multi-core NFQUEUE streaming HTTP DFA (`uarf-core`, ~2–3 MiB RSS) + Aya eBPF TCX kernel fast-path (`uarf-ebpf`) with native `--preserve-mark-mask 0xf0000000` dual-WAN policy-routing mark preservation across both conntrack and raw DPI-Desync sockets (`RawInjector`) for IPID=0 (RFC 6864 DF=1 safe), TCP SYN Timestamp stripping, TCP SYN Window normalization, equal-length `'F'` or custom-template in-place UA rewriting, and DPI Desync (first-packet TCP split reorder + low-TTL bad-checksum fake injection).
   - **Dual-Terminal Mode (`dual_split`)**: Early `nftables` `PREROUTING` 4-tier classification (manual per-client override -> OS domain `nftset` pinning -> native `dnsmasq` DHCP Option 60 / Hostname / Option 55 classifier so macOS/Linux TTL=64 laptops accurately route via PC WAN even under Apple Private Wi-Fi Address -> TTL `<=64` Mobile vs `>64` PC fallback) with egress-device-bound (`oifname`) UARF queue dispatch so `fallback` failover never leaks Mobile UA onto Windows WAN1.
@@ -31,7 +31,7 @@ Clean-room, open-source, multi-architecture (**x86_64 VM + ARM64 Routers**) clou
 
 - `.github/workflows/`: `Auto-Clean.yml` (daily 04:00 CST trigger + run housekeeper), `Cache-Clean.yml` (weekly Mon 03:30 CST cache prune), `X86-BUILD.yml` (with automated KVM E2E verification), `MTK-ALL.yml` (`MEDIATEK-WIFI-YES`/`NO`), `QCA-ALL.yml` (`IPQ60XX`/`IPQ807X`), `QCB-ALL.yml` (`IPQ53XX`/`IPQ95XX`), `ROCKCHIP-ALL.yml` (`R2S`/`R4S`/`R5C`/`R5S`/`R6C`/`R6S`), `ARM-ALL.yml` (manual single-target), reusable `WRT-CORE.yml` (with zero-downtime per-target release rollover)
 - `Config/`: `GENERAL.txt`, `X86.txt`, `MEDIATEK-WIFI-YES.txt`, `MEDIATEK-WIFI-NO.txt`, `IPQ60XX-WIFI-YES.txt`, `IPQ60XX-WIFI-NO.txt`, `IPQ807X-WIFI-YES.txt`, `IPQ807X-WIFI-NO.txt`, `IPQ53XX.txt`, `IPQ95XX.txt`, `ROCKCHIP.txt`
-- `Scripts/`: `Packages.sh`, `Handles.sh`, `Settings.sh`, `local-build.sh`, `test-x86-vm.sh` (43-assertion KVM E2E suite)
+- `Scripts/`: `Packages.sh`, `Handles.sh`, `Settings.sh`, `local-build.sh`, `test-x86-vm.sh` (KVM E2E suite)
 - `Packages/campusguard/`: `campusguard` + `luci-app-campusguard`
 - `Packages/campusauth/`: `campusauth` + `luci-app-campusauth` + `campus-netkeeper`
 
@@ -44,6 +44,6 @@ WRT_CONFIG=X86 ./Scripts/local-build.sh
 # Build ARM64 MediaTek Filogic firmware (includes Wi-Fi + travelmate WISP)
 WRT_CONFIG=MEDIATEK-WIFI-YES ./Scripts/local-build.sh
 
-# Run end-to-end QEMU/KVM automated verification suite (43 assertions, requires root/KVM)
+# Run end-to-end QEMU/KVM automated verification suite (requires root/KVM)
 sudo ./Scripts/test-x86-vm.sh ./dist/X86/*squashfs-combined*.img.gz
 ```

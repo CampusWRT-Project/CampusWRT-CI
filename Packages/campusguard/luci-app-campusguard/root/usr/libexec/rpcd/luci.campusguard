@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: MIT
 # rpcd ubus backend for luci-app-campusguard
 
+wizard_failed() {
+	echo '{"ok":false}'
+	exit 0
+}
+
 case "$1" in
 	list)
 		echo '{"status":{},"capture":{"seconds":5},"live_audit":{"seconds":5},"reload":{},"diag":{},"clients":{},"repair":{"action":"restart_campusguard"},"apply_wizard":{"mode":"single_pc","auth":"none","username":"","password":"","province":"chongqing","esurfing_profile":"hubei_mac"}}'
@@ -11,27 +16,25 @@ case "$1" in
 			status)
 				/usr/bin/campusguard-verify --json
 				;;
-			capture)
-				input="$(cat)"
-				secs="$(printf '%s' "$input" | jsonfilter -e '@.seconds' 2>/dev/null || echo 5)"
+			capture|live_audit)
+				secs="$(jsonfilter -e '@.seconds' 2>/dev/null)" || secs=5
 				case "$secs" in
 					''|*[!0-9]*) secs=5 ;;
+					[0-9]|1[0-5]) ;;
+					*) secs=15 ;;
 				esac
-				[ "$secs" -gt 15 ] && secs=15
-				/usr/bin/campusguard-verify --json --capture "$secs"
-				;;
-			live_audit)
-				input="$(cat)"
-				secs="$(printf '%s' "$input" | jsonfilter -e '@.seconds' 2>/dev/null || echo 5)"
-				case "$secs" in
-					''|*[!0-9]*) secs=5 ;;
-				esac
-				[ "$secs" -gt 15 ] && secs=15
-				/usr/bin/campusguard-audit "$secs"
+				if [ "$2" = "capture" ]; then
+					/usr/bin/campusguard-verify --json --capture "$secs"
+				else
+					/usr/bin/campusguard-audit "$secs"
+				fi
 				;;
 			reload)
-				/etc/init.d/campusguard reload >/dev/null 2>&1
-				echo '{"ok":true}'
+				if /etc/init.d/campusguard reload >/dev/null 2>&1; then
+					echo '{"ok":true}'
+				else
+					echo '{"ok":false}'
+				fi
 				;;
 			diag)
 				/usr/bin/campus-diag --json
@@ -55,11 +58,11 @@ case "$1" in
 
 				case "$w_mode" in
 					single_pc|single_mb|dual_split) ;;
-					*) w_mode="single_pc" ;;
+					*) wizard_failed ;;
 				esac
 				case "$w_auth" in
 					mentohust|minieap|drcom|atclient|weblogin|esurfing|netkeeper|none) ;;
-					*) w_auth="none" ;;
+					*) wizard_failed ;;
 				esac
 				case "$w_prov" in
 					''|*[!a-z0-9_]*) w_prov="chongqing" ;;
@@ -67,16 +70,16 @@ case "$1" in
 				case "$w_es" in
 					''|*[!a-z0-9_]*) w_es="hubei_mac" ;;
 				esac
-				uci set campusguard.main.enabled='1'
-				uci set "campusguard.main.mode=${w_mode}"
+				uci set campusguard.main.enabled='1' || wizard_failed
+				uci set "campusguard.main.mode=${w_mode}" || wizard_failed
 				if [ "$w_mode" = "single_mb" ]; then
-					uci set campusguard.main.ttl_value='64'
-					uci set campusguard.main.dhcp_fingerprint='android'
+					uci set campusguard.main.ttl_value='64' || wizard_failed
+					uci set campusguard.main.dhcp_fingerprint='android' || wizard_failed
 				else
-					uci set campusguard.main.ttl_value='128'
-					uci set campusguard.main.dhcp_fingerprint='windows'
+					uci set campusguard.main.ttl_value='128' || wizard_failed
+					uci set campusguard.main.dhcp_fingerprint='windows' || wizard_failed
 				fi
-				uci commit campusguard
+				uci commit campusguard || wizard_failed
 
 				prev_nk="$(uci -q get campusauth.netkeeper.enabled || echo 0)"
 				# Reset CampusAuth dialer toggles (including secondary cascade toggles) before enabling selected preset
@@ -87,41 +90,22 @@ case "$1" in
 				uci -q set campusauth.weblogin.enable_second='0' || true
 				# Apply credentials via uci batch on stdin so passwords never appear in /proc/<pid>/cmdline.
 				uci_sq() { printf "'%s'" "$(printf '%s' "$1" | tr -d '\r\n' | sed "s/'/'\\\\''/g")"; }
-				case "$w_auth" in
-					mentohust|minieap|drcom|atclient|weblogin)
-						{
-							printf "set campusauth.%s.enabled='1'\n" "$w_auth"
-							[ -n "$w_user" ] && printf "set campusauth.%s.username=%s\n" "$w_auth" "$(uci_sq "$w_user")"
-							[ -n "$w_pass" ] && printf "set campusauth.%s.password=%s\n" "$w_auth" "$(uci_sq "$w_pass")"
-							printf "commit campusauth\n"
-						} | uci -q batch
-						;;
-					esurfing)
-						{
-							printf "set campusauth.esurfing.enabled='1'\n"
-							printf "set campusauth.esurfing.profile=%s\n" "$(uci_sq "$w_es")"
-							[ -n "$w_user" ] && printf "set campusauth.esurfing.username=%s\n" "$(uci_sq "$w_user")"
-							[ -n "$w_pass" ] && printf "set campusauth.esurfing.password=%s\n" "$(uci_sq "$w_pass")"
-							printf "commit campusauth\n"
-						} | uci -q batch
-						;;
-					netkeeper)
-						{
-							printf "set campusauth.netkeeper.enabled='1'\n"
-							printf "set campusauth.netkeeper.province=%s\n" "$(uci_sq "$w_prov")"
-							[ -n "$w_user" ] && printf "set campusauth.netkeeper.username=%s\n" "$(uci_sq "$w_user")"
-							[ -n "$w_pass" ] && printf "set campusauth.netkeeper.password=%s\n" "$(uci_sq "$w_pass")"
-							printf "commit campusauth\n"
-						} | uci -q batch
-						;;
-					*)
-						uci commit campusauth
-						;;
-				esac
+				if [ "$w_auth" != none ]; then
+					{
+						printf "set campusauth.%s.enabled='1'\n" "$w_auth"
+						case "$w_auth" in
+							esurfing) printf "set campusauth.esurfing.profile=%s\n" "$(uci_sq "$w_es")" ;;
+							netkeeper) printf "set campusauth.netkeeper.province=%s\n" "$(uci_sq "$w_prov")" ;;
+						esac
+						[ -n "$w_user" ] && printf "set campusauth.%s.username=%s\n" "$w_auth" "$(uci_sq "$w_user")"
+						[ -n "$w_pass" ] && printf "set campusauth.%s.password=%s\n" "$w_auth" "$(uci_sq "$w_pass")"
+					} | uci -q batch || wizard_failed
+				fi
+				uci commit campusauth || wizard_failed
 				chmod 600 /etc/config/campusauth 2>/dev/null || true
 
 				if [ "$w_auth" = "netkeeper" ] || [ "$prev_nk" = "1" ] || [ "$(uci -q get network.wan.proto)" = "netkeeper" ]; then
-					/usr/bin/campusauth-ctl apply-netkeeper >/dev/null 2>&1
+					/usr/bin/campusauth-ctl apply-netkeeper | jsonfilter -e '@.ok' | grep -qx true || wizard_failed
 				fi
 				# Reload sequentially inside one background subshell so concurrent uci commits never race on network config
 				(

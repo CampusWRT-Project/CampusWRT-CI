@@ -16,8 +16,8 @@ config_get login_data portal login_data ""
 config_get_bool use_custom_script portal use_custom_script 0
 config_get custom_script portal custom_script ""
 FIXED_CUSTOM_SCRIPT="/etc/campusguard/portal-custom.sh"
-mkdir -m 0700 -p /tmp/campusguard
-chmod 700 /tmp/campusguard 2>/dev/null || true
+. /lib/campusguard/common.sh
+cg_init_runtime || exit 1
 PORTAL_LOG="/tmp/campusguard/portal.log"
 
 valid_http_url() {
@@ -26,8 +26,7 @@ valid_http_url() {
 		*) return 1 ;;
 	esac
 	case "$1" in
-		*' '*|*'	'*|*'
-'*|*$(printf '\r')*|*'"'*|*"'"*|*'\\'*|*'<'*|*'>'*) return 1 ;;
+		*[[:space:][:cntrl:]]*|*'"'*|*"'"*|*'\'*|*'<'*|*'>'*) return 1 ;;
 	esac
 	return 0
 }

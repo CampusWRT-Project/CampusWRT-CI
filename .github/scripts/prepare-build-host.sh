@@ -21,8 +21,8 @@ for tool in clang llc opt llvm-dis llvm-strip; do
 	test -x "$LLVM_ROOT/bin/$tool"
 done
 
-LLVM_SMOKE="${RUNNER_TEMP:-/tmp}/wrt-bpf-smoke"
-mkdir -p "$LLVM_SMOKE"
+LLVM_SMOKE=$(mktemp -d "${RUNNER_TEMP:-/tmp}/wrt-bpf-smoke.XXXXXX")
+trap 'rm -rf -- "$LLVM_SMOKE"' EXIT
 printf 'int wrt_bpf_smoke(void) { return 0; }\n' > "$LLVM_SMOKE/smoke.c"
 "$LLVM_ROOT/bin/clang" --target=bpfel -O2 -emit-llvm -c \
 	"$LLVM_SMOKE/smoke.c" -o "$LLVM_SMOKE/smoke.bc"
@@ -33,7 +33,6 @@ printf 'int wrt_bpf_smoke(void) { return 0; }\n' > "$LLVM_SMOKE/smoke.c"
 "$LLVM_ROOT/bin/llc" -march=bpfel -mcpu=v3 -filetype=obj \
 	-o "$LLVM_SMOKE/smoke.o" < "$LLVM_SMOKE/smoke.S"
 "$LLVM_ROOT/bin/llvm-strip" --strip-debug "$LLVM_SMOKE/smoke.o"
-rm -rf "$LLVM_SMOKE"
 
 # Use host LLVM for BPF builds across all targets (x86_64 and ARM).
 sed -i '/^CONFIG_BPF_TOOLCHAIN_/d; /^# CONFIG_BPF_TOOLCHAIN_.* is not set$/d' .config

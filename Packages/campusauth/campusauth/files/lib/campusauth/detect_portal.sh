@@ -7,10 +7,6 @@
 . /lib/functions/network.sh
 . /lib/campusauth/common.sh
 
-json_esc() {
-	ca_json_esc "$1"
-}
-
 IFACE="${1:-wan}"
 network_flush_cache
 WAN_IP=""
@@ -144,14 +140,14 @@ fi
 cat <<EOF
 {
   "ok": true,
-  "detected": "$(json_esc "$DETECTED")",
-  "label": "$(json_esc "$LABEL")",
-  "recommend_tab": "$(json_esc "$REC_TAB")",
-  "preset": "$(json_esc "$PRESET")",
-  "login_url": "$(json_esc "$LOGIN_URL")",
-  "srun_ac_id": "$(json_esc "$AC_ID")",
-  "redirect_url": "$(json_esc "$REDIR")",
-  "http_code": "$(json_esc "$CODE")",
-  "hint": "$(json_esc "$HINT")"
+  "detected": "$(ca_json_esc "$DETECTED")",
+  "label": "$(ca_json_esc "$LABEL")",
+  "recommend_tab": "$(ca_json_esc "$REC_TAB")",
+  "preset": "$(ca_json_esc "$PRESET")",
+  "login_url": "$(ca_json_esc "$LOGIN_URL")",
+  "srun_ac_id": "$(ca_json_esc "$AC_ID")",
+  "redirect_url": "$(ca_json_esc "$REDIR")",
+  "http_code": "$(ca_json_esc "$CODE")",
+  "hint": "$(ca_json_esc "$HINT")"
 }
 EOF

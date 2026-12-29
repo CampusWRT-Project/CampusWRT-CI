@@ -31,7 +31,9 @@ on:
         required: false
         type: boolean
 
-permissions: write-all
+permissions:
+  contents: write
+  actions: write
 
 jobs:
   arm:

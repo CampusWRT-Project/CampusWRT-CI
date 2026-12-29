@@ -81,9 +81,8 @@ UPDATE_PACKAGE() {
 	local PKG_NAME="$1"
 	local PKG_REPO="$2"
 	local PKG_BRANCH="$3"
-	local PKG_SPECIAL="${4:-}"
-	local PKG_COMMIT="${5:-}"
-	local EXTRA_RAW="${6:-}"
+	local PKG_COMMIT
+	local EXTRA_RAW="${4:-}"
 	local REPO_NAME="${PKG_REPO#*/}"
 	local REPO_PATH="./package/$REPO_NAME"
 
@@ -96,11 +95,11 @@ UPDATE_PACKAGE() {
 		PKG_COMMIT="${!ov_upper_var}"
 	elif [ -n "${!ov_raw_var:-}" ]; then
 		PKG_COMMIT="${!ov_raw_var}"
-	elif [ -z "$PKG_COMMIT" ]; then
+	else
 		PKG_COMMIT="$(LOOKUP_LOCK_COMMIT "$PKG_REPO" "$PKG_BRANCH")"
 	fi
 
-	if [ -f "$DEPS_LOCK" ] && [ -z "$PKG_COMMIT" ] && [ "${ALLOW_UNLOCKED_DEPS:-0}" != "1" ]; then
+	if [ -z "$PKG_COMMIT" ] && [ "${ALLOW_UNLOCKED_DEPS:-0}" != "1" ]; then
 		echo "ERROR: missing pinned commit for $PKG_REPO ($PKG_BRANCH) in $DEPS_LOCK (set ALLOW_UNLOCKED_DEPS=1 to override)" >&2
 		return 1
 	fi
@@ -132,36 +131,31 @@ UPDATE_PACKAGE() {
 	find ./package/feeds -xtype l -delete 2>/dev/null || true
 
 	GIT_CLONE_RETRY "$PKG_BRANCH" "https://github.com/$PKG_REPO.git" "$REPO_PATH" "$PKG_COMMIT"
-
-	if [[ "$PKG_SPECIAL" == "pkg" ]]; then
-		find "$REPO_PATH"/*/ -maxdepth 3 -type d -iname "*$PKG_NAME*" -prune -exec cp -rf {} ./package/ \;
-		rm -rf "$REPO_PATH"
-	fi
 }
 
 # 1. Core Anti-Detection Engine: UARF (CampusWRT-Project/ua2f-rs: Rust NFQUEUE HTTP DFA + Aya eBPF + DPI Desync)
-UPDATE_PACKAGE "uarf" "CampusWRT-Project/ua2f-rs" "main" "" "$(LOOKUP_LOCK_COMMIT "CampusWRT-Project/ua2f-rs" "main")"
+UPDATE_PACKAGE "uarf" "CampusWRT-Project/ua2f-rs" "main"
 
 # 1b. Rust + Aya eBPF clsact QoS & Gaming Accelerator (CampusWRT-Project/campus-qos)
-UPDATE_PACKAGE "campus-qos" "CampusWRT-Project/campus-qos" "main" "" "$(LOOKUP_LOCK_COMMIT "CampusWRT-Project/campus-qos" "main")"
+UPDATE_PACKAGE "campus-qos" "CampusWRT-Project/campus-qos" "main"
 
 # 1c. Rust + Aya eBPF Multi-WAN Policy Router (CampusWRT-Project/campus-mwan)
-UPDATE_PACKAGE "campus-mwan" "CampusWRT-Project/campus-mwan" "main" "" "$(LOOKUP_LOCK_COMMIT "CampusWRT-Project/campus-mwan" "main")"
+UPDATE_PACKAGE "campus-mwan" "CampusWRT-Project/campus-mwan" "main"
 
 # 2. VIKINGYFY curated packages (miniupnpd / luci-app-upnp; sing-box / luci-app-homeproxy pruned)
-UPDATE_PACKAGE "viking" "VIKINGYFY/packages" "main" "" "$(LOOKUP_LOCK_COMMIT "VIKINGYFY/packages" "main")" "axonhub gecoosac miniupnpd sing-box luci-app-homeproxy luci-app-upnp luci-app-wolultra"
+UPDATE_PACKAGE "viking" "VIKINGYFY/packages" "main" "axonhub gecoosac miniupnpd sing-box luci-app-homeproxy luci-app-upnp luci-app-wolultra"
 rm -rf ./package/packages/sing-box ./package/packages/luci-app-homeproxy
 
 # 2b. Default LuCI Theme & Dashboard (MaoFan: luci-theme-maofan + luci-app-maofan + maofan-data)
 rm -rf ./package/luci-theme-vantage
-UPDATE_PACKAGE "maofan" "huladabang/luci-theme-maofan" "main" "" "$(LOOKUP_LOCK_COMMIT "huladabang/luci-theme-maofan" "main")"
+UPDATE_PACKAGE "maofan" "huladabang/luci-theme-maofan" "main"
 
 # 3. Open-source Campus Network Dialers (Ruijie 802.1X, MiniEAP, Dr.COM, AnLang ATClient, Guangdong ESurfing)
-UPDATE_PACKAGE "mentohust" "KyleRicardo/MentoHUST-OpenWrt-ipk" "master" "" "$(LOOKUP_LOCK_COMMIT "KyleRicardo/MentoHUST-OpenWrt-ipk" "master")"
-UPDATE_PACKAGE "minieap" "ysc3839/openwrt-minieap" "master" "" "$(LOOKUP_LOCK_COMMIT "ysc3839/openwrt-minieap" "master")"
-UPDATE_PACKAGE "dogcom" "mchome/openwrt-dogcom" "master" "" "$(LOOKUP_LOCK_COMMIT "mchome/openwrt-dogcom" "master")"
-UPDATE_PACKAGE "atclient" "lyq1996/openwrt-atclient" "master" "" "$(LOOKUP_LOCK_COMMIT "lyq1996/openwrt-atclient" "master")"
-UPDATE_PACKAGE "esurfingclient" "BadGhost520/ESurfingClient-CVersion" "master" "" "$(LOOKUP_LOCK_COMMIT "BadGhost520/ESurfingClient-CVersion" "master")" "luci-app-esurfingclient"
+UPDATE_PACKAGE "mentohust" "KyleRicardo/MentoHUST-OpenWrt-ipk" "master"
+UPDATE_PACKAGE "minieap" "ysc3839/openwrt-minieap" "master"
+UPDATE_PACKAGE "dogcom" "mchome/openwrt-dogcom" "master"
+UPDATE_PACKAGE "atclient" "lyq1996/openwrt-atclient" "master"
+UPDATE_PACKAGE "esurfingclient" "BadGhost520/ESurfingClient-CVersion" "master" "luci-app-esurfingclient"
 # Harden esurfingclient procd respawn (unlimited retries, 30s backoff) so overnight campus
 # maintenance outages >3.5 min never trigger a permanent procd crash loop.
 if [ -d ./package/ESurfingClient-CVersion ]; then

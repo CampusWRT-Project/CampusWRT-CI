@@ -17,6 +17,7 @@ while [ $# -gt 0 ]; do
 		primary)   ROLE="primary" ;;
 		--once)    ONCE=1 ;;
 		--md-env)
+			[ "$#" -ge 2 ] || exit 1
 			shift
 			MD_ENV="${1:-}"
 			ROLE="multidial"
@@ -26,10 +27,7 @@ while [ $# -gt 0 ]; do
 done
 
 ca_init_runtime
-if [ "$ROLE" = "multidial" ] && [ -n "$MD_ENV" ] && [ -r "$MD_ENV" ]; then
-	LOG="/tmp/campusauth/weblogin.log"
-	TAG="md_wl"
-elif [ "$ROLE" = "secondary" ]; then
+if [ "$ROLE" = "secondary" ]; then
 	LOG="/tmp/campusauth/weblogin-secondary.log"
 	TAG="weblogin2"
 else
@@ -39,9 +37,7 @@ fi
 
 log_msg() {
 	printf '%s [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$TAG" "$1" >> "$LOG"
-	if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 65536 ]; then
-		tail -n 200 "$LOG" > "${LOG}.tmp.$$" && mv -f "${LOG}.tmp.$$" "$LOG"
-	fi
+	ca_trim_log "$LOG"
 }
 
 config_load campusauth
@@ -58,12 +54,19 @@ config_get check_url weblogin check_url "http://connect.rom.miui.com/generate_20
 config_get interval weblogin check_interval "60"
 config_get custom_script weblogin custom_script "/etc/campusauth/weblogin-custom.sh"
 
-if [ "$ROLE" = "multidial" ] && [ -n "$MD_ENV" ] && [ -r "$MD_ENV" ]; then
-	# shellcheck source=/dev/null
-	. "$MD_ENV"
-	TAG="md_${iface:-wl}"
-	LOG="/tmp/campusauth/weblogin.log"
-	[ -n "${MD_PID_FILE:-}" ] && echo "$$" > "$MD_PID_FILE"
+if [ "$ROLE" = "multidial" ]; then
+	# Treat account data as JSON even when it contains shell metacharacters.
+	case "$MD_ENV" in
+		/tmp/campusauth/md_wl/md_[wm][0-9].json|/tmp/campusauth/md_wl/md_[wm][0-9][0-9].json) ;;
+		*) exit 1 ;;
+	esac
+	. /usr/share/libubox/jshn.sh
+	json_load_file "$MD_ENV" || exit 1
+	json_get_vars preset iface username password login_url post_data check_url srun_ac_id ua
+	[ "$MD_ENV" = "/tmp/campusauth/md_wl/${iface}.json" ] || exit 1
+	interval=60
+	TAG="md_${iface}"
+	echo "$$" > "${MD_ENV%.json}.pid" || exit 1
 elif [ "$ROLE" = "secondary" ]; then
 	config_get iface2 weblogin iface2 "wan_mb"
 	config_get preset2 weblogin preset2 ""
@@ -246,7 +249,7 @@ do_srun4k_login() {
 	srv_ip="$(sed -n 's/.*"client_ip"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$chal_file" | head -n 1)"
 	ca_valid_ipv4 "$srv_ip" || srv_ip="$WAN_IP"
 	if [ -z "$token" ]; then
-		log_msg "ERROR: Srun 4K get_challenge did not return token: $(head -c 140 "$chal_file" | tr '\r\n' ' ')"
+		log_msg "ERROR: Srun 4K get_challenge did not return token"
 		return 1
 	fi
 
@@ -263,7 +266,7 @@ do_srun4k_login() {
 	local portal_url="${origin}/cgi-bin/srun_portal?callback=jQuery1124001&action=login&username=${u_enc}&password=%7BMD5%7D${hmd5}&os=${os_name}&name=${dev_name}&double_stack=0&chksum=${chksum}&info=${info_enc}&ac_id=${ac_id}&ip=${srv_ip}&n=200&type=1&_=${ts}001"
 	: > "$resp_file"
 	curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" -o "$resp_file" -- "$portal_url" 2>/dev/null || return 1
-	log_msg "Srun 4K ({SRBX1}) response (ac_id=${ac_id}, ip=${srv_ip}): $(head -c 180 "$resp_file" | tr '\r\n' ' ')"
+	log_msg "Srun 4K ({SRBX1}) response (ac_id=${ac_id}, ip=${srv_ip})"
 	grep -qiE '"error"[[:space:]]*:[[:space:]]*"ok"|"res"[[:space:]]*:[[:space:]]*"ok"|login_ok|suc_msg' "$resp_file"
 }
 
@@ -359,7 +362,7 @@ do_login() {
 			ca_valid_http_url "$target" || { log_msg "ERROR: invalid drcom_web URL"; return 1; }
 			lcode="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" -o "$resp" -w '%{http_code}' -- "$target" 2>/dev/null || true)"
 			[ -n "$lcode" ] || lcode="000"
-			log_msg "Dr.COM Web response (HTTP ${lcode}): $(head -c 160 "$resp" | tr '\r\n' ' ')"
+			log_msg "Dr.COM Web response (HTTP ${lcode})"
 			case "$lcode" in 2??|3??) ;; *) return 1 ;; esac
 			if grep -qiE '"result"[[:space:]]*:[[:space:]]*0|"ret_code"[[:space:]]*:[[:space:]]*"?[1-9-]|Dr\.COMWebLoginID_[02]\.htm|password error|认证失败|密码错误|账号不存在|余额不足|在线数.*上限|超过.*终端' "$resp" 2>/dev/null; then
 				return 1
@@ -384,7 +387,7 @@ do_login() {
 			data="$(render_tpl "$dtpl")"
 			lcode="$(printf '%s' "$data" | curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" -X POST --data-binary @- -o "$resp" -w '%{http_code}' -- "$target" 2>/dev/null || true)"
 			[ -n "$lcode" ] || lcode="000"
-			log_msg "Ruijie ePortal response (HTTP ${lcode}): $(head -c 160 "$resp" | tr '\r\n' ' ')"
+			log_msg "Ruijie ePortal response (HTTP ${lcode})"
 			case "$lcode" in 2??|3??) ;; *) return 1 ;; esac
 			if grep -qiE '"result"[[:space:]]*:[[:space:]]*"fail"|password error|认证失败|密码错误' "$resp" 2>/dev/null; then
 				return 1
@@ -403,7 +406,7 @@ do_login() {
 			data="$(render_tpl "$dtpl")"
 			lcode="$(printf '%s' "$data" | curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" -X POST --data-binary @- -o "$resp" -w '%{http_code}' -- "$target" 2>/dev/null || true)"
 			[ -n "$lcode" ] || lcode="000"
-			log_msg "Srun Portal response (HTTP ${lcode}): $(head -c 160 "$resp" | tr '\r\n' ' ')"
+			log_msg "Srun Portal response (HTTP ${lcode})"
 			case "$lcode" in 2??|3??) ;; *) return 1 ;; esac
 			if grep -qiE '"error"[[:space:]]*:[[:space:]]*"([^o"]|o[^k]|ok[^"])|password error|认证失败|密码错误' "$resp" 2>/dev/null; then
 				return 1
@@ -425,7 +428,7 @@ do_login() {
 			ca_valid_http_url "$target" || { log_msg "ERROR: login_url is empty or invalid"; return 1; }
 			lcode="$(printf '%s' "$data" | curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" ${extra_headers:+-H "$extra_headers"} -X POST --data-binary @- -o "$resp" -w '%{http_code}' -- "$target" 2>/dev/null || true)"
 			[ -n "$lcode" ] || lcode="000"
-			log_msg "POST login response (HTTP ${lcode}): $(head -c 160 "$resp" | tr '\r\n' ' ')"
+			log_msg "POST login response (HTTP ${lcode})"
 			case "$lcode" in 2??|3??) ;; *) return 1 ;; esac
 			;;
 		generic_get|*)
@@ -434,7 +437,7 @@ do_login() {
 			ca_valid_http_url "$target" || { log_msg "ERROR: login_url is empty or invalid"; return 1; }
 			lcode="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" ${extra_headers:+-H "$extra_headers"} -o "$resp" -w '%{http_code}' -- "$target" 2>/dev/null || true)"
 			[ -n "$lcode" ] || lcode="000"
-			log_msg "GET login response (HTTP ${lcode}): $(head -c 160 "$resp" | tr '\r\n' ' ')"
+			log_msg "GET login response (HTTP ${lcode})"
 			case "$lcode" in 2??|3??) ;; *) return 1 ;; esac
 			;;
 	esac

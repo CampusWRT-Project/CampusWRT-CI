@@ -45,9 +45,9 @@ return view.extend({
 		var m, s, o;
 
 		var renderStatusCards = function(cur, t) {
-			var uarfOn = cur.uarf_running == 1;
-			var ebpfOn = cur.ebpf_tc_active == 1;
-			var nftOn = cur.nft_campusguard == 1;
+			var uarfOn = cur.uarf_running === 1;
+			var ebpfOn = cur.ebpf_tc_active === 1;
+			var nftOn = cur.nft_campusguard === 1;
 			var fm = cur.flow_offload_mode || 'strict';
 			var fmLabel = fm === 'selective_hw' ? '选择性硬件 PPE' : (fm === 'selective_sw' ? '选择性软件流表' : (fm === 'passthrough' ? '不干预' : '严格软件栈'));
 

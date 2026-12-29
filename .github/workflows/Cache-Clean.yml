@@ -21,8 +21,7 @@ jobs:
     name: Clean GitHub Actions Caches
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout CampusWRT-CI
-        uses: actions/checkout@v4
-
       - name: Delete All Actions Caches
-        run: gh cache delete --all || true
+        env:
+          GH_REPO: ${{ github.repository }}
+        run: gh cache delete --repo "$GH_REPO" --all --succeed-on-no-caches

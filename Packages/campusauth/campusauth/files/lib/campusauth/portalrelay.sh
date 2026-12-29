@@ -30,7 +30,12 @@ stop_relay_unlocked() {
 	fi
 	rm -f "$TOKEN_FILE"
 	if [ -f "$TIMER_PID_FILE" ]; then
-		kill "$(cat "$TIMER_PID_FILE" 2>/dev/null)" 2>/dev/null || true
+		local pid
+		pid="$(cat "$TIMER_PID_FILE" 2>/dev/null)"
+		case "$pid" in
+			''|0*|1|*[!0-9]*) ;;
+			*) [ -n "$expect_tok" ] || kill "$pid" 2>/dev/null || true ;;
+		esac
 		rm -f "$TIMER_PID_FILE"
 	fi
 	if [ -f "$STATE_FILE" ]; then
@@ -52,7 +57,7 @@ stop_relay_unlocked() {
 stop_relay() {
 	local expect_tok="${1:-}"
 	local keep_uci="${2:-0}"
-	lock "$LOCK_FILE"
+	lock "$LOCK_FILE" || return 1
 	stop_relay_unlocked "$expect_tok" "$keep_uci"
 	lock -u "$LOCK_FILE"
 }
@@ -71,8 +76,8 @@ start_relay() {
 		return 1
 	fi
 
-	lock "$LOCK_FILE"
-	stop_relay_unlocked
+	lock "$LOCK_FILE" || return 1
+	stop_relay_unlocked "" 1
 
 	local prev_cg tok
 	prev_cg="$(uci -q get campusguard.main.enabled || echo 0)"
@@ -138,7 +143,7 @@ case "${1:-status}" in
 			stop_relay "" 0
 		fi
 		;;
-	stop-token) stop_relay "${2:-}" 0 ;;
+	stop-token) [ -n "${2:-}" ] && stop_relay "$2" 0 ;;
 	status)
 		if [ -f "$STATE_FILE" ]; then
 			echo "active"

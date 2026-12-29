@@ -14,6 +14,7 @@ CG_IPV6_BACKUP_LEGACY="/tmp/campusguard/ipv6_orig.env"
 
 _cg_save_orig_ipv6() {
 	[ -f "$CG_IPV6_BACKUP" ] && return 0
+	[ -f "$CG_IPV6_BACKUP_LEGACY" ] && return 0
 	mkdir -p /etc/campusguard 2>/dev/null || true
 	local cur_ra cur_d6 cur_ndp cur_radef cur_ip6cls
 	cur_ra="$(uci -q get dhcp.lan.ra || echo server)"
@@ -28,23 +29,21 @@ _cg_save_orig_ipv6() {
 		cur_ra="server"
 		cur_d6="server"
 	fi
-	{
-		printf 'ORIG_RA=%s\n' "'${cur_ra}'"
-		printf 'ORIG_DHCPV6=%s\n' "'${cur_d6}'"
-		printf 'ORIG_NDP=%s\n' "'${cur_ndp}'"
-		printf 'ORIG_RA_DEF=%s\n' "'${cur_radef}'"
-		printf 'ORIG_IP6CLASS=%s\n' "'${cur_ip6cls}'"
-	} > "$CG_IPV6_BACKUP" 2>/dev/null || {
-		mkdir -p /tmp/campusguard
-		{
-			printf 'ORIG_RA=%s\n' "'${cur_ra}'"
-			printf 'ORIG_DHCPV6=%s\n' "'${cur_d6}'"
-			printf 'ORIG_NDP=%s\n' "'${cur_ndp}'"
-			printf 'ORIG_RA_DEF=%s\n' "'${cur_radef}'"
-			printf 'ORIG_IP6CLASS=%s\n' "'${cur_ip6cls}'"
-		} > "$CG_IPV6_BACKUP_LEGACY"
-	}
-	rm -f "$CG_IPV6_BACKUP_LEGACY" 2>/dev/null || true
+	# The backup must be readable by the same strict parser during rollback.
+	case "$cur_ra$cur_d6$cur_ndp$cur_radef$cur_ip6cls" in
+		*[!A-Za-z0-9_:.@/[:blank:]-]*) return 1 ;;
+	esac
+	local tmp target
+	for target in "$CG_IPV6_BACKUP" "$CG_IPV6_BACKUP_LEGACY"; do
+		tmp="$(mktemp "${target}.XXXXXX" 2>/dev/null)" || continue
+		if printf "ORIG_RA='%s'\nORIG_DHCPV6='%s'\nORIG_NDP='%s'\nORIG_RA_DEF='%s'\nORIG_IP6CLASS='%s'\n" \
+			"$cur_ra" "$cur_d6" "$cur_ndp" "$cur_radef" "$cur_ip6cls" > "$tmp" &&
+		   mv -f "$tmp" "$target"; then
+			return 0
+		fi
+		rm -f "$tmp"
+	done
+	return 1
 }
 
 cg_apply_ipv6_policy() {
@@ -52,7 +51,7 @@ cg_apply_ipv6_policy() {
 	local ipv6_nat66="${2:-0}"
 	local wan_pc_iface="${3:-wan}"
 
-	_cg_save_orig_ipv6
+	_cg_save_orig_ipv6 || return 1
 
 	local dhcp_changed=0 net_changed=0
 	local cur_ra cur_d6 cur_ndp cur_radef cur_ip6cls cur_ula
@@ -113,15 +112,15 @@ cg_apply_ipv6_policy() {
 	else
 		# Native IPv6 passthrough: restore original settings
 		cg_restore_ipv6_policy
-		return 0
+		return $?
 	fi
 
 	if [ "$net_changed" -eq 1 ]; then
-		uci commit network
+		uci commit network || return 1
 		ubus call network reload >/dev/null 2>&1 || true
 	fi
 	if [ "$dhcp_changed" -eq 1 ]; then
-		uci commit dhcp
+		uci commit dhcp || return 1
 		[ -x /etc/init.d/odhcpd ] && /etc/init.d/odhcpd reload >/dev/null 2>&1 || true
 	fi
 }
@@ -136,8 +135,22 @@ cg_restore_ipv6_policy() {
 		return 0
 	fi
 	local ORIG_RA="server" ORIG_DHCPV6="server" ORIG_NDP="" ORIG_RA_DEF="" ORIG_IP6CLASS=""
-	# shellcheck source=/dev/null
-	. "$backup_file"
+	# Read the existing backup format as data, including pre-upgrade files.
+	local key value seen=""
+	while IFS='=' read -r key value; do
+		case "$value" in \'*\') value="${value#\'}"; value="${value%\'}" ;; *) return 1 ;; esac
+		case "$value" in *[!A-Za-z0-9_:.@/[:blank:]-]*) return 1 ;; esac
+		seen="${seen} $key"
+		case "$key" in
+			ORIG_RA) ORIG_RA="$value" ;;
+			ORIG_DHCPV6) ORIG_DHCPV6="$value" ;;
+			ORIG_NDP) ORIG_NDP="$value" ;;
+			ORIG_RA_DEF) ORIG_RA_DEF="$value" ;;
+			ORIG_IP6CLASS) ORIG_IP6CLASS="$value" ;;
+			*) return 1 ;;
+		esac
+	done < "$backup_file" || return 1
+	[ "$seen" = " ORIG_RA ORIG_DHCPV6 ORIG_NDP ORIG_RA_DEF ORIG_IP6CLASS" ] || return 1
 	# Guard against poisoned legacy /tmp backup saved after an earlier reboot
 	if [ "$ORIG_RA" = "disabled" ] && [ "$ORIG_DHCPV6" = "disabled" ]; then
 		ORIG_RA="server"
@@ -170,14 +183,13 @@ cg_restore_ipv6_policy() {
 		net_changed=1
 	fi
 
-	rm -f "$CG_IPV6_BACKUP" "$CG_IPV6_BACKUP_LEGACY" 2>/dev/null || true
-
 	if [ "$net_changed" -eq 1 ]; then
-		uci commit network
+		uci commit network || return 1
 		ubus call network reload >/dev/null 2>&1 || true
 	fi
 	if [ "$dhcp_changed" -eq 1 ]; then
-		uci commit dhcp
+		uci commit dhcp || return 1
 		[ -x /etc/init.d/odhcpd ] && /etc/init.d/odhcpd reload >/dev/null 2>&1 || true
 	fi
+	rm -f "$CG_IPV6_BACKUP" "$CG_IPV6_BACKUP_LEGACY"
 }

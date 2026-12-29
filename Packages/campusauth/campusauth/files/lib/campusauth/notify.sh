@@ -14,18 +14,13 @@ MSG="${3:-这是一条来自 CampusWRT 路由器的测试通知。}"
 FORCE=0
 [ "${4:-}" = "--force" ] && FORCE=1
 
+case "$EVENT" in ''|*[!A-Za-z0-9_-]*) exit 1 ;; esac
 ca_init_runtime
 LOG="/tmp/campusauth/notify.log"
 
 log_msg() {
 	printf '%s [notify] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG"
-	if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 65536 ]; then
-		tail -n 200 "$LOG" > "${LOG}.tmp.$$" && mv -f "${LOG}.tmp.$$" "$LOG"
-	fi
-}
-
-json_esc() {
-	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\r//g' -e 's/\t/ /g' | awk 'NR>1{printf "\\n"} {printf "%s",$0}'
+	ca_trim_log "$LOG"
 }
 
 config_load campusauth
@@ -69,8 +64,8 @@ FULL_BODY="${MSG}
 时间：${NOW_STR}
 WAN IP：${WAN_IP:-未获取}"
 
-T_ESC="$(json_esc "$FULL_TITLE")"
-B_ESC="$(json_esc "$FULL_BODY")"
+T_ESC="$(ca_json_esc "$FULL_TITLE")"
+B_ESC="$(ca_json_esc "$FULL_BODY")"
 HTTP_CODE="000"
 ERR_MSG=""
 
@@ -89,7 +84,7 @@ case "$channel" in
 		if [ -z "$token" ]; then
 			ERR_MSG="未填写 PushPlus Token"
 		else
-			PAYLOAD="{\"token\":\"$(json_esc "$token")\",\"title\":\"${T_ESC}\",\"content\":\"${B_ESC}\",\"template\":\"txt\"}"
+			PAYLOAD="{\"token\":\"$(ca_json_esc "$token")\",\"title\":\"${T_ESC}\",\"content\":\"${B_ESC}\",\"template\":\"txt\"}"
 			HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -s --proto '=http,https' --proto-redir '=http,https' -o /dev/null -w '%{http_code}' -m 8 \
 				-H "Content-Type: application/json" --data-binary @- \
 				-- "https://www.pushplus.plus/send" 2>/dev/null || true)"
@@ -119,7 +114,7 @@ case "$channel" in
 		if [ -z "$token" ] || [ -z "$tg_chat_id" ]; then
 			ERR_MSG="未填写 Telegram Bot Token 或 Chat ID"
 		else
-			PAYLOAD="{\"chat_id\":\"$(json_esc "$tg_chat_id")\",\"text\":\"${T_ESC}\\n${B_ESC}\"}"
+			PAYLOAD="{\"chat_id\":\"$(ca_json_esc "$tg_chat_id")\",\"text\":\"${T_ESC}\\n${B_ESC}\"}"
 			HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -s --proto '=http,https' --proto-redir '=http,https' -o /dev/null -w '%{http_code}' -m 8 \
 				-H "Content-Type: application/json" --data-binary @- \
 				-- "https://api.telegram.org/bot${token}/sendMessage" 2>/dev/null || true)"
@@ -129,7 +124,7 @@ case "$channel" in
 		if [ -z "$webhook_url" ] || ! ca_valid_http_url "$webhook_url"; then
 			ERR_MSG="未填写或无效的自定义 Webhook URL"
 		else
-			PAYLOAD="{\"event\":\"$(json_esc "$EVENT")\",\"title\":\"${T_ESC}\",\"message\":\"${B_ESC}\"}"
+			PAYLOAD="{\"event\":\"$(ca_json_esc "$EVENT")\",\"title\":\"${T_ESC}\",\"message\":\"${B_ESC}\"}"
 			HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -s --proto '=http,https' --proto-redir '=http,https' -o /dev/null -w '%{http_code}' -m 8 \
 				-H "Content-Type: application/json" --data-binary @- \
 				-- "$webhook_url" 2>/dev/null || true)"
@@ -140,19 +135,19 @@ esac
 
 if [ -n "$ERR_MSG" ]; then
 	log_msg "SKIP event=${EVENT} channel=${channel}: ${ERR_MSG}"
-	printf '{"ok":false,"channel":"%s","http_code":"000","error":"%s"}\n' "$(json_esc "$channel")" "$(json_esc "$ERR_MSG")"
+	printf '{"ok":false,"channel":"%s","http_code":"000","error":"%s"}\n' "$(ca_json_esc "$channel")" "$(ca_json_esc "$ERR_MSG")"
 	exit 1
 fi
 
 case "$HTTP_CODE" in
 	2??)
 		log_msg "SENT event=${EVENT} channel=${channel} HTTP=${HTTP_CODE} title=${FULL_TITLE}"
-		printf '{"ok":true,"channel":"%s","http_code":"%s"}\n' "$(json_esc "$channel")" "$HTTP_CODE"
+		printf '{"ok":true,"channel":"%s","http_code":"%s"}\n' "$(ca_json_esc "$channel")" "$HTTP_CODE"
 		exit 0
 		;;
 	*)
 		log_msg "FAIL event=${EVENT} channel=${channel} HTTP=${HTTP_CODE} title=${FULL_TITLE}"
-		printf '{"ok":false,"channel":"%s","http_code":"%s","error":"HTTP %s"}\n' "$(json_esc "$channel")" "$HTTP_CODE" "$HTTP_CODE"
+		printf '{"ok":false,"channel":"%s","http_code":"%s","error":"HTTP %s"}\n' "$(ca_json_esc "$channel")" "$HTTP_CODE" "$HTTP_CODE"
 		exit 1
 		;;
 esac

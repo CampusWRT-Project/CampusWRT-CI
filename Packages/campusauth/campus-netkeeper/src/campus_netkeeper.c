@@ -4,104 +4,14 @@
  * Cross-architecture clean-room implementation (x86_64 / aarch64 / armv7).
  */
 
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-/* ---------------- Minimal RFC 1321 MD5 ---------------- */
-typedef struct {
-	uint32_t state[4];
-	uint32_t count[2];
-	uint8_t buffer[64];
-} nk_md5_ctx;
-
-static const uint32_t nk_md5_k[64] = {
-	0xd76aa478,0xe8c7b756,0x242070db,0xc1bdceee,0xf57c0faf,0x4787c62a,0xa8304613,0xfd469501,
-	0x698098d8,0x8b44f7af,0xffff5bb1,0x895cd7be,0x6b901122,0xfd987193,0xa679438e,0x49b40821,
-	0xf61e2562,0xc040b340,0x265e5a51,0xe9b6c7aa,0xd62f105d,0x02441453,0xd8a1e681,0xe7d3fbc8,
-	0x21e1cde6,0xc33707d6,0xf4d50d87,0x455a14ed,0xa9e3e905,0xfcefa3f8,0x676f02d9,0x8d2a4c8a,
-	0xfffa3942,0x8771f681,0x6d9d6122,0xfde5380c,0xa4beea44,0x4bdecfa9,0xf6bb4b60,0xbebfbc70,
-	0x289b7ec6,0xeaa127fa,0xd4ef3085,0x04881d05,0xd9d4d039,0xe6db99e5,0x1fa27cf8,0xc4ac5665,
-	0xf4292244,0x432aff97,0xab9423a7,0xfc93a039,0x655b59c3,0x8f0ccc92,0xffeff47d,0x85845dd1,
-	0x6fa87e4f,0xfe2ce6e0,0xa3014314,0x4e0811a1,0xf7537e82,0xbd3af235,0x2ad7d2bb,0xeb86d391
-};
-
-static const uint8_t nk_md5_s[64] = {
-	7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
-	5, 9,14,20,5, 9,14,20,5, 9,14,20,5, 9,14,20,
-	4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
-	6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21
-};
-
-static inline uint32_t nk_rol32(uint32_t x, uint8_t c) {
-	return (x << c) | (x >> (32 - c));
-}
-
-static void nk_md5_transform(uint32_t state[4], const uint8_t block[64]) {
-	uint32_t a = state[0], b = state[1], c = state[2], d = state[3], m[16];
-	for (int i = 0; i < 16; i++) {
-		m[i] = ((uint32_t)block[i*4]) | ((uint32_t)block[i*4+1] << 8) |
-		       ((uint32_t)block[i*4+2] << 16) | ((uint32_t)block[i*4+3] << 24);
-	}
-	for (int i = 0; i < 64; i++) {
-		uint32_t f, g;
-		if (i < 16)      { f = (b & c) | ((~b) & d); g = (uint32_t)i; }
-		else if (i < 32) { f = (d & b) | ((~d) & c); g = (uint32_t)(5*i + 1) & 15; }
-		else if (i < 48) { f = b ^ c ^ d;            g = (uint32_t)(3*i + 5) & 15; }
-		else             { f = c ^ (b | (~d));       g = (uint32_t)(7*i) & 15; }
-		uint32_t tmp = d;
-		d = c;
-		c = b;
-		b = b + nk_rol32(a + f + nk_md5_k[i] + m[g], nk_md5_s[i]);
-		a = tmp;
-	}
-	state[0] += a; state[1] += b; state[2] += c; state[3] += d;
-}
-
-static void nk_md5_init(nk_md5_ctx *ctx) {
-	ctx->count[0] = ctx->count[1] = 0;
-	ctx->state[0] = 0x67452301; ctx->state[1] = 0xefcdab89;
-	ctx->state[2] = 0x98badcfe; ctx->state[3] = 0x10325476;
-}
-
-static void nk_md5_update(nk_md5_ctx *ctx, const uint8_t *in, size_t len) {
-	size_t idx = (ctx->count[0] >> 3) & 63;
-	uint32_t bits = (uint32_t)(len << 3);
-	ctx->count[0] += bits;
-	if (ctx->count[0] < bits) ctx->count[1]++;
-	ctx->count[1] += (uint32_t)(len >> 29);
-
-	size_t part = 64 - idx, i = 0;
-	if (len >= part) {
-		memcpy(ctx->buffer + idx, in, part);
-		nk_md5_transform(ctx->state, ctx->buffer);
-		for (i = part; i + 63 < len; i += 64)
-			nk_md5_transform(ctx->state, in + i);
-		idx = 0;
-	}
-	memcpy(ctx->buffer + idx, in + i, len - i);
-}
-
-static void nk_md5_final(uint8_t digest[16], nk_md5_ctx *ctx) {
-	uint8_t bits[8];
-	for (int i = 0; i < 4; i++) {
-		bits[i]     = (uint8_t)((ctx->count[0] >> (i*8)) & 0xff);
-		bits[i + 4] = (uint8_t)((ctx->count[1] >> (i*8)) & 0xff);
-	}
-	size_t idx = (ctx->count[0] >> 3) & 63;
-	size_t pad = (idx < 56) ? (56 - idx) : (120 - idx);
-	uint8_t padding[64] = { 0x80 };
-	nk_md5_update(ctx, padding, pad);
-	nk_md5_update(ctx, bits, 8);
-	for (int i = 0; i < 4; i++) {
-		digest[i*4]     = (uint8_t)(ctx->state[i] & 0xff);
-		digest[i*4 + 1] = (uint8_t)((ctx->state[i] >> 8) & 0xff);
-		digest[i*4 + 2] = (uint8_t)((ctx->state[i] >> 16) & 0xff);
-		digest[i*4 + 3] = (uint8_t)((ctx->state[i] >> 24) & 0xff);
-	}
-}
+#include "campus_md5.h"
 
 /* ---------------- Province Table ---------------- */
 typedef struct {
@@ -143,30 +53,30 @@ static void nk_generate_pin(const char *raw_user, const char *radius, char prefi
                             int mode, time_t ts, char *out, size_t out_sz) {
 	uint8_t temp[32] = {0};
 	uint8_t time_byte[4];
-	uint8_t before_md5[256] = {0};
 	uint8_t after_md5[16];
 	uint8_t time_hash[4];
 	uint8_t pin27[6];
 	char md501[3];
-	nk_md5_ctx md5;
+	md5_ctx_t md5;
 
 	uint32_t tdiv5 = (uint32_t)(ts / 5);
 	for (int i = 0; i < 4; i++)
 		time_byte[i] = (uint8_t)((tdiv5 >> (8 * (3 - i))) & 0xff);
 
-	/* before_md5 = time_byte(4) + user_prefix_before_@ + radius */
-	size_t ulen = strcspn(raw_user, "@");
-	if (ulen > 128) ulen = 128;
-	size_t rlen = strlen(radius);
-	if (rlen > 100) rlen = 100;
+	size_t user_len = strlen(raw_user);
+	size_t prefix_len = mode == 2 ? 14 : 10;
+	if (out_sz <= prefix_len || user_len >= out_sz - prefix_len) {
+		if (out_sz)
+			out[0] = '\0';
+		return;
+	}
 
-	memcpy(before_md5, time_byte, 4);
-	memcpy(before_md5 + 4, raw_user, ulen);
-	memcpy(before_md5 + 4 + ulen, radius, rlen);
-
-	nk_md5_init(&md5);
-	nk_md5_update(&md5, before_md5, 4 + ulen + rlen);
-	nk_md5_final(after_md5, &md5);
+	/* Stream the full user prefix and RADIUS value without truncation. */
+	md5_init(&md5);
+	md5_update(&md5, time_byte, sizeof(time_byte));
+	md5_update(&md5, (const uint8_t *)raw_user, strcspn(raw_user, "@"));
+	md5_update(&md5, (const uint8_t *)radius, strlen(radius));
+	md5_final(after_md5, &md5);
 
 	snprintf(md501, sizeof(md501), "%x%x", (after_md5[0] >> 4) & 0xf, after_md5[0] & 0xf);
 
@@ -185,10 +95,6 @@ static void nk_generate_pin(const char *raw_user, const char *radius, char prefi
 
 	if (mode == 2) {
 		/* Hainan sxplugin hex PIN format: \r\n + 8-hex(time_hash) + 4-hex(md5[0..1]) + raw_user */
-		if (out_sz < 16 + strlen(raw_user)) {
-			memset(out, 0, out_sz);
-			return;
-		}
 		snprintf(out, out_sz, "\r%c%02x%02x%02x%02x%02x%02x%s",
 			prefix1,
 			time_hash[0], time_hash[1], time_hash[2], time_hash[3],
@@ -211,34 +117,40 @@ static void nk_generate_pin(const char *raw_user, const char *radius, char prefi
 		if (pin27[i] >= 0x40) pin27[i]++;
 	}
 
-	if (out_sz < 12 + strlen(raw_user)) {
-		memset(out, 0, out_sz);
-		return;
-	}
 	out[0] = '\r';
 	out[1] = prefix1;
 	memcpy(out + 2, pin27, 6);
 	out[8] = md501[0];
 	out[9] = md501[1];
-	strncpy(out + 10, raw_user, out_sz - 11);
-	out[out_sz - 1] = '\0';
+	memcpy(out + prefix_len, raw_user, user_len + 1);
 }
 
 #ifdef STANDALONE_CLI
 int main(int argc, char **argv) {
 	if (argc == 2 && strcmp(argv[1], "--list") == 0) {
 		for (int i = 0; nk_profiles[i].name != NULL; i++)
-			printf("%s\t%s\n", nk_profiles[i].name, nk_profiles[i].radius);
+			puts(nk_profiles[i].name);
 		return 0;
 	}
-	if (argc < 3) {
+	if (argc < 3 || argc > 4) {
 		fprintf(stderr, "Usage: %s <province|custom:RADIUS> <username> [timestamp]\n", argv[0]);
 		fprintf(stderr, "       %s --list\n", argv[0]);
 		return 1;
 	}
 	const char *prov = argv[1];
 	const char *uname = argv[2];
-	time_t ts = (argc >= 4) ? (time_t)strtoll(argv[3], NULL, 10) : time(NULL);
+	time_t ts = time(NULL);
+	if (argc == 4) {
+		char *end;
+		errno = 0;
+		long long value = strtoll(argv[3], &end, 10);
+		if (errno || end == argv[3] || *end || value < 0 ||
+		    value / 5 > UINT32_MAX || (time_t)value != value) {
+			fprintf(stderr, "Invalid timestamp\n");
+			return 2;
+		}
+		ts = (time_t)value;
+	}
 
 	const char *radius = NULL;
 	char prefix1 = '\n';
@@ -258,7 +170,10 @@ int main(int argc, char **argv) {
 
 	char pin[256] = {0};
 	nk_generate_pin(uname, radius, prefix1, mode, ts, pin, sizeof(pin));
-	/* Print both escaped representation and raw length for clean verification */
+	if (!pin[0]) {
+		fprintf(stderr, "Username too long for PIN buffer\n");
+		return 2;
+	}
 	for (size_t i = 0; pin[i] != '\0'; i++) {
 		unsigned char c = (unsigned char)pin[i];
 		if (c == '\r') fputs("\\r", stdout);
@@ -271,6 +186,10 @@ int main(int argc, char **argv) {
 }
 #else
 /* ---------------- pppd 2.5+ Plugin Entry ---------------- */
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <pppd/pppd.h>
 #include <pppd/options.h>
 #include <pppd/upap.h>
@@ -308,19 +227,24 @@ static int nk_check(void) {
 
 static int nk_read_passfile(char *out, size_t out_sz) {
 	if (opt_passfile[0] == '\0' || !out || out_sz == 0) return 0;
-	FILE *fp = fopen(opt_passfile, "r");
-	if (!fp) return 0;
-	int ok = 0;
-	if (fgets(out, (int)out_sz, fp)) {
-		size_t n = strcspn(out, "\r\n");
-		out[n] = '\0';
-		ok = (out[0] != '\0');
+	int fd = open(opt_passfile, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0) return 0;
+	struct stat st;
+	ssize_t n = -1;
+	if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == 0 &&
+	    !(st.st_mode & 077) && st.st_size > 0 && (uintmax_t)st.st_size <= out_sz) {
+		n = read(fd, out, out_sz);
 	}
-	fclose(fp);
-	return ok;
+	close(fd);
+	if (n <= 0 || n != st.st_size) return 0;
+	if (out[n - 1] == '\n') n--;
+	if (n > 0 && out[n - 1] == '\r') n--;
+	if (!n || (size_t)n == out_sz) return 0;
+	out[n] = '\0';
+	return strcspn(out, "\r\n") == (size_t)n;
 }
 
-static void nk_fill_credentials(char *u, char *p, const char *proto_tag) {
+static int nk_fill_credentials(char *u, char *p, const char *proto_tag) {
 	const char *base_user = (opt_rawuser[0] != '\0') ? opt_rawuser : (u && u[0] ? u : user);
 	const char *radius = opt_radius;
 	char prefix1 = '\n';
@@ -333,7 +257,8 @@ static void nk_fill_credentials(char *u, char *p, const char *proto_tag) {
 			prefix1 = prof->prefix1;
 			mode = prof->mode;
 		} else {
-			radius = "cqxinliradius002";
+			error("campus_netkeeper: unknown province");
+			return -1;
 		}
 	}
 	if (opt_prefix[0] != '\0')
@@ -343,7 +268,7 @@ static void nk_fill_credentials(char *u, char *p, const char *proto_tag) {
 	nk_generate_pin(base_user, radius, prefix1, mode, time(NULL), pin, sizeof(pin));
 	if (pin[0] == '\0') {
 		error("campus_netkeeper: raw username too long for PIN buffer");
-		return;
+		return -1;
 	}
 
 	if (u) {
@@ -360,30 +285,27 @@ static void nk_fill_credentials(char *u, char *p, const char *proto_tag) {
 	/* Write passfile password ONLY into callback buffer `p` (never global `passwd`),
 	 * because pppd 2.5+ auth.c skips chap_passwd_hook on re-challenges if global passwd[0] != 0. */
 	if (p) {
-		char passbuf[MAXSECRETLEN] = {0};
-		if (nk_read_passfile(passbuf, sizeof(passbuf))) {
-			strncpy(p, passbuf, MAXSECRETLEN - 1);
-			p[MAXSECRETLEN - 1] = '\0';
-		} else if (passwd[0] != '\0') {
-			strncpy(p, passwd, MAXSECRETLEN - 1);
-			p[MAXSECRETLEN - 1] = '\0';
+		if (!opt_passfile[0] && passwd[0] != '\0') {
+			memmove(p, passwd, strlen(passwd) + 1);
+		} else if (!nk_read_passfile(p, MAXSECRETLEN)) {
+			p[0] = '\0';
+			error("campus_netkeeper: missing or unreadable password");
+			return -1;
 		}
-		memset(passbuf, 0, sizeof(passbuf));
 	}
 
 	info("campus_netkeeper: generated %s PIN for province=%s (len=%zu)", proto_tag, opt_province, strlen(pin));
+	return 0;
 }
 
 /* pppd PAP hook contract: return 1 on success */
 static int nk_pap_passwd_cb(char *u, char *p) {
-	nk_fill_credentials(u, p, "PAP");
-	return 1;
+	return nk_fill_credentials(u, p, "PAP") == 0 ? 1 : -1;
 }
 
 /* pppd CHAP hook contract (pppd 2.5+ chap.h): return 0 on success */
 static int nk_chap_passwd_cb(char *u, char *p) {
-	nk_fill_credentials(u, p, "CHAP");
-	return 0;
+	return nk_fill_credentials(u, p, "CHAP");
 }
 
 void plugin_init(void) {
