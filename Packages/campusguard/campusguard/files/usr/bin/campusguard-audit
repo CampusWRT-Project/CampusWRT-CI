@@ -5,7 +5,7 @@
 
 'use strict';
 
-import { readfile, popen, stat } from 'fs';
+import { readfile, popen, stat, glob, open } from 'fs';
 import { cursor } from 'uci';
 import { connect } from 'ubus';
 
@@ -86,32 +86,264 @@ function add_check(id, name, status, penalty, detail) {
 }
 
 // 1. Hardware Offload / eBPF Bypass Trap (20 pts)
+function has_rate_limit_or_prio(u, pkg) {
+	let found = false;
+	try {
+		if (!u.load(pkg)) return false;
+		u.foreach(pkg, 'client', (sec) => {
+			if ((sec.enabled ?? '1') == '0') return;
+			const dl = trim(String(sec.dl_kbps ?? '0'));
+			const ul = trim(String(sec.ul_kbps ?? '0'));
+			const prio = trim(String(sec.priority ?? 'normal'));
+			if (`${dl}:${ul}:${prio}` != '0:0:normal')
+				found = true;
+		});
+	} catch (e) {}
+	return found;
+}
+
+function qos_global_shaping_active(u) {
+	try {
+		if (!u.load('campusqos') || u.get('campusqos', 'main', 'enabled') != '1')
+			return false;
+		if (u.get('campusqos', 'main', 'autorate') == '1')
+			return true;
+		const dl = trim(String(u.get('campusqos', 'main', 'dl_mbps') ?? '0'));
+		const ul = trim(String(u.get('campusqos', 'main', 'ul_mbps') ?? '0'));
+		if (dl != '' && dl != '0' && dl != '0.0') return true;
+		if (ul != '' && ul != '0' && ul != '0.0') return true;
+		return false;
+	} catch (e) {
+		return false;
+	}
+}
+
+function ecm_selective_allowed(u, flow_mode, ttl_en, ipid_en, dscp_zero) {
+	if (flow_mode != 'selective_hw' || ttl_en || ipid_en || dscp_zero)
+		return false;
+	if (qos_global_shaping_active(u))
+		return false;
+	if (has_rate_limit_or_prio(u, 'campusguard'))
+		return false;
+	if (has_rate_limit_or_prio(u, 'campusqos'))
+		return false;
+	return true;
+}
+
+function scan_mtk_ppe() {
+	const paths = sort(glob('/sys/kernel/debug/ppe*/entries') ?? []);
+	let total_bound = 0;
+	const per_ppe = [];
+	for (let p in paths) {
+		const m = match(p, /\/(ppe\d+)\/entries$/);
+		const name = m ? m[1] : p;
+		let bound = 0;
+		const fp = open(p, 'r');
+		if (fp) {
+			let line;
+			let count = 0;
+			while (count < 16384 && (line = fp.read('line'))) {
+				count++;
+				if (match(line, /\bBND\b/i))
+					bound++;
+			}
+			fp.close();
+		}
+		total_bound += bound;
+		if (bound > 0)
+			push(per_ppe, `${name}=${bound}`);
+	}
+	let wed = length(glob('/sys/kernel/debug/wed[0-9]*') ?? []) > 0;
+	if (!wed) {
+		for (let wp in [
+			'/sys/module/mt7915e/parameters/wed_enable',
+			'/sys/module/mt7996e/parameters/wed_enable'
+		]) {
+			const v = uc(trim(readfile(wp) || ''));
+			if (v == 'Y' || v == '1') {
+				wed = true;
+				break;
+			}
+		}
+	}
+	return {
+		present: length(paths) > 0,
+		count: length(paths),
+		bound_flows: total_bound,
+		details: join(',', per_ppe),
+		wed
+	};
+}
+
+function scan_qca_ppe() {
+	const candidates = sort(glob('/sys/kernel/debug/*/l3_interface') ?? []);
+	let found = false;
+	let pkts = 0, bytes = 0, drop_pkts = 0, drop_bytes = 0;
+	for (let p in candidates) {
+		const dir = replace(p, /\/l3_interface$/, '');
+		if (!stat(`${dir}/queues`) || !stat(`${dir}/drop_code`))
+			continue;
+		found = true;
+		const fp = open(p, 'r');
+		if (!fp)
+			continue;
+		let line;
+		let count = 0;
+		while (count < 4096 && (line = fp.read('line'))) {
+			count++;
+			const cols = split(trim(line), /\s+/);
+			if (length(cols) < 5 || cols[0] == 'l3_if')
+				continue;
+			pkts += int(cols[1]);
+			bytes += int(cols[2]);
+			drop_pkts += int(cols[3]);
+			drop_bytes += int(cols[4]);
+		}
+		fp.close();
+	}
+	return {
+		present: found,
+		l3_packets: pkts,
+		l3_bytes: bytes,
+		l3_drop_packets: drop_pkts,
+		l3_drop_bytes: drop_bytes,
+		nss_wifi: stat('/sys/module/nss_wifi_drv') != null
+	};
+}
+
+function count_macvlan_wans(u) {
+	const mv_devs = {};
+	const pppoe_mv = {};
+	function is_macvlan_dev(dev) {
+		if (!valid_ifname(dev)) return false;
+		const lowers = glob(`/sys/class/net/${dev}/lower_*`) ?? [];
+		return length(lowers) > 0 && match(dev, /^(md[wm]\d+|cg_wan_mb)$/) != null;
+	}
+	try {
+		if (u.load('campusmwan') && u.get('campusmwan', 'main', 'enabled') == '1') {
+			u.foreach('campusmwan', 'interface', (sec) => {
+				if ((sec.enabled ?? '1') == '0') return;
+				const iface = sec['.name'];
+				const dev = sec.device || get_netifd_info(iface)?.l3_device || u.get('network', iface, 'device') || '';
+				if (!valid_ifname(dev)) return;
+				if (substr(dev, 0, 6) == 'pppoe-') {
+					const under = u.get('network', iface, 'device') || '';
+					if (is_macvlan_dev(under)) {
+						mv_devs[under] = true;
+						pppoe_mv[dev] = true;
+					}
+				} else if (is_macvlan_dev(dev)) {
+					mv_devs[dev] = true;
+				}
+			});
+		}
+	} catch (e) {}
+	try {
+		u.foreach('network', 'interface', (sec) => {
+			if (sec.disabled == '1') return;
+			const iface = sec['.name'];
+			const proto = sec.proto || '';
+			const cfg_dev = sec.device || '';
+			if (proto == 'pppoe' && is_macvlan_dev(cfg_dev)) {
+				mv_devs[cfg_dev] = true;
+				pppoe_mv[`pppoe-${iface}`] = true;
+			} else if (is_macvlan_dev(cfg_dev)) {
+				mv_devs[cfg_dev] = true;
+			}
+		});
+	} catch (e) {}
+	return {
+		macvlan_wans: length(keys(mv_devs)),
+		pppoe_macvlan_wans: length(keys(pppoe_mv))
+	};
+}
+
 const flow_sw = (u.get('firewall', '@defaults[0]', 'flow_offloading') == '1');
 const flow_hw = (u.get('firewall', '@defaults[0]', 'flow_offloading_hw') == '1');
 const ecm_mod = (stat('/sys/module/ecm') != null);
 const ecm_running = (trim(run_cmd('lsmod 2>/dev/null | grep -E "^ecm\\b"')) != '');
-const ppe_entries = (stat('/sys/kernel/debug/ppe0/entries') != null) &&
-	(trim(run_cmd('head -n 5 /sys/kernel/debug/ppe0/entries 2>/dev/null | grep -i "BND"')) != '');
+const mtk_ppe = scan_mtk_ppe();
+const qca_ppe = scan_qca_ppe();
+const mv_cap = count_macvlan_wans(u);
 const br_offload = (trim(run_cmd('nft list chain bridge fw4 flow_offload 2>/dev/null | grep -E "flow (add|offload)"')) != '');
+const effective_offload = trim(readfile('/tmp/campusguard/effective_offload') || '') || flow_mode;
+const offload_reason = trim(readfile('/tmp/campusguard/offload_reason') || '');
 
 const ttl_en = (u.get('campusguard', 'main', 'ttl_enabled') != '0');
 const ipid_en = (u.get('campusguard', 'main', 'ipid_enabled') != '0');
-const ecm_selective_ua = (flow_mode == 'selective_hw' && !ttl_en && !ipid_en);
+const dscp_zero = (u.get('campusguard', 'main', 'dscp_zero') != '0');
+const ua_en = (u.get('campusguard', 'main', 'ua_enabled') != '0');
+const ecm_selective_ua = ecm_selective_allowed(u, flow_mode, ttl_en, ipid_en, dscp_zero);
 const offload_issues = [];
 if (flow_sw) push(offload_issues, 'fw4 软件卸载(flow_offloading=1)');
 if (flow_hw) push(offload_issues, 'fw4 硬件卸载(flow_offloading_hw=1)');
-if (!ecm_selective_ua && (ecm_running || (ecm_mod && stat('/etc/init.d/qca-nss-ecm')))) push(offload_issues, '高通 NSS ECM 模块已加载');
+if (ecm_selective_ua && ua_en && ecm_running) {
+	const denied = trim(readfile('/proc/sys/net/ecm/tcp_denied_ports') || '');
+	if (!match(denied, /(^|[^0-9])80([^0-9]|$)/))
+		push(offload_issues, '高通 NSS ECM 未排除 HTTP 端口 (tcp_denied_ports 缺少 80)');
+} else if (!ecm_selective_ua && (ecm_running || (ecm_mod && stat('/etc/init.d/qca-nss-ecm')))) {
+	push(offload_issues, '高通 NSS ECM 模块已加载');
+}
 if (br_offload) push(offload_issues, 'bridge fw4 flow_offload 活跃');
-if (flow_mode == 'strict' && ppe_entries) push(offload_issues, 'MTK PPE 硬件加速表活跃');
+if (flow_mode == 'strict' && mtk_ppe.bound_flows > 0) {
+	push(offload_issues, `MTK PPE 硬件加速表活跃 (${mtk_ppe.details})`);
+	if (mtk_ppe.wed)
+		push(offload_issues, 'MTK WED 无线硬件直通活跃（可能绕过 br-lan eBPF）');
+}
 
 const offload_trap = (length(offload_issues) > 0);
 if (offload_trap) {
 	add_check('offload_trap', '硬件卸载旁路陷阱检查', 'fail', 20,
 		'检测到可能绕过 eBPF/NFQUEUE 的卸载项：' + join('、', offload_issues) + '（建议点击「一键关闭冲突硬件卸载」）');
 } else {
+	let backend_note = 'NSS-ECM=无';
+	if (qca_ppe.present)
+		backend_note = `qca_ppe(L3=${qca_ppe.l3_packets}包)`;
+	else if (mtk_ppe.present)
+		backend_note = `mtk_ppe(${mtk_ppe.count}个/BND=${mtk_ppe.bound_flows}${mtk_ppe.wed ? '/WED' : ''})`;
+	else if (ecm_selective_ua && ecm_running)
+		backend_note = 'NSS-ECM(UA-only)';
 	add_check('offload_trap', '硬件卸载旁路陷阱检查', 'pass', 0,
-		`未发现冲突硬件卸载（策略=${flow_mode}，fw4=${flow_sw ? 1 : 0}/${flow_hw ? 1 : 0}，NSS-ECM=无）`);
+		`未发现冲突硬件卸载（策略=${flow_mode}，生效=${effective_offload}${offload_reason ? '/' + offload_reason : ''}，fw4=${flow_sw ? 1 : 0}/${flow_hw ? 1 : 0}，${backend_note}）`);
 }
+
+if (flow_mode == 'selective_hw' && mtk_ppe.wed) {
+	add_check('wed_wireless_bypass', 'MTK WED 无线硬件直通提示', 'warn', 0,
+		'已检测到 MTK WED 启用，无线客户端流可能绕过 br-lan eBPF TCX ingress；严检校园网建议保持 strict 或关闭 WED。');
+}
+
+if ((qca_ppe.present && mv_cap.macvlan_wans > 6) || (qca_ppe.nss_wifi && mv_cap.pppoe_macvlan_wans > 4)) {
+	const cap_notes = [];
+	if (qca_ppe.present && mv_cap.macvlan_wans > 6)
+		push(cap_notes, `macvlan WAN=${mv_cap.macvlan_wans}（高通 PPE_MY_MAC_TBL=8，超出线路自动回退 CPU）`);
+	if (qca_ppe.nss_wifi && mv_cap.pppoe_macvlan_wans > 4)
+		push(cap_notes, `PPPoE-over-macvlan=${mv_cap.pppoe_macvlan_wans}（nss_flow PPPoE 表=4，超出线路自动回退 CPU）`);
+	add_check('hw_offload_capacity', '多拨硬件流表容量提示', 'warn', 0, join('；', cap_notes));
+}
+
+let offload_backend = 'none';
+if (ecm_selective_ua && ecm_running) offload_backend = 'qca_ecm';
+else if (qca_ppe.present && effective_offload == 'selective_hw') offload_backend = 'qca_ppe';
+else if (mtk_ppe.present && effective_offload == 'selective_hw') offload_backend = mtk_ppe.wed ? 'mtk_ppe_wed' : 'mtk_ppe';
+else if (effective_offload == 'selective_sw') offload_backend = 'nf_flow_sw';
+
+const offload_info = {
+	configured: flow_mode,
+	effective: effective_offload,
+	reason: offload_reason,
+	backend: offload_backend,
+	hw_l3_packets: qca_ppe.l3_packets,
+	hw_l3_bytes: qca_ppe.l3_bytes,
+	hw_l3_drops: qca_ppe.l3_drop_packets,
+	mtk_ppe_count: mtk_ppe.count,
+	mtk_bound_flows: mtk_ppe.bound_flows,
+	mtk_wed: mtk_ppe.wed,
+	qca_nss_wifi: qca_ppe.nss_wifi,
+	qca_ecm: ecm_running,
+	macvlan_wans: mv_cap.macvlan_wans,
+	pppoe_macvlan_wans: mv_cap.pppoe_macvlan_wans,
+	macvlan_limit_warn: (qca_ppe.present && mv_cap.macvlan_wans > 6) || (qca_ppe.nss_wifi && mv_cap.pppoe_macvlan_wans > 4)
+};
 
 // 2. eBPF + NFQUEUE + nftables Core (20 pts)
 const uarf_pids = trim(run_cmd('pidof uarf-core 2>/dev/null'));
@@ -334,6 +566,8 @@ print(sprintf('%J\n', {
 	mode: cg_mode,
 	target_ttl,
 	offload_trap,
+	offload_reason,
+	offload: offload_info,
 	offload_issues,
 	capture: cap,
 	checks

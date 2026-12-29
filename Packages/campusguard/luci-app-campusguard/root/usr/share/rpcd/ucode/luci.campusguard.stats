@@ -5,7 +5,7 @@
 
 'use strict';
 
-import { readfile, popen } from 'fs';
+import { readfile, popen, glob, open, stat } from 'fs';
 import { cursor } from 'uci';
 import { connect } from 'ubus';
 
@@ -15,6 +15,8 @@ let _nft_cache = null;
 let _nft_cache_ts = 0;
 let _nft_sets_cache = null;
 let _nft_sets_ts = 0;
+let _hw_offload_cache = null;
+let _hw_offload_ts = 0;
 
 function read_json_file(path) {
 	const raw = readfile(path);
@@ -310,13 +312,125 @@ function uarf_enabled(main) {
 		main.desync_reorder == '1' || main.desync_inject == '1');
 }
 
+function read_hw_offload_info(flow_mode, effective_offload, u) {
+	const now = time();
+	const reason = trim(readfile('/tmp/campusguard/offload_reason') ?? '');
+	if (_hw_offload_cache && now >= _hw_offload_ts && (now - _hw_offload_ts) < 5) {
+		return {
+			..._hw_offload_cache,
+			configured: flow_mode,
+			effective: effective_offload,
+			reason
+		};
+	}
+
+	let qca_present = false, hw_l3_pkts = 0, hw_l3_bytes = 0, hw_l3_drops = 0;
+	for (let p in (sort(glob('/sys/kernel/debug/*/l3_interface') ?? []))) {
+		const dir = replace(p, /\/l3_interface$/, '');
+		if (!stat(`${dir}/queues`) || !stat(`${dir}/drop_code`))
+			continue;
+		qca_present = true;
+		const fp = open(p, 'r');
+		if (!fp) continue;
+		let line, n = 0;
+		while (n < 4096 && (line = fp.read('line'))) {
+			n++;
+			const cols = split(trim(line), /\s+/);
+			if (length(cols) < 5 || cols[0] == 'l3_if') continue;
+			hw_l3_pkts += int(cols[1]);
+			hw_l3_bytes += int(cols[2]);
+			hw_l3_drops += int(cols[3]);
+		}
+		fp.close();
+	}
+
+	const mtk_paths = sort(glob('/sys/kernel/debug/ppe*/entries') ?? []);
+	let mtk_bound = 0;
+	for (let p in mtk_paths) {
+		const fp = open(p, 'r');
+		if (!fp) continue;
+		let line, n = 0;
+		while (n < 16384 && (line = fp.read('line'))) {
+			n++;
+			if (match(line, /\bBND\b/i)) mtk_bound++;
+		}
+		fp.close();
+	}
+	let mtk_wed = length(glob('/sys/kernel/debug/wed[0-9]*') ?? []) > 0;
+	if (!mtk_wed) {
+		for (let wp in [
+			'/sys/module/mt7915e/parameters/wed_enable',
+			'/sys/module/mt7996e/parameters/wed_enable'
+		]) {
+			const v = uc(trim(readfile(wp) || ''));
+			if (v == 'Y' || v == '1') { mtk_wed = true; break; }
+		}
+	}
+
+	const qca_nss_wifi = stat('/sys/module/nss_wifi_drv') != null;
+	const qca_ecm = stat('/sys/module/ecm') != null;
+
+	const mv_devs = {};
+	const pppoe_mv = {};
+	function is_mv(dev) {
+		if (!dev || !match(dev, /^(md[wm]\d+|cg_wan_mb)$/)) return false;
+		return length(glob(`/sys/class/net/${dev}/lower_*`) ?? []) > 0;
+	}
+	try {
+		u.load('network');
+		u.foreach('network', 'interface', (sec) => {
+			if (sec.disabled == '1') return;
+			const cfg_dev = sec.device || '';
+			if (sec.proto == 'pppoe' && is_mv(cfg_dev)) {
+				mv_devs[cfg_dev] = true;
+				pppoe_mv[`pppoe-${sec['.name']}`] = true;
+			} else if (is_mv(cfg_dev)) {
+				mv_devs[cfg_dev] = true;
+			}
+		});
+	} catch (e) {}
+
+	const macvlan_wans = length(keys(mv_devs));
+	const pppoe_macvlan_wans = length(keys(pppoe_mv));
+	const macvlan_limit_warn = (qca_present && macvlan_wans > 6) || (qca_nss_wifi && pppoe_macvlan_wans > 4);
+
+	let backend = 'none';
+	if (reason == 'ecm_selective_hw' && qca_ecm) backend = 'qca_ecm';
+	else if (qca_present && effective_offload == 'selective_hw') backend = 'qca_ppe';
+	else if (length(mtk_paths) > 0 && effective_offload == 'selective_hw') backend = mtk_wed ? 'mtk_ppe_wed' : 'mtk_ppe';
+	else if (effective_offload == 'selective_sw') backend = 'nf_flow_sw';
+
+	_hw_offload_cache = {
+		backend,
+		hw_l3_packets: hw_l3_pkts,
+		hw_l3_bytes: hw_l3_bytes,
+		hw_l3_drops: hw_l3_drops,
+		mtk_ppe_count: length(mtk_paths),
+		mtk_bound_flows: mtk_bound,
+		mtk_wed,
+		qca_nss_wifi,
+		qca_ecm,
+		macvlan_wans,
+		pppoe_macvlan_wans,
+		macvlan_limit_warn
+	};
+	_hw_offload_ts = now;
+	return {
+		..._hw_offload_cache,
+		configured: flow_mode,
+		effective: effective_offload,
+		reason
+	};
+}
+
 function health(mode, active, healthy, configured) {
 	const expected = active ? (mode == 'dual_split' ? 2 : 1) : 0;
 	return {
 		expected_instances: expected,
 		healthy_instances: healthy,
 		degraded: expected > healthy && healthy > 0,
-		effective_offload: trim(readfile('/tmp/campusguard/effective_offload') ?? '') || configured
+		effective_offload: trim(readfile('/tmp/campusguard/effective_offload') ?? '') || configured,
+		offload_reason: trim(readfile('/tmp/campusguard/offload_reason') ?? '')
 	};
 }
 
@@ -350,6 +464,7 @@ function read_summary() {
 		for (let key in keys(totals)) totals[key] += +(inst.totals?.[key] ?? 0);
 	}
 	const status = health(mode, active, healthy, flow_mode);
+	const offload = read_hw_offload_info(flow_mode, status.effective_offload, u);
 	const full_health = running && healthy == status.expected_instances;
 	const nft = read_nft_stats(true);
 	const queues = trim(readfile('/proc/net/netfilter/nfnetlink_queue') || '');
@@ -368,6 +483,7 @@ function read_summary() {
 		mode,
 		flow_offload_mode: flow_mode,
 		...status,
+		offload,
 		uarf_running: full_health ? 1 : 0,
 		uarf_degraded: status.degraded,
 		ebpf_tc_active: attached ? 1 : 0,
@@ -416,6 +532,7 @@ const methods = {
 			const now = time();
 			const uarf = merge_uarf(instances, leases, now, mode == 'dual_split');
 			const status = health(mode, active, length(uarf.active_roles), flow_mode);
+			const offload = read_hw_offload_info(flow_mode, status.effective_offload, u);
 			uarf.degraded = status.degraded;
 			const fresh_pc = is_fresh_stats(uarf_pc, now) ? uarf_pc : null;
 			const fresh_mb = is_fresh_stats(uarf_mb, now) ? uarf_mb : null;
@@ -432,6 +549,7 @@ const methods = {
 				ttl_target,
 				flow_mode,
 				...status,
+				offload,
 				target_ua: {
 					pc: pc_ua,
 					mb: mb_ua

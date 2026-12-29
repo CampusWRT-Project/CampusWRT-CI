@@ -41,7 +41,20 @@ return view.extend({
 			var ebpfOn = cur.ebpf_tc_active === 1;
 			var nftOn = cur.nft_campusguard === 1;
 			var fm = cur.effective_offload || cur.flow_offload_mode || 'strict';
+			var reasonMap = {
+				blocked_qos_global: '全局QoS阻塞',
+				blocked_per_packet_l3: '逐包L3阻塞',
+				hw_unsupported_fallback_sw: '已降级软流表',
+				flowtable_load_failed: '流表加载失败',
+				blocked_insufficient_devices: '网卡不足',
+				ecm_selective_hw: 'ECM UA-only'
+			};
 			var fmLabel = fm === 'selective_hw' ? '选择性硬件 PPE' : (fm === 'selective_sw' ? '选择性软件流表' : (fm === 'passthrough' ? '不干预' : '严格软件栈'));
+			var offReason = cur.offload_reason || (cur.offload && cur.offload.reason) || '';
+			if (reasonMap[offReason])
+				fmLabel += ' · ' + reasonMap[offReason];
+			if (cur.offload && cur.offload.macvlan_limit_warn)
+				fmLabel += ' · 超硬件表上限';
 
 			const uaCnt = cur.totals ? fmtNum(cur.totals.ua_rewritten) : '—';
 			const ipidCnt = cur.totals ? fmtNum(cur.totals.ipid_zeroed) : '—';

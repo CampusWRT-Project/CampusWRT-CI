@@ -118,7 +118,7 @@ cg_clear_nft_rules() (
 	lock /var/lock/campusguard-nft.lock || exit 1
 	trap 'lock -u /var/lock/campusguard-nft.lock' EXIT
 	nft delete table inet campusguard 2>/dev/null || true
-	rm -f "$CG_NFT_FILE" "$CG_NFT_SPEC" /tmp/campusguard/effective_offload
+	rm -f "$CG_NFT_FILE" "$CG_NFT_SPEC" /tmp/campusguard/effective_offload /tmp/campusguard/offload_reason
 )
 
 # Init and hotplug must calculate the same ranges. Validate UCI values before
@@ -944,11 +944,45 @@ cg_apply_nft_rules() (
 	[ "$ft_active" = 1 ] && [ "$flow_offload_mode" = "selective_hw" ] && want_hw=1
 	local eff_ft="$ft_active" eff_hw="$want_hw"
 	_cg_save_offload() {
-		local effective=none
-		case "$flow_offload_mode" in 0|passthrough) effective=passthrough ;; esac
-		[ "$eff_ft" != 1 ] || effective=selective_sw
-		[ "$eff_hw" != 1 ] || effective=selective_hw
+		local effective=none reason=strict
+		case "$flow_offload_mode" in
+			0|passthrough)
+				effective=passthrough
+				reason=passthrough
+				;;
+			strict)
+				effective=none
+				reason=strict
+				;;
+			selective_hw|selective_sw)
+				if [ "$ecm_selective_hw" = 1 ]; then
+					effective=selective_hw
+					reason=ecm_selective_hw
+				elif [ "$eff_ft" = 1 ] && [ "$eff_hw" = 1 ]; then
+					effective=selective_hw
+					reason=hw_flowtable
+				elif [ "$eff_ft" = 1 ]; then
+					effective=selective_sw
+					if [ "$flow_offload_mode" = "selective_hw" ]; then
+						reason=hw_unsupported_fallback_sw
+					else
+						reason=sw_flowtable
+					fi
+				elif [ "$ft_active" = 1 ]; then
+					reason=flowtable_load_failed
+				elif [ "$qos_global_active" = 1 ]; then
+					reason=blocked_qos_global
+				elif [ "$per_packet_l3" != 0 ]; then
+					reason=blocked_per_packet_l3
+				elif [ "$ft_count" -lt 2 ]; then
+					reason=blocked_insufficient_devices
+				else
+					reason=disabled
+				fi
+				;;
+		esac
 		printf '%s\n' "$effective" > /tmp/campusguard/effective_offload
+		printf '%s\n' "$reason" > /tmp/campusguard/offload_reason
 	}
 	_cg_emit_nft_ruleset 0 "$ft_active" "$want_hw" > "$spec_tmp" || return 1
 

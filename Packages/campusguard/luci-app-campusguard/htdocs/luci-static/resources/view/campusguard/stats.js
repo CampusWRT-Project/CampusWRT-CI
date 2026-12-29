@@ -536,7 +536,24 @@ return view.extend({
 		els.nft_dpi_1.textContent = fmtNum(this._rel(flat, 'dpi_udp_pkts'));
 		els.nft_dpi_2.textContent = 'IPv6 ' + fmtNum(this._rel(flat, 'ipv6_pkts')) + ' · ICMP ' + fmtNum(this._rel(flat, 'icmp_pkts'));
 		els.nft_sets_1.textContent = 'PC ' + (sets.dhcp_pc_ips || 0) + ' / MB ' + (sets.dhcp_mb_ips || 0);
-		els.nft_sets_2.textContent = '封禁 ' + (sets.banned_ips || 0) + ' · 卸载流 ' + fmtNum(this._rel(flat, 'flow_offload_pkts'));
+		var off = d.offload || {};
+		var offTag = '';
+		if (off.backend === 'qca_ppe')
+			offTag = 'PPE L3 ' + fmtNum(off.hw_l3_packets || 0) + ' (' + fmtBytes(off.hw_l3_bytes || 0) + ')';
+		else if (off.backend === 'mtk_ppe' || off.backend === 'mtk_ppe_wed')
+			offTag = 'MTK BND ' + (off.mtk_bound_flows || 0) + (off.mtk_wed ? '/WED' : '');
+		else if (off.backend === 'qca_ecm')
+			offTag = 'ECM UA-only';
+		else if (off.backend === 'nf_flow_sw')
+			offTag = 'SW flowtable';
+		else if (off.reason === 'blocked_qos_global')
+			offTag = 'QoS阻塞流表';
+		else if (off.reason === 'blocked_per_packet_l3')
+			offTag = '逐包L3阻塞';
+		else if (off.reason === 'hw_unsupported_fallback_sw')
+			offTag = '降级软流表';
+		els.nft_sets_2.textContent = '封禁 ' + (sets.banned_ips || 0) + ' · 入表 ' + fmtNum(this._rel(flat, 'flow_offload_pkts')) +
+			(offTag ? (' · ' + offTag) : '') + (off.macvlan_limit_warn ? ' · 多拨超表' : '');
 
 		// Dual-WAN panel visibility & update
 		if (d.mode === 'dual_split' && d.dual) {

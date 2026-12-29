@@ -2,7 +2,7 @@
 # Pinned third-party and companion package commits for reproducible CampusWRT-CI builds.
 # Format: <owner/repo> <branch> <40-char-commit-sha>
 CampusWRT-Project/ua2f-rs main b7233b4eb1672bbcea8cd92af21ac8b12f3a0301
-CampusWRT-Project/campus-mwan main ece4817e46d80ae9cfbee0f36bfe002c9f5a28a1
+CampusWRT-Project/campus-mwan main 2d9996855cff3bc6b7d2204ae90454ea0c9e6e9b
 CampusWRT-Project/campus-qos main bc1792168bc1400dc037c7b55cd8c5de34e0797b
 VIKINGYFY/packages main 3355e7d3dabc65d053669d8b1ecebee1772c052f
 huladabang/luci-theme-maofan main b462e42bf99ee4f79a8592eab0c0f06af734decb
