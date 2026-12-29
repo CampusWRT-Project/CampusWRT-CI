@@ -25,8 +25,9 @@ if [[ ! "$WRT_CONFIG" =~ ^[A-Za-z0-9_-]+$ || ! -f "$CI_ROOT/Config/$WRT_CONFIG.t
 	exit 1
 fi
 WRT_TARGET="$(grep -m 1 -oP '^CONFIG_TARGET_\K[^=_]+(?=\=y)' "$CI_ROOT/Config/$WRT_CONFIG.txt")"
+WRT_SUBTARGET="$(grep -m 1 -oP "^CONFIG_TARGET_${WRT_TARGET}_\K[^=_]+(?=\=y)" "$CI_ROOT/Config/$WRT_CONFIG.txt")"
 WRT_WIFI="$(grep -oE 'WIFI-(YES|NO)$' <<< "${WRT_CONFIG^^}" || true)"
-export WRT_TARGET WRT_WIFI
+export WRT_TARGET WRT_SUBTARGET WRT_WIFI
 
 echo "=== CampusWRT Local Build ==="
 echo "Config : $WRT_CONFIG"
@@ -91,7 +92,7 @@ mkdir -p "$OUT_DIR"
 rm -f "$OUT_DIR"/*
 
 # Copy target images and manifests
-find ./bin/targets/ -type f \( -name '*.img.gz' -o -name '*.img' -o -name '*.qcow2' -o -name '*.vmdk' -o -name '*.bin' -o -name '*.ubi' -o -name '*.itb' -o -name '*.fip' -o -name '*.trx' -o -name '*.tar' -o -name '*.manifest' \) -exec cp -f -t "$OUT_DIR/" -- {} +
+find "./bin/targets/${WRT_TARGET}/${WRT_SUBTARGET}/" -type f \( -name '*.img.gz' -o -name '*.img' -o -name '*.qcow2' -o -name '*.vmdk' -o -name '*.bin' -o -name '*.ubi' -o -name '*.itb' -o -name '*.fip' -o -name '*.trx' -o -name '*.tar' -o -name '*.manifest' \) -exec cp -f -t "$OUT_DIR/" -- {} +
 
 # Ensure qcow2 & vmdk are present for x86_64 VM builds
 if [[ "${WRT_CONFIG^^}" == X86* ]]; then
@@ -100,14 +101,16 @@ if [[ "${WRT_CONFIG^^}" == X86* ]]; then
 	QCOW2=$(find "$OUT_DIR" -type f -name '*.qcow2' -print -quit)
 	VMDK=$(find "$OUT_DIR" -type f -name '*.vmdk' -print -quit)
 	if [[ -n "$IMG_GZ" && ( -z "$QCOW2" || -z "$VMDK" ) ]]; then
+		VM_NAME="campuswrt-x86-64"
+		[[ "${IMG_GZ##*/}" == *efi* ]] && VM_NAME+="-efi"
 		TMP_RAW="$(mktemp "$OUT_DIR/.campuswrt-x86-raw.XXXXXX")"
 		trap 'rm -f "$TMP_RAW"' EXIT
 		gzip -dc "$IMG_GZ" > "$TMP_RAW"
 		if [ -z "$QCOW2" ]; then
-			qemu-img convert -f raw -O qcow2 -c "$TMP_RAW" "$OUT_DIR/campuswrt-x86-64-efi.qcow2"
+			qemu-img convert -f raw -O qcow2 -c "$TMP_RAW" "$OUT_DIR/$VM_NAME.qcow2"
 		fi
 		if [ -z "$VMDK" ]; then
-			qemu-img convert -f raw -O vmdk "$TMP_RAW" "$OUT_DIR/campuswrt-x86-64-efi.vmdk"
+			qemu-img convert -f raw -O vmdk "$TMP_RAW" "$OUT_DIR/$VM_NAME.vmdk"
 		fi
 		rm -f "$TMP_RAW"
 		trap - EXIT

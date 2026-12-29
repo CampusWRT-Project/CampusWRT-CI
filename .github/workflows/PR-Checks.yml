@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: MIT
+
+name: PR-Checks
+
+on:
+  pull_request:
+    branches: [main, 'fix/**']
+  push:
+    branches: [main, 'fix/**']
+
+permissions:
+  contents: read
+
+jobs:
+  host-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout CampusWRT-CI
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Check Shell Syntax
+        shell: bash
+        run: |
+          for script in Scripts/*.sh .github/scripts/*.sh; do
+            bash -n "$script"
+          done
+          find Packages/campusguard/campusguard/files/ \
+               Packages/campusauth/campusauth/files/ \
+               Packages/campusauth/campus-netkeeper/files/ -type f -print0 |
+            while IFS= read -r -d '' script; do
+              if [[ "$script" == *.sh || "$script" == */hotplug.d/* || "$script" == */uci-defaults/* ]] ||
+                 head -n 1 "$script" | grep -Eq '^#![[:space:]]*(/bin/|/usr/bin/env )sh([[:space:]]|$)'; then
+                sh -n "$script"
+              fi
+            done
+
+      - name: Test Fingerprint Probe
+        run: python3 -m unittest Scripts/probe/test_fingerprint_probe.py -v
+
+      - name: Compile and Test NetKeeper and Srun
+        shell: bash
+        run: |
+          gcc -Wall -Wextra -DSTANDALONE_CLI Packages/campusauth/campus-netkeeper/src/campus_netkeeper.c -o /tmp/campus-nk-pin
+          gcc -Wall -Wextra Packages/campusauth/campus-netkeeper/src/campus_srun.c -o /tmp/campus-srun-sign
+          /tmp/campus-nk-pin --list | grep -Fx hainan
+          pin=$(/tmp/campus-nk-pin hainan 13800138000@hn 1700000000)
+          [[ "$pin" == '\r\n391836304a1113800138000@hn' ]]
+          signed=$(SRUN_PASS=test-password /tmp/campus-srun-sign test-token test-user - 192.0.2.1 1)
+          IFS=$'\t' read -r digest info checksum <<< "$signed"
+          [[ "$digest" == 206e31b7830a948f85002e1f0cf02edb && "$info" == '{SRBX1}'* ]]
+          expected=$(printf 'test-token%s' test-user "$digest" 1 192.0.2.1 200 1 "$info" | sha1sum)
+          [[ "$checksum" == "${expected%% *}" ]]
+
+      - name: Check Package JavaScript and JSON
+        run: |
+          node -e "
+            const fs = require('fs'), path = require('path');
+            function walk(dir) {
+              for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+                const p = path.join(dir, e.name);
+                if (e.isDirectory()) walk(p);
+                else if (e.name.endsWith('.js')) new Function(fs.readFileSync(p, 'utf8'));
+              }
+            }
+            walk('Packages');
+          "
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          for path in Path("Packages").rglob("*.json"):
+              print(path)
+              json.loads(path.read_text(encoding="utf-8"))
+          PY
+
+      - name: Validate Patch Format
+        run: git apply --numstat Patches/*/*.patch

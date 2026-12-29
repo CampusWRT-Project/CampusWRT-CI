@@ -5,6 +5,15 @@ name: Cache-Clean
 
 on:
   workflow_dispatch:
+    inputs:
+      prefix:
+        description: 'Cache key prefix (ALL matches every cache)'
+        type: string
+        default: 'campuswrt-'
+      dry_run:
+        description: 'List matching keys without deleting them'
+        type: boolean
+        default: true
 
 permissions:
   actions: write
@@ -17,7 +26,25 @@ jobs:
     name: Clean GitHub Actions Caches
     runs-on: ubuntu-latest
     steps:
-      - name: Delete All Actions Caches
+      - name: Clean Matching Actions Caches
         env:
           GH_REPO: ${{ github.repository }}
-        run: gh cache delete --repo "$GH_REPO" --all --succeed-on-no-caches
+          PREFIX: ${{ inputs.prefix }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${PREFIX//[[:space:]]/}" ]]; then
+            echo "::error::Provide a cache prefix or explicitly enter ALL"
+            exit 1
+          fi
+          CACHES=$(gh api --paginate "repos/$GH_REPO/actions/caches?per_page=100" |
+            jq -r --arg prefix "$PREFIX" '.actions_caches[] |
+              select($prefix == "ALL" or (.key | startswith($prefix))) | [.id, .key] | @tsv')
+          while IFS=$'\t' read -r ID KEY; do
+            [[ -n "$ID" ]] || continue
+            if [[ "$DRY_RUN" == false ]]; then
+              gh cache delete "$ID" --repo "$GH_REPO"
+            else
+              echo "Would delete: $KEY ($ID)"
+            fi
+          done <<< "$CACHES"

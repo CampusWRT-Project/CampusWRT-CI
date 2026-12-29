@@ -159,9 +159,9 @@ UPDATE_PACKAGE "esurfingclient" "BadGhost520/ESurfingClient-CVersion" "master" "
 # Harden esurfingclient procd respawn (unlimited retries, 30s backoff) so overnight campus
 # maintenance outages >3.5 min never trigger a permanent procd crash loop.
 if [ -d ./package/ESurfingClient-CVersion ]; then
-	find ./package/ESurfingClient-CVersion -type f -exec grep -l 'procd_set_param respawn' {} + 2>/dev/null | while IFS= read -r f; do
-		sed -i -E 's/procd_set_param respawn[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+[0-9]+/procd_set_param respawn 300 30 0/g' "$f"
-	done
+	find ./package/ESurfingClient-CVersion -path '*/init.d/*' -type f \
+		-exec grep -q 'procd_set_param respawn' {} \; \
+		-exec sed -i -E 's/procd_set_param respawn[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+[0-9]+/procd_set_param respawn 300 30 0/g' {} +
 fi
 
 # 4. Local Clean-Room CampusGuard & CampusAuth Packages (x86_64 & ARM shared)

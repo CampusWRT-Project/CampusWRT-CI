@@ -142,6 +142,12 @@ exit 0
 EOF
 chmod 0755 ./package/base-files/files/etc/uci-defaults/98-campuswrt-wifi
 
+mkdir -p ./package/base-files/files/lib/upgrade/keep.d
+cat > ./package/base-files/files/lib/upgrade/keep.d/campuswrt-defaults <<'EOF'
+/etc/campuswrt_theme_initialized
+/etc/campuswrt_wifi_initialized
+EOF
+
 # Default LAN IP, hostname & Asia/Shanghai timezone in config_generate
 CFG_FILE="./package/base-files/files/bin/config_generate"
 if [ -f "$CFG_FILE" ]; then
@@ -175,7 +181,21 @@ fi
 DTS_PATH="./target/linux/qualcommax/dts/"
 WRT_TARGET_UP="${WRT_TARGET:-}"
 WRT_TARGET_UP="${WRT_TARGET_UP^^}"
-if [[ "$WRT_TARGET_UP" == *"QUALCOMMAX"* ]] && [[ "${WRT_WIFI:-}" == "WIFI-NO" ]] && [ -d "$DTS_PATH" ]; then
-	find "$DTS_PATH" -type f ! -iname '*nowifi*' -exec sed -i 's/ipq\(6018\|8074\).dtsi/ipq\1-nowifi.dtsi/g' {} +
-	echo "qualcommax set up nowifi Q6 DTS successfully!"
+if [[ "$WRT_TARGET_UP" == *"QUALCOMMAX"* && "${WRT_WIFI:-}" == "WIFI-NO" ]]; then
+	if [[ -z "$(find "$DTS_PATH" -type f -name '*-nowifi.dtsi' -print -quit)" ]]; then
+		echo "ERROR: no *-nowifi.dtsi found under $DTS_PATH" >&2
+		exit 1
+	fi
+	changed=0
+	while IFS= read -r -d '' file; do
+		if grep -q 'ipq\(6018\|8074\)\.dtsi' "$file"; then
+			sed -i 's/ipq\(6018\|8074\)\.dtsi/ipq\1-nowifi.dtsi/g' "$file"
+			((changed += 1))
+		fi
+	done < <(find "$DTS_PATH" -type f \( -name '*.dts' -o -name '*.dtsi' \) ! -iname '*nowifi*' -print0)
+	if (( changed == 0 )); then
+		echo "WARN: no qualcommax Q6 DTS files changed for WIFI-NO" >&2
+	else
+		echo "qualcommax: switched $changed Q6 DTS files to nowifi"
+	fi
 fi

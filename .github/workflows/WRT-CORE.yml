@@ -59,8 +59,13 @@ jobs:
     name: ${{inputs.WRT_CONFIG}} (${{inputs.WRT_SOURCE}})
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     outputs:
+      wrt_date: ${{steps.initialize-values.outputs.wrt_date}}
+      wrt_target: ${{steps.initialize-values.outputs.wrt_target}}
+      wrt_hash: ${{steps.clone-code.outputs.wrt_hash}}
+      wrt_kver: ${{steps.package.outputs.wrt_kver}}
+      wrt_list: ${{steps.package.outputs.wrt_list}}
       cache_prefix: ${{steps.initialize-values.outputs.cache_prefix}}
       cache_key: ${{steps.clone-code.outputs.cache_key}}
     steps:
@@ -99,14 +104,15 @@ jobs:
           WRT_CACHE_SOURCE=${WRT_SOURCE//\//-}
           WRT_CACHE_BRANCH=${WRT_BRANCH//\//-}
           WRT_CACHE_TARGET="$WRT_TARGET-$WRT_SUBTARGET"
-          WRT_CACHE_PREFIX="campuswrt-$WRT_CACHE_SOURCE-$WRT_CACHE_BRANCH-$WRT_CACHE_TARGET"
           WRT_WIFI=$(grep -oE 'WIFI-(YES|NO)$' <<< "${WRT_CONFIG^^}" || true)
           WRT_WIFI=${WRT_WIFI:-none}
+          WRT_CACHE_PREFIX="campuswrt-v2-${WRT_CACHE_SOURCE}-${WRT_CACHE_BRANCH}-${WRT_CACHE_TARGET}-${WRT_WIFI}"
+          WRT_DATE=$(TZ=UTC-8 date +"%y.%m.%d-%H.%M.%S")
 
           {
             echo "WRT_INFO=${WRT_SOURCE%%/*}"
             echo "WRT_MARK=CampusWRT"
-            echo "WRT_DATE=$(TZ=UTC-8 date +"%y.%m.%d-%H.%M.%S")"
+            echo "WRT_DATE=$WRT_DATE"
             echo "WRT_CACHE_PREFIX=$WRT_CACHE_PREFIX"
             echo "WRT_CACHE_TARGET=$WRT_CACHE_TARGET"
             echo "WRT_SUBTARGET=$WRT_SUBTARGET"
@@ -116,6 +122,8 @@ jobs:
             echo "WRT_LIST=none"
           } >> "$GITHUB_ENV"
           echo "cache_prefix=$WRT_CACHE_PREFIX" >> "$GITHUB_OUTPUT"
+          echo "wrt_date=$WRT_DATE" >> "$GITHUB_OUTPUT"
+          echo "wrt_target=$WRT_TARGET" >> "$GITHUB_OUTPUT"
 
       - name: Clone Upstream Firmware Source
         id: clone-code
@@ -129,11 +137,15 @@ jobs:
             echo "WARN: upstream clone attempt ${attempt}/4 failed; retrying in $((attempt * 15))s..."
             sleep $((attempt * 15))
           done
-          cd ./wrt/
-          WRT_HASH=$(git rev-parse HEAD)
+          set -o pipefail
+          WRT_HASH=$(git -C ./wrt rev-parse HEAD)
+          SCRIPT_HASH=$(sha256sum Scripts/deps.lock .github/scripts/* | sha256sum | cut -c1-12)
+          WRT_CACHE_KEY="$WRT_CACHE_PREFIX-$SCRIPT_HASH-$WRT_HASH"
+          echo "WRT_RESTORE_PREFIX=$WRT_CACHE_PREFIX-$SCRIPT_HASH-" >> "$GITHUB_ENV"
           echo "WRT_HASH=$WRT_HASH" >> "$GITHUB_ENV"
-          echo "WRT_CACHE_KEY=$WRT_CACHE_PREFIX-$WRT_HASH" >> "$GITHUB_ENV"
-          echo "cache_key=$WRT_CACHE_PREFIX-$WRT_HASH" >> "$GITHUB_OUTPUT"
+          echo "WRT_CACHE_KEY=$WRT_CACHE_KEY" >> "$GITHUB_ENV"
+          echo "wrt_hash=$WRT_HASH" >> "$GITHUB_OUTPUT"
+          echo "cache_key=$WRT_CACHE_KEY" >> "$GITHUB_OUTPUT"
 
       - name: Normalize Scripts
         run: |
@@ -146,7 +158,7 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           key: ${{env.WRT_CACHE_KEY}}
-          restore-keys: ${{env.WRT_CACHE_PREFIX}}-
+          restore-keys: ${{env.WRT_RESTORE_PREFIX}}
           path: |
             ./wrt/.ccache
             ./wrt/staging_dir/host*
@@ -210,6 +222,27 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/prepare-build-host.sh"
           make defconfig -j"$(nproc)"
 
+      - name: Validate Mandatory Firmware Packages
+        if: ${{ !inputs.WRT_TEST }}
+        run: |
+          required=(
+            CONFIG_PACKAGE_kmod-sched-bpf=y
+            CONFIG_PACKAGE_kmod-nft-queue=y
+            CONFIG_PACKAGE_kmod-nft-offload=y
+            CONFIG_PACKAGE_kmod-nft-netdev=y
+            CONFIG_PACKAGE_nftables-json=y
+            CONFIG_PACKAGE_campusguard=y
+            CONFIG_PACKAGE_campusauth=y
+          )
+          missing=()
+          for symbol in "${required[@]}"; do
+            grep -Fxq "$symbol" ./wrt/.config || missing+=("$symbol")
+          done
+          if (( ${#missing[@]} )); then
+            printf '::error::Missing after make defconfig: %s\n' "${missing[@]}"
+            exit 1
+          fi
+
       - name: Prepare Rust Toolchain
         if: ${{ !inputs.WRT_TEST }}
         run: |
@@ -258,14 +291,15 @@ jobs:
             ./wrt/staging_dir/tool*
 
       - name: Package Firmware & VM Images
+        id: package
         run: |
           cd ./wrt/
           mkdir -p ./upload/
           cp -f ./.config "./upload/Config-${WRT_CONFIG}-${WRT_DATE}.txt"
           [ -f "$GITHUB_WORKSPACE/build-reports/feeds.buildinfo" ] && cp -f "$GITHUB_WORKSPACE/build-reports/feeds.buildinfo" "./upload/Feeds-${WRT_CONFIG}-${WRT_DATE}.buildinfo" || true
           if [[ "$WRT_TEST" != 'true' ]]; then
-            echo "WRT_KVER=$(find ./bin/targets/ -type f -name '*.manifest' -exec grep -oP '^kernel - \K[\d\.]+' {} \; | head -n1)" >> "$GITHUB_ENV"
-            echo "WRT_LIST=$(find ./bin/targets/ -type f -name '*.manifest' -exec grep -oP '^(luci-theme-|luci-app-|maofan-|uarf|campus-qos|campus-mwan|campusguard|campusauth|campus-netkeeper|esurfingclient)[^ ]*' {} \; | sort -u | tr '\n' ' ')" >> "$GITHUB_ENV"
+            WRT_KVER=$(find ./bin/targets/ -type f -name '*.manifest' -exec grep -oP '^kernel - \K[\d\.]+' {} \; | head -n1)
+            WRT_LIST=$(find ./bin/targets/ -type f -name '*.manifest' -exec grep -oP '^(luci-theme-|luci-app-|maofan-|uarf|campus-qos|campus-mwan|campusguard|campusauth|campus-netkeeper|esurfingclient)[^ ]*' {} \; | sort -u | tr '\n' ' ')
 
             # Ensure qcow2 & vmdk are always generated for x86 if missing
             if [[ "$WRT_TARGET" == "x86" ]]; then
@@ -300,6 +334,8 @@ jobs:
               sha256sum -- * > sha256sums.txt
             )
           fi
+          echo "wrt_kver=$WRT_KVER" >> "$GITHUB_OUTPUT"
+          echo "wrt_list=$WRT_LIST" >> "$GITHUB_OUTPUT"
 
       - name: Upload Dry-Run Config Artifact
         if: ${{ inputs.WRT_TEST }}
@@ -327,13 +363,64 @@ jobs:
           fi
           sudo "$GITHUB_WORKSPACE/Scripts/test-x86-vm.sh" "$IMG_TEST"
 
-      - name: Release Firmware
+      - name: Upload x86 E2E Diagnostics
+        if: ${{ !inputs.WRT_TEST && env.WRT_TARGET == 'x86' && always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: x86-e2e-${{env.WRT_CONFIG}}-${{env.WRT_DATE}}
+          path: /tmp/campuswrt-e2e-artifacts/*
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload Release Firmware Artifact
         if: ${{ !inputs.WRT_TEST && (env.WRT_TARGET != 'x86' || steps.x86-e2e.outcome == 'success') }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: firmware-${{env.WRT_CONFIG}}-${{env.WRT_DATE}}
+          path: ./wrt/upload/*
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    name: Release Firmware (${{inputs.WRT_CONFIG}})
+    needs: core
+    if: ${{ !inputs.WRT_TEST && needs.core.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{inputs.WRT_CONFIG}}
+      cancel-in-progress: false
+    env:
+      WRT_DATE: ${{needs.core.outputs.wrt_date}}
+      WRT_HASH: ${{needs.core.outputs.wrt_hash}}
+      WRT_KVER: ${{needs.core.outputs.wrt_kver}}
+      WRT_LIST: ${{needs.core.outputs.wrt_list}}
+    steps:
+      - name: Download Release Firmware Artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: firmware-${{env.WRT_CONFIG}}-${{env.WRT_DATE}}
+          path: ./upload/
+
+      - name: Release Firmware
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          shopt -s nullglob
+          firmware=0
+          for f in ./upload/*.{img.gz,img,bin,ubi,itb,trx,qcow2,vmdk}; do
+            if [[ -f "$f" && -s "$f" ]]; then
+              firmware=1
+              break
+            fi
+          done
+          if (( !firmware )); then
+            echo "::error::No non-empty flashable firmware found in ./upload/"
+            exit 1
+          fi
           TAG="CampusWRT-${WRT_CONFIG}-${WRT_DATE}"
           NOTES_FILE="$(mktemp)"
           trap 'rm -f "$NOTES_FILE"' EXIT
@@ -348,7 +435,7 @@ jobs:
 
           # Keep incomplete uploads out of the public releases list.
           for attempt in 1 2 3 4; do
-            if gh release create "$TAG" --draft --title "$TAG" --notes-file "$NOTES_FILE"; then
+            if gh release create "$TAG" --target "$GITHUB_SHA" --draft --title "$TAG" --notes-file "$NOTES_FILE"; then
               break
             fi
             [ "$attempt" -eq 4 ] && exit 1
@@ -356,8 +443,7 @@ jobs:
           done
 
           # Upload assets sequentially with pacing + backoff retry to avoid GitHub secondary rate limits
-          shopt -s nullglob
-          FILES=(./wrt/upload/*)
+          FILES=(./upload/*)
           echo "Uploading ${#FILES[@]} release assets to ${TAG}..."
           for f in "${FILES[@]}"; do
             [ -f "$f" ] || continue
@@ -377,17 +463,19 @@ jobs:
 
           gh release edit "$TAG" --draft=false
 
-          # Zero-downtime per-target release rollover: prune older releases & tags for THIS WRT_CONFIG
-          # only AFTER the new release and all its assets have been uploaded successfully.
-          gh release list --repo "$GH_REPO" --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' |
-            while IFS= read -r OLD_TAG; do
-              # An older concurrent job must never prune a newer release.
-              [[ "$OLD_TAG" =~ ^CampusWRT-$WRT_CONFIG-[0-9]{2}\.[0-9]{2}\.[0-9]{2}-[0-9]{2}\.[0-9]{2}\.[0-9]{2}$ ]] || continue
-              [[ "$OLD_TAG" < "$TAG" ]] || continue
-              echo "Pruning superseded release for ${WRT_CONFIG}: ${OLD_TAG}"
-              gh release delete "$OLD_TAG" --repo "$GH_REPO" --cleanup-tag --yes || \
-                echo "WARN: failed to prune old release ${OLD_TAG}"
-            done
+          # Snapshot published tags before deleting; keep the newest two per profile.
+          TAGS=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft == false) | .tag_name' |
+            awk -v prefix="CampusWRT-$WRT_CONFIG-" 'index($0, prefix) == 1 &&
+              substr($0, length(prefix)+1) ~ /^[0-9]{2}\.[0-9]{2}\.[0-9]{2}-[0-9]{2}\.[0-9]{2}\.[0-9]{2}$/' |
+            LC_ALL=C sort -ru)
+          mapfile -t published <<< "$TAGS"
+          for OLD_TAG in "${published[@]:2}"; do
+            [[ "$OLD_TAG" < "$TAG" ]] || continue
+            echo "Pruning superseded release for ${WRT_CONFIG}: ${OLD_TAG}"
+            gh release delete "$OLD_TAG" --repo "$GH_REPO" --cleanup-tag --yes || \
+              echo "WARN: failed to prune old release ${OLD_TAG}"
+          done
 
   cache-rollover:
     name: Roll Cache Generations (${{inputs.WRT_CONFIG}})
@@ -425,7 +513,7 @@ jobs:
 
           while IFS=$'\t' read -r CACHE_ID CACHE_KEY CREATED; do
             [[ "$CACHE_KEY" == "$WRT_CACHE_PREFIX-"* && "$CACHE_KEY" != "$WRT_CACHE_KEY" ]] || continue
-            [[ "${CACHE_KEY#"$WRT_CACHE_PREFIX-"}" =~ ^[0-9a-f]{40}$ ]] || continue
+            [[ "${CACHE_KEY#"$WRT_CACHE_PREFIX-"}" =~ ^[0-9a-f]{12}-[0-9a-f]{40}$ ]] || continue
             [[ -n "$CREATED" && "$CREATED" < "$CURRENT_CREATED" ]] || continue
             gh cache delete "$CACHE_ID" --repo "$GH_REPO" ||
               echo "warning: failed to delete cache $CACHE_ID ($CACHE_KEY)"

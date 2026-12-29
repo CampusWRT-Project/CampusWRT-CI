@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # CampusWRT-CI Daily Build Scheduler & Old Run Housekeeper
-# Runs every day at 04:00 CST (UTC+8) = 20:00 UTC, prunes stale workflow runs (>3 days),
+# Runs every day at 04:00 CST (UTC+8) = 20:00 UTC, prunes stale workflow runs (>8 days, >14 for failures),
 # and triggers X86-BUILD, MTK-ALL, QCA-ALL, QCB-ALL, ROCKCHIP-ALL via workflow_run.
 # Note: Previous Releases/Tags are NO LONGER wiped upfront; each target in WRT-CORE.yml
 # atomically prunes its own older CampusWRT-<CONFIG>-* releases only AFTER the new build succeeds,
@@ -22,16 +22,20 @@ jobs:
     name: Prune Stale Workflow Runs & Trigger Daily Builds
     runs-on: ubuntu-latest
     steps:
-      - name: Prune Workflow Runs Older Than 3 Days
+      - name: Prune Workflow Runs Older Than 8 Days (14 for Failures)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          CUTOFF="$(date -u -d '3 days ago' '+%Y-%m-%dT%H:%M:%SZ')"
-          gh api --paginate "repos/${GH_REPO}/actions/runs?per_page=100" \
-            --jq ".workflow_runs[] | select(.status == \"completed\" and .created_at < \"${CUTOFF}\") | .id" |
-            while IFS= read -r RUN_ID; do
-              [ -n "$RUN_ID" ] || continue
-              gh api -X DELETE "repos/${GH_REPO}/actions/runs/${RUN_ID}" >/dev/null 2>&1 || true
-            done
+          CUTOFF="$(date -u -d '8 days ago' '+%Y-%m-%dT%H:%M:%SZ')"
+          FAILED_CUTOFF="$(date -u -d '14 days ago' '+%Y-%m-%dT%H:%M:%SZ')"
+          RUN_IDS=$(gh api --paginate "repos/${GH_REPO}/actions/runs?per_page=100" |
+            jq -r --arg cutoff "$CUTOFF" --arg failed "$FAILED_CUTOFF" '
+              .workflow_runs[] | select(.status == "completed") |
+              select(.updated_at < (if .conclusion == "success" then $cutoff else $failed end)) | .id')
+          while IFS= read -r RUN_ID; do
+            [ -n "$RUN_ID" ] || continue
+            gh api -X DELETE "repos/${GH_REPO}/actions/runs/${RUN_ID}" >/dev/null ||
+              echo "WARN: failed to delete run $RUN_ID"
+          done <<< "$RUN_IDS"

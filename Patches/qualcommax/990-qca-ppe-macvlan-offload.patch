@@ -90,7 +90,7 @@ Signed-off-by: CampusWRT <campuswrt@local>
  		    (event == NETDEV_CHANGEMTU && net_eq(dev_net(dev), &init_net) &&
  		     ppe_flow_mtu_ifindex(priv, entry) == dev->ifindex))
  			ppe_flow_drop(priv, entry);
-@@ -2466,11 +2491,11 @@ static void ppe_flow_free_ingress(struct qca_ppe_priv *priv,
+@@ -2466,11 +2491,14 @@ static void ppe_flow_free_ingress(struct qca_ppe_priv *priv,
  	} else {
  		if (entry->l3_if >= 0)
  			ppe_l3_if_put(priv, entry->l3_if);
@@ -99,12 +99,15 @@ Signed-off-by: CampusWRT <campuswrt@local>
  		if (entry->dsa_service >= 0)
  			ppe_dsa_service_put(priv, entry->dsa_service);
  	}
-+	if (ppe_res_put(priv->my_mac, entry->my_mac))
-+		ppe_tbl_clear(priv, PPE_MY_MAC_TBL(entry->my_mac), PPE_MY_MAC_WORDS);
++	if (entry->my_mac >= 0) {
++		if (ppe_res_put(priv->my_mac, entry->my_mac))
++			ppe_tbl_clear(priv, PPE_MY_MAC_TBL(entry->my_mac), PPE_MY_MAC_WORDS);
++		entry->my_mac = -1;
++	}
  	if (entry->vsi_ref && !--priv->vsi_flow_refs[entry->ingress_vsi] &&
  	    test_bit(entry->ingress_vsi, priv->vsi_retired))
  		ppe_vsi_free(priv, entry->ingress_vsi);
-@@ -3467,6 +3492,18 @@ static int ppe_flow_egress_path(struct qca_ppe_priv *priv,
+@@ -3467,6 +3495,18 @@ static int ppe_flow_egress_path(struct qca_ppe_priv *priv,
  			eg_mtu = min_t(u32, eg_mtu, ul->mtu + ETH_HLEN);
  		rcu_read_unlock();
  	}
@@ -123,7 +126,7 @@ Signed-off-by: CampusWRT <campuswrt@local>
  	words[PPE_EG_L3_IF_WORDS] = eg_mtu;
  
  	/* An L3 interface is one index with an ingress half and an egress half.
-@@ -3723,6 +3760,19 @@ static void ppe_flow_dev_add(struct net_device *dev, bool rx, u32 pkts,
+@@ -3723,6 +3763,19 @@ static void ppe_flow_dev_add(struct net_device *dev, bool rx, u32 pkts,
  		u64_stats_add(rx ? &s->rx_packets : &s->tx_packets, pkts);
  		u64_stats_add(rx ? &s->rx_bytes : &s->tx_bytes, bytes);
  		u64_stats_update_end(&s->syncp);
@@ -143,7 +146,7 @@ Signed-off-by: CampusWRT <campuswrt@local>
  	}
  	local_bh_enable();
  }
-@@ -3795,8 +3845,22 @@ static void ppe_flow_account(struct qca_ppe_priv *priv,
+@@ -3795,8 +3848,22 @@ static void ppe_flow_account(struct qca_ppe_priv *priv,
  	ppe_flow_account_side(priv, entry->iport, entry->qca_ivid ?: entry->ivid,
  			      entry->icasc,
  			      true, pkts, bytes);
@@ -166,7 +169,7 @@ Signed-off-by: CampusWRT <campuswrt@local>
  	rcu_read_unlock();
  }
  
-@@ -4268,6 +4332,29 @@ static bool ppe_flow_bridge_key_conflict(struct qca_ppe_priv *priv,
+@@ -4268,6 +4335,29 @@ static bool ppe_flow_bridge_key_conflict(struct qca_ppe_priv *priv,
  	return false;
  }
  
@@ -196,7 +199,7 @@ Signed-off-by: CampusWRT <campuswrt@local>
  static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
  				    struct flow_cls_offload *f)
  {
-@@ -4291,6 +4378,7 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
+@@ -4291,6 +4381,7 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
  	int i, ret, nfw, nhw, iport, ingress_ifindex, bridge_ifindex = 0;
  	int redirects = 0;
  	int qca_icasc = 0;
@@ -204,7 +207,7 @@ Signed-off-by: CampusWRT <campuswrt@local>
  	int acl_port = -1;
  	u16 flow_vid = 0;
  	u16 acl_tx_vid = 0;
-@@ -4422,6 +4510,15 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
+@@ -4422,6 +4513,15 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
  			return ppe_flow_reject(priv, rule, PPE_REJECT_INGRESS_VLAN);
  		data.ingress_mac_valid = data.ingress_svid_valid &&
  					 is_valid_ether_addr(data.ingress_mac);
@@ -220,7 +223,7 @@ Signed-off-by: CampusWRT <campuswrt@local>
  	}
  
  	/* An ingress tag is matched by the VSI it is classified into - the
-@@ -4686,6 +4783,8 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
+@@ -4686,6 +4786,8 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
  	entry->dsa_egress_port = -1;
  	entry->iport = iport;
  	entry->icasc = qca_icasc ?: (data.ingress_svid_valid ? ingress_ifindex : 0);
