@@ -5,15 +5,9 @@
 'require poll';
 'require campusguard.ui as cgui';
 
-var callStatus = rpc.declare({
-	object: 'luci.campusguard',
-	method: 'status',
-	expect: {}
-});
-
-var callStats = rpc.declare({
+const callSummary = rpc.declare({
 	object: 'luci.campusguard.stats',
-	method: 'get',
+	method: 'summary',
 	expect: {}
 });
 
@@ -32,30 +26,25 @@ function modeText(m) {
 
 return view.extend({
 	load: function() {
-		return Promise.all([
-			callStatus().catch(function() { return {}; }),
-			callStats().catch(function() { return {}; })
-		]);
+		return callSummary().catch(() => ({}));
 	},
 
 	render: function(loaded) {
 		cgui.injectCss();
-		var st = loaded[0] || {};
-		var tel = loaded[1] || {};
+		const st = loaded || {};
 		var m, s, o;
 
-		var renderStatusCards = function(cur, t) {
+		const renderStatusCards = function(cur) {
+			if (!cur.mode) return cgui.pill('warn', _('状态读取失败，正在等待刷新'));
 			var uarfOn = cur.uarf_running === 1;
 			var ebpfOn = cur.ebpf_tc_active === 1;
 			var nftOn = cur.nft_campusguard === 1;
 			var fm = cur.flow_offload_mode || 'strict';
 			var fmLabel = fm === 'selective_hw' ? '选择性硬件 PPE' : (fm === 'selective_sw' ? '选择性软件流表' : (fm === 'passthrough' ? '不干预' : '严格软件栈'));
 
-			var tot = (t && t.uarf && t.uarf.totals) || {};
-			var nc = (t && t.nft && t.nft.counters) || {};
-			var uaCnt = Number(tot.ua_rewritten) || 0;
-			var ipidCnt = Number(tot.ipid_zeroed) || 0;
-			var ttlCnt = (nc.cg_ttl && nc.cg_ttl.p) ? Number(nc.cg_ttl.p) : 0;
+			const uaCnt = cur.totals ? fmtNum(cur.totals.ua_rewritten) : '—';
+			const ipidCnt = cur.totals ? fmtNum(cur.totals.ipid_zeroed) : '—';
+			const ttlCnt = cur.ttl_packets == null ? '—' : fmtNum(cur.ttl_packets);
 
 			return E('div', { 'class': 'cw-page' }, [
 				E('div', { 'class': 'cw-hero' }, [
@@ -98,8 +87,8 @@ return view.extend({
 					),
 					cgui.kpi(
 						_('实时拦截与改写'),
-						fmtNum(uaCnt) + ' UA',
-						'IPID=0: %s · TTL归一化: %s'.format(fmtNum(ipidCnt), fmtNum(ttlCnt)),
+						uaCnt + ' UA',
+						'IPID=0: %s · TTL归一化: %s'.format(ipidCnt, ttlCnt),
 						'ok',
 						'点击右上角看详表'
 					)
@@ -108,7 +97,7 @@ return view.extend({
 		};
 
 		var statusHost = E('div', { 'id': 'cg-overview-status' }, [
-			renderStatusCards(st, tel)
+			renderStatusCards(st)
 		]);
 
 		var pollFn = function() {
@@ -117,12 +106,9 @@ return view.extend({
 				return Promise.resolve();
 			}
 			if (document.hidden) return Promise.resolve();
-			return Promise.all([
-				callStatus().catch(function() { return {}; }),
-				callStats().catch(function() { return {}; })
-			]).then(function(res) {
+			return callSummary().catch(() => ({})).then(function(cur) {
 				statusHost.innerHTML = '';
-				statusHost.appendChild(renderStatusCards(res[0] || {}, res[1] || {}));
+				statusHost.appendChild(renderStatusCards(cur || {}));
 			});
 		};
 		poll.add(pollFn, 5);

@@ -7,6 +7,7 @@
 
 import { readfile, popen } from 'fs';
 import { cursor } from 'uci';
+import { connect } from 'ubus';
 
 let _prev_cpu = null;
 let _last_cpu_pct = 0;
@@ -99,9 +100,9 @@ function read_lease_map() {
 	return leases;
 }
 
-function read_nft_stats() {
+function read_nft_stats(terse) {
 	const now = time();
-	if (_nft_cache && now == _nft_cache_ts)
+	if (_nft_cache && now == _nft_cache_ts && (terse || _nft_sets_cache))
 		return _nft_cache;
 
 	const counters = {
@@ -139,7 +140,8 @@ function read_nft_stats() {
 
 	// Use terse (-t) listing on hot 1s polling to skip serializing thousands of dynamic nftset IP elements
 	// inside single-threaded rpcd; refresh full set element counts only once every 15 seconds.
-	const need_sets = !_nft_sets_cache || now < _nft_sets_ts || (now - _nft_sets_ts) >= 15;
+	const need_sets = !terse && (!_nft_sets_cache || now < _nft_sets_ts || (now - _nft_sets_ts) >= 15);
+	let loaded = false;
 	const nft_cmd = need_sets
 		? 'nft -j list table inet campusguard 2>/dev/null'
 		: 'nft -t -j list table inet campusguard 2>/dev/null';
@@ -152,6 +154,7 @@ function read_nft_stats() {
 				const doc = json(raw);
 				const items = doc?.nftables ?? [];
 				for (let item in items) {
+					if (item.table?.name == 'campusguard') loaded = true;
 					if (need_sets && item.set && item.set.name && exists(sets, item.set.name)) {
 						sets[item.set.name] = length(item.set.elem ?? []);
 						continue;
@@ -187,7 +190,7 @@ function read_nft_stats() {
 		}
 	}
 
-	_nft_cache = { counters, sets };
+	_nft_cache = { counters, sets, loaded };
 	_nft_cache_ts = now;
 	return _nft_cache;
 }
@@ -292,7 +295,67 @@ function merge_uarf(list, leases) {
 	return acc;
 }
 
+let arch = null;
+
+function read_summary() {
+	const u = cursor();
+	u.load('campusguard');
+	const main = u.get_all('campusguard', 'main') ?? {};
+	const mode = trim(readfile('/tmp/campusguard/active_mode') ?? '') || main.mode || 'single_pc';
+	const pc = u.get('campusguard', 'dual', 'wan_pc_iface') || 'wan';
+	const mb = u.get('campusguard', 'dual', 'wan_mb_iface') || 'wan_mb';
+	const ub = connect();
+	const net = {};
+	for (let it in (ub?.call('network.interface', 'dump')?.interface ?? []))
+		net[it.interface] = it;
+	const lan = net.lan?.l3_device || net.lan?.device || 'br-lan';
+	const running = system('pidof uarf-core >/dev/null 2>&1') == 0;
+	const attached = running && match(lan, /^[A-Za-z0-9._@-]{1,15}$/) &&
+		system(`. /lib/campusguard/common.sh && cg_uarf_ebpf_attached '${lan}'`) == 0;
+
+	const now = time();
+	const totals = { ua_rewritten: 0, ipid_zeroed: 0 };
+	let fresh = running;
+	for (let suffix in (mode == 'dual_split' ? ['_pc', '_mb'] : [''])) {
+		const inst = read_json_file(`/tmp/campusguard/uarf_stats${suffix}.json`);
+		if (!is_fresh_stats(inst, now)) {
+			fresh = false;
+			continue;
+		}
+		for (let key in keys(totals)) totals[key] += +(inst.totals?.[key] ?? 0);
+	}
+	const nft = read_nft_stats(true);
+	const queues = trim(readfile('/proc/net/netfilter/nfnetlink_queue') || '');
+	if (!arch) {
+		const fp = popen('uname -m');
+		if (fp) {
+			arch = trim(fp.read('all') || '');
+			fp.close();
+		}
+	}
+	return {
+		arch,
+		kernel: trim(readfile('/proc/sys/kernel/osrelease') || ''),
+		sysctl_cc: trim(readfile('/proc/sys/net/ipv4/tcp_congestion_control') || ''),
+		nfq_bound: queues ? length(split(queues, '\n')) : 0,
+		mode,
+		flow_offload_mode: main.flow_offload_mode || (main.disable_flow_offload == '0' ? 'passthrough' : 'strict'),
+		uarf_running: running ? 1 : 0,
+		ebpf_tc_active: attached ? 1 : 0,
+		nft_campusguard: nft.loaded ? 1 : 0,
+		wan_pc_dev: net[pc]?.l3_device || net[pc]?.device,
+		wan_pc_ip: net[pc]?.['ipv4-address']?.[0]?.address,
+		wan_mb_dev: net[mb]?.l3_device || net[mb]?.device,
+		dhcp_vendorid: u.get('network', pc, 'vendorid'),
+		dhcp_hostname: u.get('network', pc, 'hostname'),
+		dhcp_reqopts: u.get('network', pc, 'reqopts'),
+		totals: fresh ? totals : null,
+		ttl_packets: nft.loaded ? nft.counters.cg_ttl.p : null
+	};
+}
+
 const methods = {
+	summary: { call: read_summary },
 	get: {
 		call: function() {
 			const u = cursor();

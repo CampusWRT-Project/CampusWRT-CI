@@ -97,14 +97,16 @@ find ./bin/targets/ -type f \( -name '*.img.gz' -o -name '*.img' -o -name '*.qco
 if [[ "${WRT_CONFIG^^}" == X86* ]]; then
 	IMG_GZ=$(find "$OUT_DIR" -type f -name '*squashfs-combined-efi.img.gz' | head -n 1 || true)
 	[ -n "$IMG_GZ" ] || IMG_GZ=$(find "$OUT_DIR" -type f -name '*squashfs-combined.img.gz' | head -n 1 || true)
-	if [ -n "$IMG_GZ" ]; then
+	QCOW2=$(find "$OUT_DIR" -type f -name '*.qcow2' -print -quit)
+	VMDK=$(find "$OUT_DIR" -type f -name '*.vmdk' -print -quit)
+	if [[ -n "$IMG_GZ" && ( -z "$QCOW2" || -z "$VMDK" ) ]]; then
 		TMP_RAW="$(mktemp "$OUT_DIR/.campuswrt-x86-raw.XXXXXX")"
 		trap 'rm -f "$TMP_RAW"' EXIT
 		gzip -dc "$IMG_GZ" > "$TMP_RAW"
-		if ! find "$OUT_DIR" -type f -name '*.qcow2' | grep -q .; then
+		if [ -z "$QCOW2" ]; then
 			qemu-img convert -f raw -O qcow2 -c "$TMP_RAW" "$OUT_DIR/campuswrt-x86-64-efi.qcow2"
 		fi
-		if ! find "$OUT_DIR" -type f -name '*.vmdk' | grep -q .; then
+		if [ -z "$VMDK" ]; then
 			qemu-img convert -f raw -O vmdk "$TMP_RAW" "$OUT_DIR/campuswrt-x86-64-efi.vmdk"
 		fi
 		rm -f "$TMP_RAW"

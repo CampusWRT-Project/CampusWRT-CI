@@ -4,7 +4,7 @@
     "read": {
       "uci": [ "campusauth" ],
       "ubus": {
-        "luci.campusauth": [ "status", "log", "read_file", "detect_portal" ],
+        "luci.campusauth": [ "status", "summary", "log", "read_file", "detect_portal" ],
         "luci.multidial": [ "status" ]
       }
     },

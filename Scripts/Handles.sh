@@ -423,60 +423,44 @@ fi
 #        preservation so single-line multi-dial macvlan WANs offload cleanly via nf_flow_table
 #        across Qualcomm PPE, MediaTek Filogic PPE, and software flowtable targets.
 MACVLAN_KPATCH="$PATCHES_DIR/kernel/990-net-macvlan-fill-forward-path.patch"
-if [ -f "$MACVLAN_KPATCH" ]; then
-	for HACK_DIR in ./target/linux/generic/hack-6.*; do
-		[ -d "$HACK_DIR" ] || continue
-		KVER="${HACK_DIR##*hack-}"
-		if grep -rq 'nf_flow_upper_stats_add' \
-			"./target/linux/generic/pending-${KVER}" \
-			"./target/linux/generic/backport-${KVER}" \
-			"$HACK_DIR" 2>/dev/null; then
-			echo "=== Installing generic macvlan flowtable patch into $HACK_DIR ==="
-			tr -d '\r' < "$MACVLAN_KPATCH" > "$HACK_DIR/990-net-macvlan-fill-forward-path.patch"
-		else
-			echo "=== Skipping generic macvlan flowtable patch for $HACK_DIR (requires 6.18+ nf_flow_table_path/upper_stats) ==="
-		fi
-	done
-fi
-
-#    (b) Qualcomm PPE driver patch: program ingress macvlan MACs into PPE_MY_MAC_TBL,
-#        invalidate per-macvlan flows on netdev events, and credit macvlan pcpu_stats.
-QCA_PPE_C="./target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/qca_ppe_flow_offload.c"
-QCA_PPE_PATCH="$PATCHES_DIR/qualcommax/990-qca-ppe-macvlan-offload.patch"
-if [ -f "$QCA_PPE_C" ] && [ -f "$QCA_PPE_PATCH" ]; then
-	if grep -q 'ppe_flow_tuple_macvlan' "$QCA_PPE_C"; then
-		echo "=== Qualcomm PPE macvlan offload patch already applied ==="
+for HACK_DIR in ./target/linux/generic/hack-6.*; do
+	[ -d "$HACK_DIR" ] || continue
+	KVER="${HACK_DIR##*hack-}"
+	if grep -rq 'nf_flow_upper_stats_add' \
+		"./target/linux/generic/pending-${KVER}" \
+		"./target/linux/generic/backport-${KVER}" \
+		"$HACK_DIR" 2>/dev/null; then
+		echo "=== Installing generic macvlan flowtable patch into $HACK_DIR ==="
+		tr -d '\r' < "$MACVLAN_KPATCH" > "$HACK_DIR/990-net-macvlan-fill-forward-path.patch"
 	else
-		echo "=== Applying Qualcomm PPE macvlan MY_MAC & stats offload patch ==="
-		TMP_PPE_PATCH="$(mktemp)"
-		tr -d '\r' < "$QCA_PPE_PATCH" > "$TMP_PPE_PATCH"
-		if patch -p1 --dry-run --forward --batch -i "$TMP_PPE_PATCH" >/dev/null 2>&1; then
-			patch -p1 --forward --batch --no-backup-if-mismatch -i "$TMP_PPE_PATCH"
-			echo "Qualcomm PPE macvlan offload patch applied cleanly."
-		else
-			echo "WARNING: Qualcomm PPE macvlan offload patch did not apply cleanly against upstream; skipping."
-		fi
-		rm -f "$TMP_PPE_PATCH"
+		echo "=== Skipping generic macvlan flowtable patch for $HACK_DIR (requires 6.18+ nf_flow_table_path/upper_stats) ==="
 	fi
-fi
+done
 
-#    (c) Qualcomm nss-wifi-drv patch: enable SRC_MAC_VALID for routed macvlan flows
-#        so Wi-Fi stations offloaded through NSS preserve mdw*/mdm* source MACs.
-NSS_WIFI_FLOW_C="./package/qca-nss/nss-wifi-drv/src/nss_flow.c"
-NSS_WIFI_PATCH="$PATCHES_DIR/qualcommax/991-nss-wifi-drv-macvlan-src-mac.patch"
-if [ -f "$NSS_WIFI_FLOW_C" ] && [ -f "$NSS_WIFI_PATCH" ]; then
-	if grep -q 'nss_flow_src_mac(core,' "$NSS_WIFI_FLOW_C"; then
-		echo "=== Qualcomm nss-wifi-drv macvlan SRC_MAC patch already applied ==="
+# Check the entire overlay in either direction. A single existing symbol
+# does not prove that every hunk was applied.
+apply_driver_patch() (
+	local source="$1" patch_file="$2" tmp
+	[[ -f "$source" ]] || return 0
+	tmp="$(mktemp)"
+	trap 'rm -f "$tmp"' EXIT
+	tr -d '\r' < "$patch_file" > "$tmp"
+	local -a args=(-p1 --batch --fuzz=0 -i "$tmp")
+	if patch "${args[@]}" --forward --dry-run; then
+		patch "${args[@]}" --forward --no-backup-if-mismatch
+	elif patch "${args[@]}" --force --reverse --dry-run; then
+		echo "Already applied $patch_file"
 	else
-		echo "=== Applying Qualcomm nss-wifi-drv macvlan SRC_MAC patch ==="
-		TMP_NSS_PATCH="$(mktemp)"
-		tr -d '\r' < "$NSS_WIFI_PATCH" > "$TMP_NSS_PATCH"
-		if patch -p1 --dry-run --forward --batch -i "$TMP_NSS_PATCH" >/dev/null 2>&1; then
-			patch -p1 --forward --batch --no-backup-if-mismatch -i "$TMP_NSS_PATCH"
-			echo "Qualcomm nss-wifi-drv macvlan SRC_MAC patch applied cleanly."
-		else
-			echo "WARNING: Qualcomm nss-wifi-drv macvlan SRC_MAC patch did not apply cleanly against upstream; skipping."
-		fi
-		rm -f "$TMP_NSS_PATCH"
+		echo "Required patch failed for $source ($patch_file)" >&2
+		return 1
+	fi
+)
+
+if [[ "${WRT_TARGET:-qualcommax}" == qualcommax ]]; then
+	apply_driver_patch ./target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/qca_ppe_flow_offload.c \
+		"$PATCHES_DIR/qualcommax/990-qca-ppe-macvlan-offload.patch"
+	if [[ "${WRT_WIFI:-}" != WIFI-NO ]]; then
+		apply_driver_patch ./package/qca-nss/nss-wifi-drv/src/nss_flow.c \
+			"$PATCHES_DIR/qualcommax/991-nss-wifi-drv-macvlan-src-mac.patch"
 	fi
 fi

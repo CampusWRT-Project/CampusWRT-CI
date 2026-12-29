@@ -128,20 +128,7 @@ T1001_DEF="$(ip -4 route show table 1001 2>/dev/null | grep -c '^default' || tru
 
 # Check UARF Aya eBPF TCX link (Linux 6.6+ fdinfo) or legacy cls_bpf on LAN bridge
 EBPF_TC_ACTIVE=0
-for pid in $UARF_PID; do
-	for fdinfo in "/proc/${pid}/fdinfo/"*; do
-		[ -r "$fdinfo" ] || continue
-		if grep -Eq '^link_type:[[:space:]]*tcx[[:space:]]*$' "$fdinfo" 2>/dev/null; then
-			EBPF_TC_ACTIVE=1
-			break 2
-		fi
-	done
-done
-if [ "$EBPF_TC_ACTIVE" = "0" ] && command -v tc >/dev/null 2>&1; then
-	if tc filter show dev "$LAN_DEV" ingress 2>/dev/null | grep -Eq '(^|[^A-Za-z0-9_-])(uarf_tc_fastpath|uarf-ebpf)([^A-Za-z0-9_-]|$)'; then
-		EBPF_TC_ACTIVE=1
-	fi
-fi
+cg_uarf_ebpf_attached "$LAN_DEV" && EBPF_TC_ACTIVE=1
 
 CAP_SUMMARY="skipped"
 if [ "$CAP_SECS" -gt 0 ] && [ -n "$WAN_PC_DEV" ] && command -v tcpdump >/dev/null 2>&1; then

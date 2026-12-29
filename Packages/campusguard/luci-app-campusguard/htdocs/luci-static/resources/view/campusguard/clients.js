@@ -12,10 +12,10 @@ var callClients = rpc.declare({
 	expect: { clients: [] }
 });
 
-var callQosSetClient = rpc.declare({
+const callQosSetPriority = rpc.declare({
 	object: 'luci.campusqos',
-	method: 'set_client',
-	params: ['ip', 'dl_kbps', 'ul_kbps', 'priority']
+	method: 'set_client_priority',
+	params: ['ip', 'priority']
 });
 
 function clsPill(cls) {
@@ -69,14 +69,14 @@ return view.extend({
 
 		var quickQosVip = function(c) {
 			if (!c.ip) return;
-			callQosSetClient(c.ip, 0, 0, 'gaming').then(function(r) {
+			callQosSetPriority(c.ip, 'gaming').then(function(r) {
 				if (r && r.ok) {
-					ui.addNotification(null, E('p', {}, [_('已将 %s (%s) 设为 CampusQoS 电竞 VIP（P0 免排队，5ms 热生效）。').format(c.hostname || c.ip, c.ip)]), 'info');
+					ui.addNotification(null, E('p', {}, [_('已将 %s (%s) 的 CampusQoS 优先级设为电竞，保留原有限速和启用状态。').format(c.hostname || c.ip, c.ip)]), 'info');
 				} else {
 					ui.addNotification(null, E('p', _('同步 CampusQoS 失败，请确认已安装并启用 CampusQoS。')), 'warning');
 				}
 			}).catch(function() {
-				ui.addNotification(null, E('p', _('未检测到 CampusQoS 插件服务。')), 'warning');
+				ui.addNotification(null, E('p', _('请确认 CampusQoS 已安装且支持单独设置优先级。')), 'warning');
 			});
 		};
 

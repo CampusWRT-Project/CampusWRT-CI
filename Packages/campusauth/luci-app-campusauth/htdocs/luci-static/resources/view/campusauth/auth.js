@@ -7,7 +7,7 @@
 'require poll';
 'require campusauth.ui as caui';
 
-var callStatus = rpc.declare({ object: 'luci.campusauth', method: 'status', expect: {} });
+const callSummary = rpc.declare({ object: 'luci.campusauth', method: 'summary', expect: {} });
 var callApplyNK = rpc.declare({ object: 'luci.campusauth', method: 'apply_netkeeper', expect: {} });
 var callPortalRelay = rpc.declare({ object: 'luci.campusauth', method: 'portalrelay', params: [ 'action' ], expect: {} });
 var callTestWL = rpc.declare({ object: 'luci.campusauth', method: 'test_weblogin', expect: {} });
@@ -29,7 +29,7 @@ var PROTOS = [
 return view.extend({
 	load: function() {
 		return Promise.all([
-			callStatus().catch(function() { return {}; }),
+			callSummary().catch(function() { return {}; }),
 			uci.load('campusauth').catch(function() {})
 		]);
 	},
@@ -126,7 +126,7 @@ return view.extend({
 				return Promise.resolve();
 			}
 			if (document.hidden) return Promise.resolve();
-			return callStatus().then(function(cur) {
+			return callSummary().then(function(cur) {
 				overviewHost.innerHTML = '';
 				overviewHost.appendChild(renderOverview(cur || {}));
 			}).catch(function() {});

@@ -10,7 +10,7 @@ Clean-room, open-source, multi-architecture (**x86_64 VM + ARM64 Routers**) clou
 - **Modern Rust + Aya eBPF TCX + `nftables` Anti-Detection Stack**:
   - **L3/L7 Rewriting & DPI Desync (`CampusWRT-Project/ua2f-rs` — UARF)**: Zero-proxy Rust multi-core NFQUEUE streaming HTTP DFA (`uarf-core`, ~2–3 MiB RSS) + Aya eBPF TCX kernel fast-path (`uarf-ebpf`) with native `--preserve-mark-mask 0xf0000000` dual-WAN policy-routing mark preservation across both conntrack and raw DPI-Desync sockets (`RawInjector`) for IPID=0 (RFC 6864 DF=1 safe), TCP SYN Timestamp stripping, TCP SYN Window normalization, equal-length `'F'` or custom-template in-place UA rewriting, and DPI Desync (first-packet TCP split reorder + low-TTL bad-checksum fake injection).
   - **Dual-Terminal Mode (`dual_split`)**: Early `nftables` `PREROUTING` 4-tier classification (manual per-client override -> OS domain `nftset` pinning -> native `dnsmasq` DHCP Option 60 / Hostname / Option 55 classifier so macOS/Linux TTL=64 laptops accurately route via PC WAN even under Apple Private Wi-Fi Address -> TTL `<=64` Mobile vs `>64` PC fallback) with egress-device-bound (`oifname`) UARF queue dispatch so `fallback` failover never leaks Mobile UA onto Windows WAN1.
-  - **Per-Client Governance (`clients.js` + `arpbind` + `eqos`)**: Live LAN client inventory with one-click PC/Mobile exit override, one-click WAN ban (`@banned_ips`/`@banned_macs`), `nftables` per-IP KB/s caps, `luci-app-eqos` (`tc htb + ifb`, patched for `clsact`/eBPF coexistence on `br-lan`), and `luci-app-arpbind` permanent ARP bindings.
+  - **Per-Client Governance (`clients.js` + `arpbind` + `CampusQoS`)**: Live LAN client inventory with one-click PC/Mobile exit override, one-click WAN ban (`@banned_ips`/`@banned_macs`), `nftables` per-IP KB/s caps, `luci-app-campus-qos` for per-client priority and shaping, and `luci-app-arpbind` permanent ARP bindings.
   - **One-Click Diagnostics & Quick Wizard (`campus-diag` + `diag.js`)**: 3-step beginner setup wizard plus 7-subsystem full-chain diagnostics with one-click repair actions (`renew_wan`, `restart_campusguard`, `restart_campusauth`, `auto_ifdown`, `auto_ifup`).
   - **WAN Topology Adapter & ARM64 WISP**: Automatically uses dual independent vNICs on x86 VMs or persistent-MAC `macvlan` on single-WAN ARM routers, plus `luci-app-travelmate` on ARM64 Wi-Fi profiles (`MEDIATEK-WIFI-YES`, `QUALCOMMAX-WIFI-YES`).
   - **Native DHCP Fingerprint Spoofing**: Windows (`MSFT 5.0` / `LAPTOP-*` / Win Option 55) & Android (`android-dhcp-16` / `Xiaomi-15` / Android Option 55) using stock OpenWrt `netifd` UCI options (no `dhcp.sh` patching).
@@ -29,11 +29,18 @@ Clean-room, open-source, multi-architecture (**x86_64 VM + ARM64 Routers**) clou
 
 ## Repository Layout
 
-- `.github/workflows/`: `Auto-Clean.yml` (daily 04:00 CST trigger + run housekeeper), `Cache-Clean.yml` (weekly Mon 03:30 CST cache prune), `X86-BUILD.yml` (with automated KVM E2E verification), `MTK-ALL.yml` (`MEDIATEK-WIFI-YES`/`NO`), `QCA-ALL.yml` (`IPQ60XX`/`IPQ807X`), `QCB-ALL.yml` (`IPQ53XX`/`IPQ95XX`), `ROCKCHIP-ALL.yml` (`R2S`/`R4S`/`R5C`/`R5S`/`R6C`/`R6S`), `ARM-ALL.yml` (manual single-target), reusable `WRT-CORE.yml` (with zero-downtime per-target release rollover)
+- `.github/workflows/`: `Auto-Clean.yml` (daily 04:00 CST trigger + run housekeeper), `Cache-Clean.yml` (manual cache reset, with stale generation pruning in `WRT-CORE.yml`), `X86-BUILD.yml` (with automated KVM E2E verification), `MTK-ALL.yml` (`MEDIATEK-WIFI-YES`/`NO`), `QCA-ALL.yml` (`IPQ60XX`/`IPQ807X`), `QCB-ALL.yml` (`IPQ53XX`/`IPQ95XX`), `ROCKCHIP-ALL.yml` (`R2S`/`R4S`/`R5C`/`R5S`/`R6C`/`R6S`), `ARM-ALL.yml` (manual single-target), reusable `WRT-CORE.yml` (with zero-downtime per-target release rollover)
 - `Config/`: `GENERAL.txt`, `X86.txt`, `MEDIATEK-WIFI-YES.txt`, `MEDIATEK-WIFI-NO.txt`, `IPQ60XX-WIFI-YES.txt`, `IPQ60XX-WIFI-NO.txt`, `IPQ807X-WIFI-YES.txt`, `IPQ807X-WIFI-NO.txt`, `IPQ53XX.txt`, `IPQ95XX.txt`, `ROCKCHIP.txt`
 - `Scripts/`: `Packages.sh`, `Handles.sh`, `Settings.sh`, `local-build.sh`, `test-x86-vm.sh` (KVM E2E suite)
 - `Packages/campusguard/`: `campusguard` + `luci-app-campusguard`
 - `Packages/campusauth/`: `campusauth` + `luci-app-campusauth` + `campus-netkeeper`
+
+## First-boot Wi-Fi
+
+The default build still provisions the shared factory Wi-Fi key for onboarding.
+Set `WRT_WORD` to a unique WPA2 passphrase before building, or change the key immediately after setup.
+A value shorter than eight characters skips Wi-Fi provisioning.
+Retiring the factory key for all builds requires a separate decision and a tested first-access path for Wi-Fi-only devices.
 
 ## Local / Build-Server Quickstart
 

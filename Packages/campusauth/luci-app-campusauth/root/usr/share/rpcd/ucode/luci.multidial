@@ -7,6 +7,7 @@
 import { popen } from 'fs';
 import { cursor } from 'uci';
 
+const MAX_ACTIVE_LINES = 24;
 const VALID_MODES = { both: true, wired: true, wireless: true };
 const VALID_PROTOS = { esurfing: true, weblogin: true, dhcp_only: true };
 const VALID_OUI = { vendor: true, local: true };
@@ -103,6 +104,7 @@ const methods = {
 			for (let m in ['both', 'wired', 'wireless']) {
 				const rows = (type(tabs[m]) == 'array') ? tabs[m] : null;
 				if (!rows) continue;
+				if (length(rows) > 10) return { ok: false, error: `Too many rows in ${m}` };
 				for (let i = 1; i <= 10; i++) {
 					const row = rows[i - 1] ?? {};
 					const sid = `${m}_${i}`;
@@ -112,7 +114,8 @@ const methods = {
 					const remark = substr(trim('' + (row.remark ?? '')), 0, 64);
 					let row_parent = trim('' + (row.parent_iface ?? ''));
 					if (row_parent != '' && !match(row_parent, /^[A-Za-z0-9_.-]{1,32}$/)) row_parent = '';
-					if (length(usr) > 64 || length(pwd) > 128) continue;
+					if (length(usr) > 64 || length(pwd) > 128)
+						return { ok: false, error: `Invalid account length at ${sid}` };
 					if (usr != '') {
 						let final_pwd = pwd;
 						if (pwd == '********') {
@@ -135,10 +138,27 @@ const methods = {
 					}
 				}
 			}
+			// Validate the complete in-memory cursor, including omitted tabs and masked passwords.
+			if (auth_proto != 'dhcp_only') {
+				let total = 0;
+				for (let m in ['both', 'wired', 'wireless']) {
+					for (let i = 1; i <= 10; i++) {
+						const sid = `${m}_${i}`;
+						if (u.get('multidial', sid, 'enabled') == '0' ||
+						    !trim(u.get('multidial', sid, 'username') || '') ||
+						    !u.get('multidial', sid, 'password')) continue;
+						total += m == 'both' ? 2 : 1;
+						if (total > MAX_ACTIVE_LINES)
+							return { ok: false, error: `Too many lines at ${sid} (maximum ${MAX_ACTIVE_LINES})` };
+					}
+				}
+			}
 			if (!u.commit('multidial') || system(['chmod', '600', '/etc/config/multidial']) != 0)
 				return { ok: false, error: 'Cannot save multidial configuration' };
 
-			return run_ctl_json('apply');
+			const result = run_ctl_json('apply');
+			result.saved = true;
+			return result;
 		}
 	}
 };

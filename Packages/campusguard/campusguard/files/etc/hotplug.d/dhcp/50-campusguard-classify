@@ -12,7 +12,7 @@ cg_init_runtime || exit 1
 
 DB_DIR="/tmp/campusguard"
 DB_FILE="${DB_DIR}/dhcp_clients.tsv"
-LOCK_FILE="${DB_DIR}/dhcp_clients.lock"
+LOCK_FILE="/var/lock/campusguard-nft.lock"
 
 classify_device() {
 	local vendor_lc host_lc req_opts
@@ -65,81 +65,64 @@ classify_device() {
 	echo "unknown"
 }
 
-sanitize_field() {
-	printf '%s' "$1" | tr '\t\r\n' '   '
-}
-
+cls="$(classify_device)"
 lock "$LOCK_FILE" || exit 1
-
-stale_ips=""
-prev_vendor=""
-prev_cls=""
 tmp="${DB_FILE}.tmp.$$"
-if [ -f "$DB_FILE" ]; then
-	if [ -n "${MACADDR:-}" ]; then
-		mac_lc="$(printf '%s' "$MACADDR" | tr 'A-Z' 'a-z')"
-		prev_row="$(awk -F '\t' -v ip="$IPADDR" -v mac="$mac_lc" '($1 == ip || tolower($2) == mac) { print $4 "\t" $5; exit }' "$DB_FILE" 2>/dev/null || true)"
-		stale_ips="$(awk -F '\t' -v ip="$IPADDR" -v mac="$mac_lc" '$1 != ip && tolower($2) == mac { print $1 }' "$DB_FILE" 2>/dev/null || true)"
-		awk -F '\t' -v ip="$IPADDR" -v mac="$mac_lc" '$1 != ip && tolower($2) != mac { print }' "$DB_FILE" > "$tmp" 2>/dev/null || : > "$tmp"
-	else
-		prev_row="$(awk -F '\t' -v ip="$IPADDR" '$1 == ip { print $4 "\t" $5; exit }' "$DB_FILE" 2>/dev/null || true)"
-		awk -F '\t' -v ip="$IPADDR" '$1 != ip { print }' "$DB_FILE" > "$tmp" 2>/dev/null || : > "$tmp"
-	fi
-	if [ -n "$prev_row" ]; then
-		prev_vendor="${prev_row%%	*}"
-		prev_cls="${prev_row#*	}"
-	fi
-else
-	: > "$tmp"
+trap 'rm -f "$tmp"; lock -u "$LOCK_FILE"' EXIT
+src="$DB_FILE"
+[ -f "$src" ] || src=/dev/null
+
+# A late delete must match both the lease and its owner. On a replay without
+# options, restore the class by MAC, falling back to IP only for an unknown MAC.
+CG_HOST="$HOSTNAME" CG_VENDOR="$DNSMASQ_VENDOR_CLASS" awk -F '\t' \
+	-v ip="$IPADDR" -v mac="$MACADDR" -v action="$ACTION" -v cls="$cls" \
+	-v opts="${DNSMASQ_REQUESTED_OPTIONS:+1}" -v now="$(date +%s)" '
+	BEGIN {
+		remove = action == "remove" || action == "del"
+		host = ENVIRON["CG_HOST"]
+		vendor = ENVIRON["CG_VENDOR"]
+		gsub(/[\t\r\n]/, " ", host)
+		gsub(/[\t\r\n]/, " ", vendor)
+	}
+	{
+		same = mac != "" && tolower($2) == tolower(mac)
+		if (remove) {
+			if ($1 == ip && (mac == "" || same)) next
+		} else {
+			if (same || (mac == "" && $1 == ip)) {
+				prev_vendor = $4
+				prev_cls = $5
+				if (mac == "") prev_mac = $2
+			}
+			if ($1 == ip || same) next
+		}
+		rows[++n] = $0
+	}
+	END {
+		if (!remove) {
+			if (vendor == "" && !opts && cls == "unknown" && prev_cls ~ /^(pc|mobile)$/)
+				cls = prev_cls
+			rows[++n] = ip "\t" (mac ? mac : prev_mac) "\t" host "\t" (vendor != "" ? vendor : prev_vendor) "\t" cls "\t" now
+		}
+		for (i = n > 512 ? n - 511 : 1; i <= n; i++) print rows[i]
+	}
+' "$src" > "$tmp" || exit 1
+
+sets="|"
+if [ "$(uci -q get campusguard.dual.dhcp_classify || echo 1)" = "1" ]; then
+	sets="$(cg_dhcp_sets "$tmp")" || exit 1
 fi
+mv -f "$tmp" "$DB_FILE" || exit 1
 
-cls="unknown"
-if [ "$ACTION" != "remove" ] && [ "$ACTION" != "del" ]; then
-	cls="$(classify_device)"
-	mac_s="$(sanitize_field "${MACADDR:-}")"
-	host_s="$(sanitize_field "${HOSTNAME:-}")"
-	vendor_s="$(sanitize_field "${DNSMASQ_VENDOR_CLASS:-}")"
-	# dnsmasq restart emits ACTION=update (old) from dhcp.leases with empty Option 60 / Option 55:
-	# preserve previously captured vendor class and non-unknown classification instead of wiping it!
-	if [ -z "$vendor_s" ] && [ -n "$prev_vendor" ]; then
-		vendor_s="$prev_vendor"
-	fi
-	if [ "$cls" = "unknown" ] && [ -z "${DNSMASQ_VENDOR_CLASS:-}" ] && [ -z "${DNSMASQ_REQUESTED_OPTIONS:-}" ]; then
-		case "$prev_cls" in
-			pc|mobile) cls="$prev_cls" ;;
-		esac
-	fi
-	printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$IPADDR" "$mac_s" "$host_s" "$vendor_s" "$cls" "$(date +%s)" >> "$tmp"
-fi
-
-# Cap runtime table to 512 most-recent entries to prevent unbounded /tmp growth under DHCP flood.
-if [ "$(wc -l < "$tmp" 2>/dev/null || echo 0)" -gt 512 ]; then
-	tail -n 512 "$tmp" > "${tmp}.cap" && mv -f "${tmp}.cap" "$tmp"
-fi
-
-mv -f "$tmp" "$DB_FILE"
-lock -u "$LOCK_FILE"
-
-# Live-update nftables DHCP sets if table inet campusguard is loaded
-if nft list table inet campusguard >/dev/null 2>&1; then
-	for old_ip in $stale_ips $IPADDR; do
-		cg_valid_ipv4 "$old_ip" || continue
-		nft delete element inet campusguard dhcp_pc_ips "{ $old_ip }" 2>/dev/null || true
-		nft delete element inet campusguard dhcp_mb_ips "{ $old_ip }" 2>/dev/null || true
-	done
-
-	dhcp_cls_en="$(uci -q get campusguard.dual.dhcp_classify)"
-	[ -z "$dhcp_cls_en" ] && dhcp_cls_en="1"
-	if [ "$dhcp_cls_en" = "1" ] && [ "$ACTION" != "remove" ] && [ "$ACTION" != "del" ]; then
-		case "$cls" in
-			pc)
-				nft add element inet campusguard dhcp_pc_ips "{ $IPADDR }" 2>/dev/null || true
-				;;
-			mobile)
-				nft add element inet campusguard dhcp_mb_ips "{ $IPADDR }" 2>/dev/null || true
-				;;
-		esac
-	fi
-fi
-
+# Replace just these two sets atomically under the same lock as a full
+# reload. This also drops evicted leases, without deleting missing elements.
+{
+	echo 'flush set inet campusguard dhcp_pc_ips'
+	echo 'flush set inet campusguard dhcp_mb_ips'
+	[ -z "${sets%|*}" ] || echo "add element inet campusguard dhcp_pc_ips { ${sets%|*} }"
+	[ -z "${sets#*|}" ] || echo "add element inet campusguard dhcp_mb_ips { ${sets#*|} }"
+} | nft -f - 2>/dev/null || {
+	# The table may be absent until the next service start.
+	nft list table inet campusguard >/dev/null 2>&1 && exit 1
+}
 exit 0

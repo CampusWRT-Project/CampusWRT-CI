@@ -38,12 +38,12 @@ write_allowed_file() {
 
 case "$1" in
 	list)
-		echo '{"status":{},"log":{"name":"weblogin"},"reload":{},"apply_netkeeper":{},"test_weblogin":{},"test_weblogin2":{},"test_esurfing":{},"detect_portal":{"iface":"wan"},"test_notify":{},"portalrelay":{"action":"start"},"apply_schedules":{},"auto_ifdown":{},"auto_ifup":{},"read_file":{"target":"dogcom"},"write_file":{"target":"dogcom","content":""}}'
+		echo '{"status":{},"summary":{},"log":{"name":"weblogin"},"reload":{},"apply_netkeeper":{},"test_weblogin":{},"test_weblogin2":{},"test_esurfing":{},"detect_portal":{"iface":"wan"},"test_notify":{},"portalrelay":{"action":"start"},"apply_schedules":{},"auto_ifdown":{},"auto_ifup":{},"read_file":{"target":"dogcom"},"write_file":{"target":"dogcom","content":""}}'
 		;;
 	call)
 		case "$2" in
-			status)
-				/usr/bin/campusauth-ctl status
+			status|summary)
+				/usr/bin/campusauth-ctl "$2"
 				;;
 			log)
 				input="$(cat)"
@@ -98,8 +98,7 @@ case "$1" in
 				echo '{"ok":true}'
 				;;
 			auto_ifup)
-				/usr/bin/campusauth-ctl auto-ifup >/dev/null 2>&1 &
-				echo '{"ok":true}'
+				run_action /usr/bin/campusauth-ctl auto-ifup
 				;;
 			read_file)
 				input="$(cat)"

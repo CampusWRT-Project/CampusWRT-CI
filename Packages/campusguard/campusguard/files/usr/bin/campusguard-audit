@@ -5,7 +5,7 @@
 
 'use strict';
 
-import { readfile, popen, stat, lsdir } from 'fs';
+import { readfile, popen, stat } from 'fs';
 import { cursor } from 'uci';
 import { connect } from 'ubus';
 
@@ -37,23 +37,6 @@ function get_netifd_info(iface) {
 		if (it?.interface == iface) return it;
 	}
 	return {};
-}
-
-function detect_ebpf_attached(lan_dev) {
-	const pids = split(trim(run_cmd('pidof uarf-core 2>/dev/null')), /\s+/);
-	for (let pid in pids) {
-		if (!match(pid, /^\d+$/)) continue;
-		const fds = lsdir(`/proc/${pid}/fdinfo`) ?? [];
-		for (let fd in fds) {
-			const txt = readfile(`/proc/${pid}/fdinfo/${fd}`) || '';
-			for (let ln in split(txt, '\n')) {
-				if (match(ln, /^link_type:\s*tcx\s*$/)) return true;
-			}
-		}
-	}
-	const tc_out = run_cmd(`tc filter show dev '${lan_dev}' ingress 2>/dev/null`);
-	if (match(tc_out, /uarf_tc_fastpath|uarf-ebpf|bpf/i)) return true;
-	return false;
 }
 
 let secs = int(ARGV[0] || '5');
@@ -125,7 +108,7 @@ if (offload_trap) {
 // 2. eBPF + NFQUEUE + nftables Core (20 pts)
 const uarf_pids = trim(run_cmd('pidof uarf-core 2>/dev/null'));
 const uarf_ok = (uarf_pids != '');
-const ebpf_ok = detect_ebpf_attached(lan_dev);
+const ebpf_ok = system(`. /lib/campusguard/common.sh && cg_uarf_ebpf_attached '${lan_dev}'`) == 0;
 const nft_ok = (system(['/bin/sh', '-c', 'nft list table inet campusguard >/dev/null 2>&1']) == 0);
 const nfq_cnt = length(filter(split(trim(readfile('/proc/net/netfilter/nfnetlink_queue') || ''), '\n'), (l) => trim(l) != ''));
 

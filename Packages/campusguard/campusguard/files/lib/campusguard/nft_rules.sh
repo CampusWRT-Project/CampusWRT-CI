@@ -54,8 +54,8 @@ cg_enforce_flow_offload_safety() {
 		changed=1
 	fi
 	if [ "$changed" -eq 1 ]; then
-		uci commit firewall
-		/etc/init.d/firewall reload >/dev/null 2>&1 || true
+		uci commit firewall || return 1
+		/etc/init.d/firewall reload >/dev/null 2>&1 || return 1
 	fi
 
 	# Also remove bridge fw4 flow_offload rules so nf_conntrack_bridge / nss-wifi bridge
@@ -163,6 +163,7 @@ cg_apply_nft_rules() (
 	local block_stun="${29:-0}"
 	local nfq_fail_open="${30:-1}"
 	local ipid_enabled="${31:-$per_packet_l3}"
+	local syn_nfq="${32:-0}"
 	case "$flow_offload_min_bytes" in ''|*[!0-9]*) flow_offload_min_bytes=524288 ;; esac
 
 	local ttl
@@ -311,16 +312,17 @@ cg_apply_nft_rules() (
 
 	# Also exempt clients rate-limited in CampusQoS from flowtable cg_ft offload so PPE never bypasses br-lan TCX shaping.
 	_cg_collect_qos_client() {
-		local cfg="$1" q_en q_ip q_dl q_ul
+		local cfg="$1" q_en q_ip q_dl q_ul q_priority
 		config_get_bool q_en "$cfg" enabled 1
 		[ "$q_en" = "1" ] || return 0
 		config_get q_ip "$cfg" ip ""
 		config_get q_dl "$cfg" dl_kbps 0
 		config_get q_ul "$cfg" ul_kbps 0
+		config_get q_priority "$cfg" priority normal
 		cg_valid_ipv4 "$q_ip" || return 0
 		case "$q_dl" in ''|*[!0-9]*|0?*|??????????*) q_dl=0 ;; esac
 		case "$q_ul" in ''|*[!0-9]*|0?*|??????????*) q_ul=0 ;; esac
-		if [ "$q_dl" -gt 0 ] || [ "$q_ul" -gt 0 ]; then
+		if [ "$q_priority" != "normal" ] || [ "$q_dl" -gt 0 ] || [ "$q_ul" -gt 0 ]; then
 			case ", $rate_limited_elems," in
 				*", $q_ip,"*) ;;
 				*) rate_limited_elems="$(_cg_append_elem "$rate_limited_elems" "$q_ip")" ;;
@@ -332,7 +334,9 @@ cg_apply_nft_rules() (
 		local q_gdl q_gul
 		q_gdl="$(uci -q get campusqos.main.dl_mbps 2>/dev/null || echo 0)"
 		q_gul="$(uci -q get campusqos.main.ul_mbps 2>/dev/null || echo 0)"
-		if [ "${q_gdl:-0}" != "0" ] && [ "${q_gdl:-0}" != "0.0" ]; then
+		if [ "$(uci -q get campusqos.main.autorate)" = "1" ]; then
+			qos_global_active="1"
+		elif [ "${q_gdl:-0}" != "0" ] && [ "${q_gdl:-0}" != "0.0" ]; then
 			qos_global_active="1"
 		elif [ "${q_gul:-0}" != "0" ] && [ "${q_gul:-0}" != "0.0" ]; then
 			qos_global_active="1"
@@ -344,14 +348,10 @@ cg_apply_nft_rules() (
 
 	# Reload DHCP-learned client classifications if enabled
 	if [ "$dhcp_classify" = "1" ] && [ -f "$CG_DHCP_DB" ]; then
-		while IFS='	' read -r d_ip d_mac d_host d_vendor d_cls d_ts; do
-			[ -n "$d_ip" ] || continue
-			cg_valid_ipv4 "$d_ip" || continue
-			case "$d_cls" in
-				pc)     dhcp_pc_elems="$(_cg_append_elem "$dhcp_pc_elems" "$d_ip")" ;;
-				mobile) dhcp_mb_elems="$(_cg_append_elem "$dhcp_mb_elems" "$d_ip")" ;;
-			esac
-		done < "$CG_DHCP_DB"
+		local sets
+		sets="$(cg_dhcp_sets "$CG_DHCP_DB")" || return 1
+		dhcp_pc_elems="${sets%|*}"
+		dhcp_mb_elems="${sets#*|}"
 	fi
 
 	# Helper to dump live dnsmasq nftset dynamic IP elements only when ruleset actually reloads
@@ -727,7 +727,7 @@ cg_apply_nft_rules() (
 
 		# 5.5 POSTROUTING UARF NFQUEUE dispatch (priority mangle - 5, BEFORE postrouting_mangle TTL/DSCP)
 		local need_nfq=0
-		if [ "$ua_enabled" = "1" ] || [ "$per_packet_l3" = "1" ] || [ "$desync_reorder" = "1" ] || [ "$desync_inject" = "1" ]; then
+		if [ "$syn_nfq" = "1" ] || [ "$ua_enabled" = "1" ] || [ "$per_packet_l3" = "1" ] || [ "$desync_reorder" = "1" ] || [ "$desync_inject" = "1" ]; then
 			need_nfq=1
 		fi
 		if [ "$uarf_active" = "1" ] && [ "$need_nfq" = "1" ]; then

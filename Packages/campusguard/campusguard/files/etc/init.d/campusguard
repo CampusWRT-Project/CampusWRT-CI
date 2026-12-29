@@ -71,7 +71,9 @@ cg_spawn_uarf_instance() {
 	if [ -n "$stats_file" ]; then
 		procd_append_param command --stats-file "$stats_file" --stats-interval 2
 	fi
-	if [ "$ua_mode" != "f_fill" ] && [ -n "$ua_str" ]; then
+	if [ "$ua_enabled" = "0" ]; then
+		procd_append_param command --no-ua
+	elif [ "$ua_mode" != "f_fill" ] && [ -n "$ua_str" ]; then
 		procd_append_param command -f "$ua_str"
 	fi
 	if [ "$attach_ebpf" = "1" ] && [ -s "$UARF_EBPF_OBJ" ]; then
@@ -95,13 +97,23 @@ cg_spawn_uarf_instance() {
 }
 
 start_service() {
+	CG_START_RC=1
+	cg_start || return 1
+	CG_START_RC=0
+}
+
+service_started() {
+	return "${CG_START_RC:-1}"
+}
+
+cg_start() {
 	cg_init_runtime || return 1
-	config_load campusguard
+	config_load campusguard || return 1
 
 	local enabled mode
 	config_get_bool enabled main enabled 0
 	if [ "$enabled" != "1" ]; then
-		stop_service
+		stop_service || return 1
 		return 0
 	fi
 
@@ -183,7 +195,7 @@ start_service() {
 	/etc/init.d/uarf stop >/dev/null 2>&1 || true
 
 	# 1. ARM HWNAT / PPE / Software Flow Offloading & Qualcomm NSS/ECM safety
-	cg_enforce_flow_offload_safety "$flow_offload_mode" "$ttl_enabled" "$ipid_enabled" "$ua_enabled"
+	cg_enforce_flow_offload_safety "$flow_offload_mode" "$ttl_enabled" "$ipid_enabled" "$ua_enabled" || return 1
 
 	# On Qualcomm IPQ50xx NSS boards (e.g. AX3000T v2), nss-dwmac-up loads ecm asynchronously
 	# 20-60s AFTER S95campusguard starts. Guard against late ECM loading bypassing UA/TTL rules.
@@ -230,19 +242,19 @@ start_service() {
 	[ "$(uci -q get campusmwan.main.enabled 2>/dev/null || echo 0)" = "1" ] && mwan_active="1"
 	if [ "$mode" = "dual_split" ] && [ "$mwan_active" = "1" ]; then
 		logger -t campusguard "CampusMWAN is active; yielding dual_split policy routing (pref 100/101) to CampusMWAN"
-		cg_clear_policy_routes "$pc_table" "$mb_table"
-		cg_apply_dhcp_profile "$wan_pc_iface" "$pc_dhcp"
+		cg_clear_policy_routes "$pc_table" "$mb_table" || return 1
+		cg_apply_dhcp_profile "$wan_pc_iface" "$pc_dhcp" || return 1
 	elif [ "$mode" = "dual_split" ]; then
-		cg_setup_dual_wan_iface "$wan_pc_iface" "$wan_mb_iface" "$topology" "$wan_mb_device" "$wan_mb_mac"
-		cg_apply_dhcp_profile "$wan_pc_iface" "$pc_dhcp"
-		cg_apply_dhcp_profile "$wan_mb_iface" "$mb_dhcp"
-		cg_refresh_policy_routes "$wan_pc_iface" "$wan_mb_iface" "$pc_table" "$mb_table" "$failover_policy"
+		cg_setup_dual_wan_iface "$wan_pc_iface" "$wan_mb_iface" "$topology" "$wan_mb_device" "$wan_mb_mac" || return 1
+		cg_apply_dhcp_profile "$wan_pc_iface" "$pc_dhcp" || return 1
+		cg_apply_dhcp_profile "$wan_mb_iface" "$mb_dhcp" || return 1
+		cg_refresh_policy_routes "$wan_pc_iface" "$wan_mb_iface" "$pc_table" "$mb_table" "$failover_policy" || return 1
 	else
-		cg_clear_policy_routes "$pc_table" "$mb_table"
-		cg_teardown_managed_dual_wan "$wan_mb_iface"
+		cg_clear_policy_routes "$pc_table" "$mb_table" || return 1
+		cg_teardown_managed_dual_wan "$wan_mb_iface" || return 1
 		local eff_dhcp="$dhcp_fp"
 		[ "$mode" = "single_mb" ] && [ "$eff_dhcp" = "windows" ] && eff_dhcp="android"
-		cg_apply_dhcp_profile "$wan_pc_iface" "$eff_dhcp"
+		cg_apply_dhcp_profile "$wan_pc_iface" "$eff_dhcp" || return 1
 	fi
 
 	local lan_dev=""
@@ -251,37 +263,18 @@ start_service() {
 	[ -n "$lan_dev" ] || lan_dev="br-lan"
 
 	local uarf_active=0
-	if [ -x "$UARF_BIN" ] && { [ "$ua_enabled" = "1" ] || [ "$ipid_enabled" = "1" ] || [ "$tcpts_strip" = "1" ] || [ "$tcpwin_norm" = "1" ] || [ "$desync_reorder" = "1" ] || [ "$desync_inject" = "1" ]; }; then
+	if [ "$ua_enabled" = "1" ] || [ "$ipid_enabled" = "1" ] || [ "$tcpts_strip" = "1" ] || [ "$tcpwin_norm" = "1" ] || [ "$desync_reorder" = "1" ] || [ "$desync_inject" = "1" ]; then
+		[ -x "$UARF_BIN" ] || return 1
 		uarf_active=1
 	fi
 
-	# Check whether uarf-ebpf TCX/cls_bpf is actually attached on $lan_dev.
-	_cg_ebpf_is_attached() {
-		local dev="$1"
-		local lan_ifidx="" upid fdinfo
-		[ -r "/sys/class/net/${dev}/ifindex" ] && lan_ifidx="$(cat "/sys/class/net/${dev}/ifindex" 2>/dev/null || true)"
-		for upid in $(pidof uarf-core 2>/dev/null || true); do
-			for fdinfo in "/proc/${upid}/fdinfo/"*; do
-				[ -r "$fdinfo" ] || continue
-				if grep -Eq '^link_type:[[:space:]]*tcx[[:space:]]*$' "$fdinfo" 2>/dev/null; then
-					if [ -z "$lan_ifidx" ] || grep -Eq "^ifindex:[[:space:]]*${lan_ifidx}[[:space:]]*$" "$fdinfo" 2>/dev/null; then
-						return 0
-					fi
-				fi
-			done
-		done
-		if command -v tc >/dev/null 2>&1; then
-			tc filter show dev "$dev" ingress 2>/dev/null | grep -Eq '(^|[^A-Za-z0-9_-])(uarf_tc_fastpath|uarf-ebpf)([^A-Za-z0-9_-]|$)' && return 0
-		fi
-		return 1
-	}
-
-	# Start fail-closed (per_packet_l3=$ipid_enabled) unless eBPF TCX is already verified attached;
-	# once procd spawns uarf-core, a short post-start reconciler verifies TCX and flips per_packet_l3=0
-	# (or keeps per_packet_l3=$ipid_enabled if TCX fails to attach so IPIDs never leak silently).
-	local per_packet_l3="$ipid_enabled"
-	if [ "$ebpf_offload" = "1" ] && [ -s "$UARF_EBPF_OBJ" ] && _cg_ebpf_is_attached "$lan_dev"; then
-		per_packet_l3="0"
+	local per_packet_l3="$ipid_enabled" syn_nfq=0
+	if [ "$tcpts_strip" = "1" ] || [ "$tcpwin_norm" = "1" ]; then
+		syn_nfq=1
+	fi
+	if [ "$ebpf_offload" = "1" ] && [ -s "$UARF_EBPF_OBJ" ] && cg_uarf_ebpf_attached "$lan_dev"; then
+		per_packet_l3=0
+		syn_nfq=0
 	fi
 
 	# 4. Atomic nftables ruleset FIRST so dynamic nftset sets exist before dnsmasq reloads
@@ -290,7 +283,7 @@ start_service() {
 		"$dns_hijack" "$dns_block_tcp53" "$ntp_hijack" "$block_quic" "$ipv6_guard" \
 		"$wan_pc_iface" "$wan_mb_iface" "$pc_ttl_thresh" "$ua_enabled" "$pc_q_spec" "$mb_q_spec" \
 		"$dhcp_classify" "$per_packet_l3" "$desync_inject" "$uarf_active" "$dpi_split" "$icmp_drop_low_ttl" "$desync_reorder" \
-		"$flow_offload_mode" "$flow_offload_min_bytes" "$dns_block_httpdns" "$ipv6_nat66" "$block_stun" "$nfq_fail_open" "$ipid_enabled" || return 1
+		"$flow_offload_mode" "$flow_offload_min_bytes" "$dns_block_httpdns" "$ipv6_nat66" "$block_stun" "$nfq_fail_open" "$ipid_enabled" "$syn_nfq" || return 1
 
 	# 5. DNS telemetry blocklist, AAAA/HTTPS filter, NTP server, campus DHCP DNS passthrough & nftset DPI split
 	cg_apply_dns_rules "$mode" "$dns_telemetry_block" "$dns_filter_aaaa" "$ntp_hijack" "$dpi_split" "$dns_campus_passthrough" "$wan_pc_iface" "$dns_upstream_mode" "$dns_block_httpdns" "$block_pcdn" "$ipv6_guard" "$ipv6_nat66" || return 1
@@ -329,7 +322,7 @@ start_service() {
 		fi
 		# Post-spawn eBPF TCX reconciler: procd starts uarf-core after start_service() returns;
 		# verify actual TCX attachment before relaxing per_packet_l3=0 (fail-closed if attachment fails).
-		if [ "$ebpf_offload" = "1" ] && [ -s "$UARF_EBPF_OBJ" ] && [ "$ipid_enabled" = "1" ]; then
+		if [ "$ebpf_offload" = "1" ] && [ -s "$UARF_EBPF_OBJ" ]; then
 			local rec_tok
 			rec_tok="$$.$(date +%s)"
 			printf '%s\n' "$rec_tok" > /tmp/campusguard/ebpf_verify.token
@@ -338,30 +331,21 @@ start_service() {
 				sleep 3
 				[ "$(cat /tmp/campusguard/ebpf_verify.token 2>/dev/null || true)" = "$rec_tok" ] || exit 0
 				[ "$(uci -q get campusguard.main.enabled 2>/dev/null || echo 0)" = "1" ] && [ -f /tmp/campusguard/active_mode ] || exit 0
-				local target_l3="$ipid_enabled"
-				local lan_ifidx="" upid fdinfo
-				[ -r "/sys/class/net/${lan_dev}/ifindex" ] && lan_ifidx="$(cat "/sys/class/net/${lan_dev}/ifindex" 2>/dev/null || true)"
-				for upid in $(pidof uarf-core 2>/dev/null || true); do
-					for fdinfo in "/proc/${upid}/fdinfo/"*; do
-						[ -r "$fdinfo" ] || continue
-						if grep -Eq '^link_type:[[:space:]]*tcx[[:space:]]*$' "$fdinfo" 2>/dev/null; then
-							if [ -z "$lan_ifidx" ] || grep -Eq "^ifindex:[[:space:]]*${lan_ifidx}[[:space:]]*$" "$fdinfo" 2>/dev/null; then
-								target_l3="0"
-								break 2
-							fi
-						fi
-					done
-				done
-				if [ "$target_l3" != "0" ] && command -v tc >/dev/null 2>&1; then
-					tc filter show dev "$lan_dev" ingress 2>/dev/null | grep -Eq '(^|[^A-Za-z0-9_-])(uarf_tc_fastpath|uarf-ebpf)([^A-Za-z0-9_-]|$)' && target_l3="0"
+				local target_l3="$ipid_enabled" target_syn=0
+				if [ "$tcpts_strip" = "1" ] || [ "$tcpwin_norm" = "1" ]; then
+					target_syn=1
 				fi
-				if [ "$target_l3" != "$per_packet_l3" ]; then
+				if cg_uarf_ebpf_attached "$lan_dev"; then
+					target_l3=0
+					target_syn=0
+				fi
+				if [ "$target_l3" != "$per_packet_l3" ] || [ "$target_syn" != "$syn_nfq" ]; then
 					cg_apply_nft_rules \
 						"$mode" "$ttl_enabled" "$ttl_value" "$tracert" "$dscp_zero" "$icmp_filter" \
 						"$dns_hijack" "$dns_block_tcp53" "$ntp_hijack" "$block_quic" "$ipv6_guard" \
 						"$wan_pc_iface" "$wan_mb_iface" "$pc_ttl_thresh" "$ua_enabled" "$pc_q_spec" "$mb_q_spec" \
 						"$dhcp_classify" "$target_l3" "$desync_inject" "$uarf_active" "$dpi_split" "$icmp_drop_low_ttl" "$desync_reorder" \
-						"$flow_offload_mode" "$flow_offload_min_bytes" "$dns_block_httpdns" "$ipv6_nat66" "$block_stun" "$nfq_fail_open" "$ipid_enabled"
+						"$flow_offload_mode" "$flow_offload_min_bytes" "$dns_block_httpdns" "$ipv6_nat66" "$block_stun" "$nfq_fail_open" "$ipid_enabled" "$target_syn"
 				fi
 			) </dev/null >/dev/null 2>&1 &
 		fi
@@ -378,8 +362,6 @@ start_service() {
 		procd_set_param respawn 3600 10 0
 		procd_close_instance
 	fi
-
-	printf '%s\n' "$mode" > /tmp/campusguard/active_mode
 
 	# Surgical conntrack invalidation: only flush the global conntrack table when global
 	# routing/disguise/offload topology changed; for per-client ban/route/QoS edits, flush
@@ -420,12 +402,13 @@ start_service() {
 			conntrack -D -d "$cip" >/dev/null 2>&1 || true
 		done
 	fi
-	mv -f "$cur_clients_tmp" /tmp/campusguard/clients.sig
+	mv -f "$cur_clients_tmp" /tmp/campusguard/clients.sig || return 1
+	printf '%s\n' "$mode" > /tmp/campusguard/active_mode
 }
 
 stop_service() {
 	cg_init_runtime || return 1
-	config_load campusguard
+	config_load campusguard || return 1
 	local enabled pc_table mb_table wan_pc_iface wan_mb_iface
 	config_get_bool enabled main enabled 0
 	config_get pc_table dual pc_table 1000
@@ -437,8 +420,9 @@ stop_service() {
 	cg_clear_ecm_http_denylist
 	cg_clear_policy_routes "$pc_table" "$mb_table"
 	cg_teardown_managed_dual_wan "$wan_mb_iface"
-	cg_clear_dns_rules
-	cg_restore_ipv6_policy
+	local stop_rc=0
+	cg_clear_dns_rules || stop_rc=1
+	cg_restore_ipv6_policy || stop_rc=1
 	# Only strip CampusGuard's WAN DHCP fingerprint & restore tcp_timestamps when
 	# CampusGuard is actually disabled (avoid bouncing WAN DHCP on a normal restart).
 	if [ "$enabled" != "1" ]; then
@@ -450,6 +434,7 @@ stop_service() {
 		sysctl -qw net.ipv4.tcp_timestamps=1 2>/dev/null || true
 	fi
 	rm -f /tmp/campusguard/active_mode /tmp/campusguard/global.sig /tmp/campusguard/clients.sig /tmp/campusguard/ecm_guard.token /tmp/campusguard/ebpf_verify.token
+	return "$stop_rc"
 }
 
 reload_service() {
@@ -458,4 +443,5 @@ reload_service() {
 
 service_triggers() {
 	procd_add_reload_trigger "campusguard"
+	procd_add_reload_trigger "campusqos"
 }

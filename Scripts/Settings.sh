@@ -97,9 +97,11 @@ cat > ./package/base-files/files/etc/uci-defaults/98-campuswrt-wifi <<EOF
 SSID='${SSID_SQ}'
 KEY='${WORD_SQ}'
 
+# Reject an unusable PSK before changing either the SSID or the radio.
+[ "\${#KEY}" -ge 8 ] || exit 0
 if [ -f /etc/config/router-tool ]; then
 	uci -q set router-tool.defaults.ssid="\$SSID"
-	[ "\${#KEY}" -ge 8 ] && uci -q set router-tool.defaults.key="\$KEY"
+	uci -q set router-tool.defaults.key="\$KEY"
 	uci -q commit router-tool
 fi
 
@@ -113,35 +115,27 @@ if [ -f /etc/config/wireless ] && [ ! -f /etc/campuswrt_wifi_initialized ]; then
 			cur_key="\$(uci -q get "wireless.@wifi-iface[\$idx].key" || true)"
 			# Only write factory default SSID/key on fresh stock OpenWrt/ImmortalWrt installs
 			# (never clobber customized Wi-Fi credentials during keep-settings sysupgrade).
-			case "\$cur_ssid" in
-				""|OpenWrt|OpenWrt-*|ImmortalWrt|ImmortalWrt-*|LEDE|LEDE-*)
-					uci -q set "wireless.@wifi-iface[\$idx].ssid=\$SSID"
-					if [ "\${#KEY}" -ge 8 ]; then
-						uci -q set "wireless.@wifi-iface[\$idx].encryption=psk2+ccmp"
-						uci -q set "wireless.@wifi-iface[\$idx].key=\$KEY"
-					fi
-					changed=1
-					;;
-				*)
-					if [ -z "\$cur_key" ] && { [ -z "\$cur_enc" ] || [ "\$cur_enc" = "none" ]; } && [ "\${#KEY}" -ge 8 ]; then
-						uci -q set "wireless.@wifi-iface[\$idx].encryption=psk2+ccmp"
-						uci -q set "wireless.@wifi-iface[\$idx].key=\$KEY"
-						changed=1
-					fi
-					;;
-			esac
+			if [ -z "\$cur_key" ] && { [ -z "\$cur_enc" ] || [ "\$cur_enc" = "none" ]; }; then
+				iface="wireless.@wifi-iface[\$idx]"
+				case "\$cur_ssid" in
+					""|OpenWrt|OpenWrt-*|ImmortalWrt|ImmortalWrt-*|LEDE|LEDE-*)
+						uci -q set "\$iface.ssid=\$SSID" || exit 1
+						;;
+				esac
+				uci -q set "\$iface.encryption=psk2+ccmp" || exit 1
+				uci -q set "\$iface.key=\$KEY" || exit 1
+				changed=1
+				radio="\$(uci -q get "\$iface.device" || true)"
+				if [ -n "\$radio" ] && [ "\$(uci -q get "wireless.\$radio.disabled")" = 1 ]; then
+					uci -q set "wireless.\$radio.disabled=0" || exit 1
+				fi
+			fi
 		fi
 		idx=\$((idx + 1))
 	done
-	idx=0
-	while uci -q get "wireless.@wifi-device[\$idx]" >/dev/null 2>&1; do
-		cur_dis="\$(uci -q get "wireless.@wifi-device[\$idx].disabled" || true)"
-		if [ "\$cur_dis" = "1" ] && [ "\$changed" -eq 1 ]; then
-			uci -q set "wireless.@wifi-device[\$idx].disabled=0"
-		fi
-		idx=\$((idx + 1))
-	done
-	[ "\$changed" -eq 1 ] && uci -q commit wireless
+	if [ "\$changed" -eq 1 ]; then
+		uci -q commit wireless || exit 1
+	fi
 	touch /etc/campuswrt_wifi_initialized
 fi
 exit 0

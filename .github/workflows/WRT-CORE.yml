@@ -270,13 +270,15 @@ jobs:
             # Ensure qcow2 & vmdk are always generated for x86 if missing
             if [[ "$WRT_TARGET" == "x86" ]]; then
               IMG_GZ=$(find ./bin/targets/x86/64/ -type f -name '*squashfs-combined-efi.img.gz' | head -n 1 || true)
-              if [ -n "$IMG_GZ" ]; then
+              QCOW2=$(find ./bin/targets/x86/64/ -type f -name '*.qcow2' -print -quit)
+              VMDK=$(find ./bin/targets/x86/64/ -type f -name '*.vmdk' -print -quit)
+              if [[ -n "$IMG_GZ" && ( -z "$QCOW2" || -z "$VMDK" ) ]]; then
                 TMP_RAW="$(mktemp ./upload/.campuswrt-x86-efi.XXXXXX)"
                 gzip -dc "$IMG_GZ" > "$TMP_RAW"
-                if ! find ./bin/targets/x86/64/ -type f -name '*.qcow2' | grep -q .; then
+                if [ -z "$QCOW2" ]; then
                   qemu-img convert -f raw -O qcow2 -c "$TMP_RAW" "./upload/campuswrt-x86-64-efi-${WRT_DATE}.qcow2"
                 fi
-                if ! find ./bin/targets/x86/64/ -type f -name '*.vmdk' | grep -q .; then
+                if [ -z "$VMDK" ]; then
                   qemu-img convert -f raw -O vmdk "$TMP_RAW" "./upload/campuswrt-x86-64-efi-${WRT_DATE}.vmdk"
                 fi
                 rm -f "$TMP_RAW"
@@ -307,11 +309,12 @@ jobs:
           path: ./wrt/upload/*
 
       - name: Run QEMU/KVM End-to-End Verification (x86_64)
+        id: x86-e2e
         if: ${{ !inputs.WRT_TEST && env.WRT_TARGET == 'x86' }}
         run: |
-          if [ ! -e /dev/kvm ]; then
-            echo "WARN: /dev/kvm not available on this runner; skipping KVM E2E suite"
-            exit 0
+          if [ ! -c /dev/kvm ] || ! sudo test -w /dev/kvm; then
+            echo "::error::KVM unavailable. Blocking unverified x86 publication."
+            exit 1
           fi
           sudo apt-get -yqq update
           sudo apt-get install -y --no-install-recommends \
@@ -325,7 +328,7 @@ jobs:
           sudo "$GITHUB_WORKSPACE/Scripts/test-x86-vm.sh" "$IMG_TEST"
 
       - name: Release Firmware
-        if: ${{ !inputs.WRT_TEST }}
+        if: ${{ !inputs.WRT_TEST && (env.WRT_TARGET != 'x86' || steps.x86-e2e.outcome == 'success') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -405,24 +408,25 @@ jobs:
       - name: Prune Older Cache Generations
         run: |
           set -euo pipefail
-          CURRENT_CACHE_KEYS=$(gh cache list --repo "$GH_REPO" --key "$WRT_CACHE_KEY" --ref "$GITHUB_REF" --limit 100 --json key --jq '.[].key')
-          CURRENT_CACHE_FOUND=0
-          while IFS= read -r CACHE_KEY; do
-            if [ "$CACHE_KEY" = "$WRT_CACHE_KEY" ]; then
-              CURRENT_CACHE_FOUND=1
+          [[ -n "$WRT_CACHE_PREFIX" && "$WRT_CACHE_KEY" == "$WRT_CACHE_PREFIX-"* ]] || exit 1
+          CACHES=$(gh cache list --repo "$GH_REPO" --key "$WRT_CACHE_PREFIX-" --ref "$GITHUB_REF" --limit 100 \
+            --json id,key,createdAt --jq '.[] | [.id, .key, .createdAt] | @tsv')
+          CURRENT_CREATED=""
+          while IFS=$'\t' read -r CACHE_ID CACHE_KEY CREATED; do
+            if [[ "$CACHE_KEY" == "$WRT_CACHE_KEY" ]]; then
+              CURRENT_CREATED="$CREATED"
               break
             fi
-          done <<< "$CURRENT_CACHE_KEYS"
-
-          if [ "$CURRENT_CACHE_FOUND" -ne 1 ]; then
-            echo "skip cache rollover: current cache is not available yet"
+          done <<< "$CACHES"
+          if [[ -z "$CURRENT_CREATED" ]]; then
+            echo "Skipping cache rollover until the replacement is available"
             exit 0
           fi
 
-          gh cache list --repo "$GH_REPO" --key "$WRT_CACHE_PREFIX-" --ref "$GITHUB_REF" --limit 100 --json id,key --jq '.[] | [.id, .key] | @tsv' |
-            while IFS=$'\t' read -r CACHE_ID CACHE_KEY; do
-              [ -n "$CACHE_ID" ] || continue
-              [ "$CACHE_KEY" = "$WRT_CACHE_KEY" ] && continue
-              gh cache delete "$CACHE_ID" --repo "$GH_REPO" ||
-                echo "warning: failed to delete cache $CACHE_ID ($CACHE_KEY)"
-            done
+          while IFS=$'\t' read -r CACHE_ID CACHE_KEY CREATED; do
+            [[ "$CACHE_KEY" == "$WRT_CACHE_PREFIX-"* && "$CACHE_KEY" != "$WRT_CACHE_KEY" ]] || continue
+            [[ "${CACHE_KEY#"$WRT_CACHE_PREFIX-"}" =~ ^[0-9a-f]{40}$ ]] || continue
+            [[ -n "$CREATED" && "$CREATED" < "$CURRENT_CREATED" ]] || continue
+            gh cache delete "$CACHE_ID" --repo "$GH_REPO" ||
+              echo "warning: failed to delete cache $CACHE_ID ($CACHE_KEY)"
+          done <<< "$CACHES"

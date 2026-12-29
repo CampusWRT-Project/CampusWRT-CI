@@ -43,6 +43,15 @@ function run_quiet(argv) {
 	return system(['/bin/sh', '-c', '"$@" >/dev/null 2>&1', '_', ...argv]);
 }
 
+function run_required(argv) {
+	if (run_quiet(argv) != 0)
+		die(`Failed to run ${argv[0]} ${argv[1]}`);
+}
+
+function commit_required(u, name) {
+	if (!u.commit(name)) die(`Cannot commit ${name}`);
+}
+
 // Publish credentials only after both the write and close have succeeded.
 function write_private_json(path, doc) {
 	const pid = match(readfile('/proc/self/stat') || '', /^(\d+)/)?.[1];
@@ -67,9 +76,12 @@ function read_mwan_stats() {
 	if (!raw) return {};
 	let d = null;
 	try { d = json(raw); } catch (e) { return {}; }
+	if (d?.enabled !== true || type(d.ts) != 'int') return {};
+	const age = time() - d.ts;
+	if (age < -15 || age > 15) return {};
 	const by_name = {};
 	for (let w in (d?.wans ?? [])) {
-		if (w?.name) by_name[w.name] = w;
+		if (w?.name && w.enabled !== false) by_name[w.name] = w;
 	}
 	return by_name;
 }
@@ -159,36 +171,35 @@ function start_weblogin_workers(cfg, lines) {
 			srun_ac_id: cfg.wl_srun_ac_id,
 			ua: l.role == 'wireless' ? AND_UA : WIN_UA
 		});
-		system(['/bin/sh', '-c',
+		if (system(['/bin/sh', '-c',
 			'/lib/campusauth/weblogin_runner.sh --md-env "$1" </dev/null >/dev/null 2>&1 1000>&- &',
 			'_', path
-		]);
+		]) != 0) die('Cannot start WebLogin worker');
 	}
 }
 
-function resolve_parent_dev(u_net, parent_iface, fallback_iface) {
+function resolve_parent_dev(u_net, net_dump, parent_iface, fallback_iface) {
 	let iface = parent_iface;
 	if (!iface || !u_net.get('network', iface)) {
 		if (fallback_iface && u_net.get('network', fallback_iface)) iface = fallback_iface;
 	}
 	const proto = u_net.get('network', iface, 'proto') || '';
-	const dump = read_netifd_dump();
 	if (proto == 'pppoe') {
 		let pdev = u_net.get('network', iface, 'device') || u_net.get('network', iface, 'ifname') || '';
 		if (!pdev || match(pdev, /^(pppoe-|md[wm]\d+)/))
-			pdev = dump[iface]?.device || 'eth1';
+			pdev = net_dump[iface]?.device || 'eth1';
 		if (match(pdev, /^md[wm]\d+$/)) pdev = 'eth1';
 		return pdev;
 	}
 	let dev = u_net.get('network', iface, 'device') || u_net.get('network', iface, 'ifname') || '';
 	if (!dev || match(dev, /^md[wm]\d+$/)) {
-		dev = dump[iface]?.l3_device || dump[iface]?.device || 'eth1';
+		dev = net_dump[iface]?.l3_device || net_dump[iface]?.device || 'eth1';
 	}
 	if (match(dev, /^md[wm]\d+$/)) dev = 'eth1';
 	return dev;
 }
 
-function discover_parent_ifaces(u_net, default_parent) {
+function discover_parent_ifaces(u_net, net_dump, default_parent) {
 	const seen = {};
 	const names = [];
 	const push_cand = (name) => {
@@ -231,7 +242,7 @@ function discover_parent_ifaces(u_net, default_parent) {
 
 	const out = [];
 	for (let nm in names) {
-		const dev = resolve_parent_dev(u_net, nm, default_parent);
+		const dev = resolve_parent_dev(u_net, net_dump, nm, default_parent);
 		const carrier = trim(readfile(`/sys/class/net/${dev}/carrier`) || '');
 		const oper = trim(readfile(`/sys/class/net/${dev}/operstate`) || '');
 		push(out, {
@@ -331,7 +342,7 @@ function load_multidial_config() {
 	};
 }
 
-function build_active_lines(cfg) {
+function build_active_lines(cfg, validate) {
 	const lines = [];
 	let slot = 0;
 
@@ -373,6 +384,8 @@ function build_active_lines(cfg) {
 		const rows = cfg.tabs[m] ?? [];
 		for (let r in rows) {
 			if (!r.enabled || !r.username || !r.password) continue;
+			if (validate && slot + (m == 'both' ? 2 : 1) > MAX_ACTIVE_LINES)
+				die(`Too many lines at ${m}_${r.idx} (maximum ${MAX_ACTIVE_LINES})`);
 			const eff_parent = (r.parent_iface && r.parent_iface != '') ? r.parent_iface : cfg.parent_iface;
 			if ((m == 'both' || m == 'wired') && slot < MAX_ACTIVE_LINES) {
 				const line_no = slot + 1;
@@ -429,15 +442,20 @@ function build_active_lines(cfg) {
 	return lines;
 }
 
-function sync_firewall_wan_zone(active_ifaces) {
+function firewall_wan_zone() {
 	const u = cursor();
 	u.load('firewall');
 	let wan_sid = null;
 	u.foreach('firewall', 'zone', (s) => {
 		if (s.name == 'wan') wan_sid = s['.name'];
 	});
-	if (!wan_sid) return;
+	if (!wan_sid) die('Missing firewall WAN zone');
+	return { u, wan_sid };
+}
 
+function sync_firewall_wan_zone(zone, active_ifaces) {
+	const u = zone.u;
+	const wan_sid = zone.wan_sid;
 	let cur = u.get('firewall', wan_sid, 'network');
 	let list = [];
 	if (type(cur) == 'array') list = cur;
@@ -452,7 +470,7 @@ function sync_firewall_wan_zone(active_ifaces) {
 		if (!(item in out)) push(out, item);
 	}
 	u.set('firewall', wan_sid, 'network', out);
-	u.commit('firewall');
+	commit_required(u, 'firewall');
 }
 
 function update_esurfing_json(enabled, lines) {
@@ -516,8 +534,8 @@ function sync_campusmwan(cfg, lines) {
 
 	if (!cfg.enabled || length(lines) == 0) {
 		u.set('campusmwan', 'main', 'enabled', '0');
-		u.commit('campusmwan');
-		run_quiet(['/etc/init.d/campusmwan', 'stop']);
+		commit_required(u, 'campusmwan');
+		run_required(['/etc/init.d/campusmwan', 'stop']);
 		return;
 	}
 
@@ -547,8 +565,8 @@ function sync_campusmwan(cfg, lines) {
 		u.set('campusmwan', l.iface, 'down_count', '8');
 		u.set('campusmwan', l.iface, 'up_count', '2');
 	}
-	u.commit('campusmwan');
-	run_quiet(['/etc/init.d/campusmwan', 'restart']);
+	commit_required(u, 'campusmwan');
+	run_required(['/etc/init.d/campusmwan', 'restart']);
 }
 
 function apply_multiwan_arp_sysctls() {
@@ -567,9 +585,9 @@ function ensure_campusguard_compatible() {
 	// CampusGuard dual_split overwrites skb->mark high bits and installs pref 100/101
 	// locking routing to 2 WANs; switch to single_pc so CampusMWAN owns N-WAN routing.
 	u_cg.set('campusguard', 'main', 'mode', 'single_pc');
-	u_cg.commit('campusguard');
+	commit_required(u_cg, 'campusguard');
 	if (stat('/etc/init.d/campusguard')) {
-		run_quiet(['/etc/init.d/campusguard', 'reload']);
+		run_required(['/etc/init.d/campusguard', 'reload']);
 	}
 	return true;
 }
@@ -577,14 +595,14 @@ function ensure_campusguard_compatible() {
 function wait_for_ifaces_ipv4(ifaces, max_secs) {
 	if (length(ifaces) == 0) return 0;
 	let ready = 0;
-	for (let step = 0; step < max_secs; step++) {
+	for (let step = 0; step <= max_secs; step++) {
+		if (step) run_quiet(['sleep', '1']);
 		const dump = read_netifd_dump();
 		ready = 0;
 		for (let name in ifaces) {
 			if ((dump[name]?.['ipv4-address']?.[0]?.address || '') != '') ready++;
 		}
 		if (ready >= length(ifaces)) break;
-		run_quiet(['sleep', '1']);
 	}
 	return ready;
 }
@@ -610,9 +628,8 @@ function save_prev_parent_state(u_net, used_parents) {
 		changed = true;
 	}
 	if (!changed) return;
-	run_quiet(['mkdir', '-p', '/etc/campusauth']);
-	writefile(state_path, sprintf('%J\n', state));
-	run_quiet(['chmod', '600', state_path]);
+	run_required(['mkdir', '-p', '/etc/campusauth']);
+	write_private_json(state_path, state);
 }
 
 function restore_prev_parent_state(u_net) {
@@ -629,20 +646,27 @@ function restore_prev_parent_state(u_net) {
 		if (vals.peerdns != '') u_net.set('network', p_if, 'peerdns', `${vals.peerdns}`);
 		else u_net.delete('network', p_if, 'peerdns');
 	}
-	unlink(state_path);
 	return true;
 }
 
 function apply_multidial_inner() {
 	const cfg = load_multidial_config();
-	const lines = cfg.enabled ? build_active_lines(cfg) : [];
+	const lines = cfg.enabled ? build_active_lines(cfg, true) : [];
 	const u_net = cursor();
 	u_net.load('network');
-	const parent_dev = resolve_parent_dev(u_net, cfg.parent_iface);
+	const net_dump = read_netifd_dump();
+	const parent_dev = resolve_parent_dev(u_net, net_dump, cfg.parent_iface);
 	const active_run = cfg.enabled && length(lines) > 0;
+	const zone = firewall_wan_zone();
 	let cg_mode_switched = false;
 
 	if (active_run) {
+		if (!u_net.get('network', cfg.parent_iface)) die('Missing parent interface');
+		if (!stat('/etc/init.d/campusmwan')) die('CampusMWAN is required for active multi-dial');
+		if (cfg.auth_proto == 'esurfing' && !stat('/etc/init.d/esurfingclient'))
+			die('ESurfingClient is not installed');
+		if (cfg.auth_proto == 'weblogin' && !stat('/lib/campusauth/weblogin_runner.sh'))
+			die('WebLogin runner is not installed');
 		// Prevent same-subnet macvlan ARP flux before interfaces even request DHCP
 		apply_multiwan_arp_sysctls();
 		cg_mode_switched = ensure_campusguard_compatible();
@@ -669,7 +693,7 @@ function apply_multidial_inner() {
 				? l.parent_iface
 				: cfg.parent_iface;
 			if (!(line_parent_if in used_parents)) push(used_parents, line_parent_if);
-			const line_parent_dev = resolve_parent_dev(u_net, line_parent_if, cfg.parent_iface);
+			const line_parent_dev = resolve_parent_dev(u_net, net_dump, line_parent_if, cfg.parent_iface);
 			const dev_sid = `dev_${l.iface}`;
 			const mac = derive_mac(line_parent_dev, l.role, l.role_byte, l.line_no, cfg.mac_oui_mode);
 
@@ -699,15 +723,13 @@ function apply_multidial_inner() {
 		}
 		// Persist pre-multidial parent WAN metric/peerdns once before overriding them.
 		save_prev_parent_state(u_net, used_parents);
-		// Deprioritize every unauthenticated physical parent WAN below authenticated md_*
-		// lines (metric 100+) so router-local NTP & probes exit an authenticated line,
-		// without clobbering existing >=200 custom metrics (e.g. wan2 metric 210).
+		// The 24 generated metrics span 100..330. Preserve higher custom fallbacks.
 		let p_idx = 0;
 		for (let p_if in used_parents) {
 			if (!u_net.get('network', p_if)) continue;
 			const cur_m = int(u_net.get('network', p_if, 'metric') || '0');
-			if (cur_m == 0 || cur_m < 200) {
-				u_net.set('network', p_if, 'metric', `${200 + p_idx * 10}`);
+			if (cur_m < 400) {
+				u_net.set('network', p_if, 'metric', `${400 + p_idx * 10}`);
 			}
 			u_net.set('network', p_if, 'peerdns', '0');
 			p_idx++;
@@ -718,18 +740,17 @@ function apply_multidial_inner() {
 			u_net.set('network', cfg.parent_iface, 'peerdns', '1');
 		}
 	}
-	u_net.commit('network');
+	commit_required(u_net, 'network');
+	if (!active_run) unlink('/etc/campusauth/multidial.prev_state');
 
 	// 2. Sync firewall wan zone
-	sync_firewall_wan_zone(active_ifaces);
+	sync_firewall_wan_zone(zone, active_ifaces);
 
 	// 3. Reload network, wait briefly for DHCP leases, then reload firewall so fw4
 	//    masquerade immediately binds every md_* l3_device (not just the first 1-2 lines).
-	run_quiet(['ubus', 'call', 'network', 'reload']);
-	if (active_run) {
-		wait_for_ifaces_ipv4(active_ifaces, 4);
-	}
-	if (stat('/etc/init.d/firewall')) run_quiet(['/etc/init.d/firewall', 'reload']);
+	run_required(['ubus', 'call', 'network', 'reload']);
+	const ready = wait_for_ifaces_ipv4(active_ifaces, 4);
+	run_required(['/etc/init.d/firewall', 'reload']);
 
 	// 4. Sync CampusMWAN first (installs ip rule fwmark <mark>/0xfc000000 -> table 1000+slot)
 	sync_campusmwan(cfg, lines);
@@ -739,21 +760,24 @@ function apply_multidial_inner() {
 		stop_weblogin_workers();
 		update_esurfing_json(true, lines);
 		if (stat('/etc/init.d/esurfingclient')) {
-			run_quiet(['/etc/init.d/esurfingclient', 'restart']);
+			run_required(['/etc/init.d/esurfingclient', 'restart']);
 		}
 	} else if (active_run && cfg.auth_proto == 'weblogin') {
 		update_esurfing_json(false, []);
-		if (stat('/etc/init.d/esurfingclient')) run_quiet(['/etc/init.d/esurfingclient', 'stop']);
+		if (stat('/etc/init.d/esurfingclient')) run_required(['/etc/init.d/esurfingclient', 'stop']);
 		start_weblogin_workers(cfg, lines);
 	} else {
 		// Disabled or pure DHCP-only multi-dial
 		stop_weblogin_workers();
 		update_esurfing_json(false, []);
-		if (stat('/etc/init.d/esurfingclient')) run_quiet(['/etc/init.d/esurfingclient', 'stop']);
+		if (stat('/etc/init.d/esurfingclient')) run_required(['/etc/init.d/esurfingclient', 'stop']);
 	}
 
 	return {
-		ok: true,
+		ok: ready == length(lines),
+		state: ready == length(lines) ? 'ready' : 'pending',
+		error: ready == length(lines) ? null : `Waiting for DHCP (${ready}/${length(lines)} ready)`,
+		ip_ready: ready,
 		enabled: cfg.enabled,
 		auth_proto: cfg.auth_proto,
 		mode: cfg.mode,
@@ -779,15 +803,32 @@ function with_lock(operation) {
 	return result;
 }
 
+function line_online(mw, line) {
+	return mw?.up === true && (!mw.dev || mw.dev == line.dev);
+}
+
+// Auth cards need only these counts. Skip netifd, /proc and the account response.
+function get_summary() {
+	const cfg = load_multidial_config();
+	const lines = cfg.enabled ? build_active_lines(cfg) : [];
+	const stats = read_mwan_stats();
+	let online = 0;
+	for (let l in lines) {
+		const mw = stats[l.iface];
+		if (line_online(mw, l)) online++;
+	}
+	return { summary: { total_lines: length(lines), mwan_online: online } };
+}
+
 function get_status() {
 	const cfg = load_multidial_config();
 	const u_net = cursor();
 	u_net.load('network');
-	const parent_dev = resolve_parent_dev(u_net, cfg.parent_iface);
-	const available_parents = discover_parent_ifaces(u_net, cfg.parent_iface);
+	const net_dump = read_netifd_dump();
+	const parent_dev = resolve_parent_dev(u_net, net_dump, cfg.parent_iface);
+	const available_parents = discover_parent_ifaces(u_net, net_dump, cfg.parent_iface);
 
 	const active_lines = cfg.enabled ? build_active_lines(cfg) : [];
-	const net_dump = read_netifd_dump();
 	const mwan_stats = read_mwan_stats();
 	const es_procs = (cfg.auth_proto == 'esurfing') ? read_esurfing_running_accounts() : {};
 	const wl_procs = (cfg.auth_proto == 'weblogin') ? read_weblogin_running_ifaces() : {};
@@ -811,7 +852,7 @@ function get_status() {
 			is_auth = has_ip;
 		}
 		const mw = mwan_stats[l.iface];
-		const is_online = (mw?.up == true);
+		const is_online = line_online(mw, l);
 
 		if (has_ip) ip_ready++;
 		if (is_auth) auth_running++;
@@ -821,7 +862,7 @@ function get_status() {
 		const line_parent_if = (l.parent_iface && u_net.get('network', l.parent_iface))
 			? l.parent_iface
 			: cfg.parent_iface;
-		const line_parent_dev = resolve_parent_dev(u_net, line_parent_if, cfg.parent_iface);
+		const line_parent_dev = resolve_parent_dev(u_net, net_dump, line_parent_if, cfg.parent_iface);
 		const item = {
 			role: l.role,
 			role_label: l.role_label,
@@ -892,24 +933,24 @@ function get_status() {
 function stop_multidial() {
 	stop_weblogin_workers();
 	update_esurfing_json(false, []);
-	if (stat('/etc/init.d/esurfingclient')) run_quiet(['/etc/init.d/esurfingclient', 'stop']);
-	if (stat('/etc/init.d/campusmwan')) run_quiet(['/etc/init.d/campusmwan', 'stop']);
+	if (stat('/etc/init.d/esurfingclient')) run_required(['/etc/init.d/esurfingclient', 'stop']);
+	if (stat('/etc/init.d/campusmwan')) run_required(['/etc/init.d/campusmwan', 'stop']);
 	const u_net = cursor();
 	u_net.load('network');
 	u_net.foreach('network', 'interface', (s) => {
-		if (match(s['.name'], /^md_[wm]\d+$/)) run_quiet(['ifdown', s['.name']]);
+		if (match(s['.name'], /^md_[wm]\d+$/)) run_required(['ifdown', s['.name']]);
 	});
 	return { ok: true };
 }
 
 const cmd = ARGV[0] || 'status';
-if (cmd == 'apply' || cmd == 'boot') {
-	print(sprintf('%J\n', with_lock(apply_multidial_inner)));
-} else if (cmd == 'stop') {
-	print(sprintf('%J\n', with_lock(stop_multidial)));
-} else if (cmd == 'status') {
-	print(sprintf('%J\n', get_status()));
+if (cmd == 'apply' || cmd == 'boot' || cmd == 'stop') {
+	const result = with_lock(cmd == 'stop' ? stop_multidial : apply_multidial_inner);
+	print(sprintf('%J\n', result));
+	if (!result.ok) exit(1);
+} else if (cmd == 'status' || cmd == 'summary') {
+	print(sprintf('%J\n', cmd == 'summary' ? get_summary() : get_status()));
 } else {
-	warn('Usage: multidial-ctl {status|apply|boot|stop}\n');
+	warn('Usage: multidial-ctl {status|summary|apply|boot|stop}\n');
 	exit(1);
 }

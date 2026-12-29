@@ -13,52 +13,60 @@ list_clients_json() {
 	network_get_device lan_dev lan
 	[ -n "$lan_dev" ] || lan_dev="br-lan"
 
-	local ips ip first=1
-	ips="$(
-		{
-			[ ! -f /tmp/dhcp.leases ] || awk '{print $3}' /tmp/dhcp.leases
-			[ ! -f /tmp/campusguard/dhcp_clients.tsv ] || cut -f1 /tmp/campusguard/dhcp_clients.tsv
-			ip -4 neigh show dev "$lan_dev" 2>/dev/null | awk '$NF != "FAILED" {print $1}'
-		} | grep -E '^[0-9.]+$' | sort -u
-	)"
-	printf '{"clients":['
-	for ip in $ips; do
-		cg_valid_ipv4 "$ip" || continue
-		local mac="" host="" vendor="" cls="unknown" state="lease"
-		if [ -f /tmp/campusguard/dhcp_clients.tsv ]; then
-			local line
-			line="$(awk -F '\t' -v ip="$ip" '$1 == ip {print; exit}' /tmp/campusguard/dhcp_clients.tsv)"
-			if [ -n "$line" ]; then
-				mac="$(printf '%s' "$line" | awk -F '\t' '{print $2}')"
-				host="$(printf '%s' "$line" | awk -F '\t' '{print $3}')"
-				vendor="$(printf '%s' "$line" | awk -F '\t' '{print $4}')"
-				cls="$(printf '%s' "$line" | awk -F '\t' '{print $5}')"
-			fi
-		fi
-		if [ -f /tmp/dhcp.leases ]; then
-			local lline
-			lline="$(awk -v ip="$ip" '$3 == ip {print; exit}' /tmp/dhcp.leases)"
-			if [ -n "$lline" ]; then
-				[ -z "$mac" ] && mac="$(printf '%s' "$lline" | awk '{print $2}')"
-				[ -z "$host" ] && host="$(printf '%s' "$lline" | awk '{print $4}')"
-			fi
-		fi
-		local nline
-		nline="$(ip -4 neigh show dev "$lan_dev" to "$ip" 2>/dev/null | head -n 1)"
-		if [ -n "$nline" ]; then
-			[ -z "$mac" ] && mac="$(printf '%s' "$nline" | awk '{for(i=1;i<=NF;i++) if($i=="lladdr") print $(i+1)}')"
-			state="$(printf '%s' "$nline" | awk '{print $NF}')"
-		fi
-		[ "$host" = "*" ] && host=""
-		[ -z "$cls" ] && cls="unknown"
+	ip -4 neigh show dev "$lan_dev" 2>/dev/null | ucode -e '
+		import { open, stdin } from "fs";
 
-		[ "$first" -eq 0 ] && printf ','
-		first=0
-		printf '{"ip":"%s","mac":"%s","hostname":"%s","vendor":"%s","detected":"%s","state":"%s"}' \
-			"$(cg_json_esc "$ip")" "$(cg_json_esc "$mac")" "$(cg_json_esc "$host")" \
-			"$(cg_json_esc "$vendor")" "$(cg_json_esc "$cls")" "$(cg_json_esc "$state")"
-	done
-	printf ']}\n'
+		const rows = {};
+		function client(ip) {
+			if (!ip || !match(ip, /^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){3}$/)) return null;
+			for (let octet in split(ip, "."))
+				if (+octet > 255) return null;
+			if (!rows[ip])
+				rows[ip] = { ip, mac: "", hostname: "", vendor: "", detected: "unknown", state: "lease" };
+			return rows[ip];
+		}
+		function scan(fp, source) {
+			if (!fp) return;
+			const seen = {};
+			let line;
+			while ((line = fp.read("line"))) {
+				const fields = source == "db" ? split(rtrim(line, "\n"), "\t") : split(trim(line), /\s+/);
+				const ip = fields[source == "lease" ? 2 : 0];
+				if (seen[ip]) continue;
+				const state = fields[length(fields) - 1];
+				if (source == "neigh" && state == "FAILED" && !rows[ip]) continue;
+				const c = client(ip);
+				if (!c) continue;
+				seen[ip] = true;
+				if (source == "db") {
+					c.mac = fields[1] || "";
+					c.hostname = fields[2] || "";
+					c.vendor = fields[3] || "";
+					c.detected = fields[4] || "unknown";
+				} else if (source == "lease") {
+					if (!c.mac) c.mac = fields[1] || "";
+					if (!c.hostname) c.hostname = fields[3] || "";
+				} else {
+					const pos = index(fields, "lladdr");
+					if (pos >= 0 && !c.mac) c.mac = fields[pos + 1] || "";
+					c.state = state;
+				}
+			}
+			fp.close();
+		}
+		scan(open("/tmp/campusguard/dhcp_clients.tsv"), "db");
+		scan(open("/tmp/dhcp.leases"), "lease");
+		scan(stdin, "neigh");
+		const clients = [];
+		for (let ip in sort(keys(rows))) {
+			const c = rows[ip];
+			if (c.hostname == "*") c.hostname = "";
+			for (let key in keys(c))
+				c[key] = replace(c[key], /[[:cntrl:]]/g, " ");
+			push(clients, c);
+		}
+		printf("%J\n", { clients });
+	'
 }
 
 run_diag_json() {

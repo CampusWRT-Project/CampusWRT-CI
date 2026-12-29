@@ -5,14 +5,14 @@
       "uci": [ "campusguard", "network", "dhcp" ],
       "ubus": {
         "luci.campusguard": [ "status", "capture", "live_audit", "diag", "clients" ],
-        "luci.campusguard.stats": [ "get" ]
+        "luci.campusguard.stats": [ "get", "summary" ]
       }
     },
     "write": {
       "uci": [ "campusguard" ],
       "ubus": {
         "luci.campusguard": [ "reload", "repair", "apply_wizard" ],
-        "luci.campusqos": [ "set_client" ]
+        "luci.campusqos": [ "set_client", "set_client_priority" ]
       }
     }
   }

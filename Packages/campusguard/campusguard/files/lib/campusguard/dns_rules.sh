@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# Runtime DNS telemetry blocklist, campus DHCP DNS passthrough & DoH/AAAA hygiene (writes only to /tmp)
+# Runtime DNS telemetry blocklist, campus DHCP DNS passthrough & DoH/AAAA hygiene
 
 . /lib/functions.sh
 . /lib/functions/network.sh
@@ -37,16 +37,16 @@ cg_apply_dns_rules() (
 	local block_pcdn="${10:-1}"
 	local ipv6_guard="${11:-1}"
 	local ipv6_nat66="${12:-0}"
-	local changed_dhcp=0
+	local changed_dhcp=0 changed_include=0
 	local changed_sys=0
 
-	local doh_tmp="" tmpf=""
+	local doh_tmp="" tmpf="" marker_tmp=""
 	lock /tmp/campusguard-dns.lock || exit 1
-	trap 'rm -f "$doh_tmp" "$tmpf"; lock -u /tmp/campusguard-dns.lock' EXIT
+	trap 'rm -f "$doh_tmp" "$tmpf" "$marker_tmp"; lock -u /tmp/campusguard-dns.lock' EXIT
 	mkdir -p /tmp/dnsmasq.d || exit 1
 
 	if [ "$(uci -q get dhcp.@dnsmasq[0].confdir)" != "/tmp/dnsmasq.d" ]; then
-		uci set dhcp.@dnsmasq[0].confdir='/tmp/dnsmasq.d'
+		uci set dhcp.@dnsmasq[0].confdir='/tmp/dnsmasq.d' || return 1
 		changed_dhcp=1
 	fi
 
@@ -57,12 +57,12 @@ cg_apply_dns_rules() (
 	local cur_aaaa cur_https
 	cur_aaaa="$(uci -q get dhcp.@dnsmasq[0].filter_aaaa)"
 	if [ "$cur_aaaa" != "$eff_filter_aaaa" ]; then
-		uci set "dhcp.@dnsmasq[0].filter_aaaa=${eff_filter_aaaa}"
+		uci set "dhcp.@dnsmasq[0].filter_aaaa=${eff_filter_aaaa}" || return 1
 		changed_dhcp=1
 	fi
 	cur_https="$(uci -q get dhcp.@dnsmasq[0].filter_https)"
 	if [ "$cur_https" != "0" ]; then
-		uci set dhcp.@dnsmasq[0].filter_https='0'
+		uci set dhcp.@dnsmasq[0].filter_https='0' || return 1
 		changed_dhcp=1
 	fi
 	# Clamp overly aggressive upstream ROM cache TTLs (e.g. 3600s) so rotated/dead CDN IPs do not stall apps for an hour
@@ -72,7 +72,7 @@ cg_apply_dns_rules() (
 		''|*[!0-9]*) ;;
 		*)
 			if [ "$cur_min_ttl" -gt 120 ]; then
-				uci set dhcp.@dnsmasq[0].min_cache_ttl='60'
+				uci set dhcp.@dnsmasq[0].min_cache_ttl='60' || return 1
 				changed_dhcp=1
 			fi
 			;;
@@ -82,7 +82,7 @@ cg_apply_dns_rules() (
 		''|*[!0-9]*) ;;
 		*)
 			if [ "$cur_stale_ttl" -gt 600 ]; then
-				uci set dhcp.@dnsmasq[0].use_stale_cache='300'
+				uci set dhcp.@dnsmasq[0].use_stale_cache='300' || return 1
 				changed_dhcp=1
 			fi
 			;;
@@ -94,7 +94,7 @@ cg_apply_dns_rules() (
 			/etc/init.d/https-dns-proxy disable >/dev/null 2>&1 || true
 		fi
 		if [ "$(uci -q get dhcp.@dnsmasq[0].noresolv)" != "0" ]; then
-			uci set dhcp.@dnsmasq[0].noresolv='0'
+			uci set dhcp.@dnsmasq[0].noresolv='0' || return 1
 			changed_dhcp=1
 		fi
 		local srv
@@ -207,14 +207,14 @@ EOF
 			local want_ports="5053" cur_servers srv_item
 			[ -n "$s_url" ] && want_ports="5053 5054"
 			if [ "$(uci -q get dhcp.@dnsmasq[0].noresolv)" != "1" ]; then
-				uci set dhcp.@dnsmasq[0].noresolv='1'
+				uci set dhcp.@dnsmasq[0].noresolv='1' || return 1
 				changed_dhcp=1
 			fi
 			cur_servers="$(uci -q get dhcp.@dnsmasq[0].server || true)"
 			for srv_item in $want_ports; do
 				local ep="127.0.0.1#${srv_item}"
 				if ! printf '%s\n' "$cur_servers" | grep -qw "$ep"; then
-					uci add_list "dhcp.@dnsmasq[0].server=${ep}"
+					uci add_list "dhcp.@dnsmasq[0].server=${ep}" || return 1
 					changed_dhcp=1
 				fi
 			done
@@ -376,17 +376,22 @@ nftset=/icloud.com/apple.com/miui.com/hicloud.com/heytapmobi.com/heytapmobile.co
 EOF
 			fi
 			if [ -f "$CG_CUSTOM_GAME_DOMAINS" ]; then
-				while IFS= read -r dom; do
-					dom="$(printf '%s' "$dom" | sed 's/#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//')"
-					[ -n "$dom" ] || continue
-					printf '%s' "$dom" | grep -qE '^[A-Za-z0-9.-]+$' || continue
-					echo "nftset=/${dom}/4#inet#campusguard#game_cdn_ips" >> "$tmpf"
-				done < "$CG_CUSTOM_GAME_DOMAINS"
+				awk '
+					{
+						sub(/#.*/, "")
+						sub(/^[[:space:]]+/, "")
+						sub(/[[:space:]]+$/, "")
+					}
+					/^[A-Za-z0-9.-]+$/ && length <= 253 {
+						print "nftset=/" $0 "/4#inet#campusguard#game_cdn_ips"
+					}
+				' "$CG_CUSTOM_GAME_DOMAINS" >> "$tmpf" || exit 1
 			fi
 
 			_cg_emit_uci_domain() {
 				local dom="$1" target="$2"
-				dom="$(printf '%s' "$dom" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+				dom="${dom#"${dom%%[![:space:]]*}"}"
+				dom="${dom%"${dom##*[![:space:]]}"}"
 				case "$dom" in ''|*[!A-Za-z0-9.-]*) return 0 ;; esac
 				printf 'nftset=/%s/4#inet#campusguard#%s\n' "$dom" "$target" >> "$tmpf"
 			}
@@ -432,7 +437,8 @@ EOF
 				done
 				_cg_emit_uci_campus_dom() {
 					local dom="$1" ip_item
-					dom="$(printf '%s' "$dom" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+					dom="${dom#"${dom%%[![:space:]]*}"}"
+					dom="${dom%"${dom##*[![:space:]]}"}"
 					case "$dom" in ''|*[!A-Za-z0-9.-]*) return 0 ;; esac
 					echo "rebind-domain-ok=/${dom}/" >> "$tmpf"
 					for ip_item in $valid_dns; do
@@ -449,23 +455,35 @@ EOF
 
 		if [ ! -f "$CG_DNS_CONF" ] || ! cmp -s "$tmpf" "$CG_DNS_CONF"; then
 			chmod 644 "$tmpf" && mv -f "$tmpf" "$CG_DNS_CONF" || exit 1
-			changed_dhcp=1
+			changed_include=1
 		else
 			rm -f "$tmpf"
 		fi
 	else
 		if [ -f "$CG_DNS_CONF" ]; then
-			rm -f "$CG_DNS_CONF"
-			changed_dhcp=1
+			rm -f "$CG_DNS_CONF" || exit 1
+			changed_include=1
 		fi
 	fi
 
 	if [ "$changed_dhcp" -eq 1 ]; then
-		uci commit dhcp
-		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+		uci commit dhcp || exit 1
 	fi
-	mkdir -p /etc/campusguard 2>/dev/null || true
-	printf '%s\n' "$dns_upstream_mode" > "$CG_DNS_MANAGED" 2>/dev/null || true
+	local managed_mode=""
+	[ ! -f "$CG_DNS_MANAGED" ] || read -r managed_mode < "$CG_DNS_MANAGED"
+	if [ "$managed_mode" != "$dns_upstream_mode" ]; then
+		mkdir -p /etc/campusguard || exit 1
+		marker_tmp="$(mktemp "${CG_DNS_MANAGED}.XXXXXX")" || exit 1
+		printf '%s\n' "$dns_upstream_mode" > "$marker_tmp" &&
+			mv -f "$marker_tmp" "$CG_DNS_MANAGED" || exit 1
+	fi
+	if [ "$changed_dhcp" -eq 1 ] || [ "$changed_include" -eq 1 ] || [ -f /tmp/campusguard/dns_restart_pending ]; then
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || {
+			: > /tmp/campusguard/dns_restart_pending
+			exit 1
+		}
+		rm -f /tmp/campusguard/dns_restart_pending
+	fi
 
 	# Enable local NTP server and strip default *.openwrt.pool.ntp.org fingerprint
 	if [ "$ntp_hijack" = "1" ]; then
@@ -486,22 +504,23 @@ EOF
 	fi
 
 	if [ "$changed_sys" -eq 1 ]; then
-		uci commit system
-		/etc/init.d/sysntpd restart >/dev/null 2>&1 || true
+		uci commit system || exit 1
+		/etc/init.d/sysntpd restart >/dev/null 2>&1 || exit 1
 	fi
 )
 
-cg_clear_dns_rules() {
-	local changed_dhcp=0
+cg_clear_dns_rules() (
+	local changed_dhcp=0 changed_include=0
 	local removed_doh=0
 	local was_managed=0
 
-	lock /tmp/campusguard-dns.lock || return 1
+	lock /tmp/campusguard-dns.lock || exit 1
+	trap 'lock -u /tmp/campusguard-dns.lock' EXIT
 	[ -f "$CG_DNS_MANAGED" ] && was_managed=1
 
 	if [ -f "$CG_DNS_CONF" ]; then
-		rm -f "$CG_DNS_CONF"
-		changed_dhcp=1
+		rm -f "$CG_DNS_CONF" || exit 1
+		changed_include=1
 	fi
 
 	# Restore dnsmasq upstream & AAAA resolution only if CampusGuard managed them
@@ -543,11 +562,11 @@ cg_clear_dns_rules() {
 		fi
 	fi
 
-	rm -f "$CG_DNS_MANAGED" 2>/dev/null || true
-
 	if [ "$changed_dhcp" -eq 1 ]; then
-		uci commit dhcp
-		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+		uci commit dhcp || exit 1
 	fi
-	lock -u /tmp/campusguard-dns.lock 2>/dev/null || true
-}
+	if [ "$changed_dhcp" -eq 1 ] || [ "$changed_include" -eq 1 ]; then
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || exit 1
+	fi
+	rm -f "$CG_DNS_MANAGED" /tmp/campusguard/dns_restart_pending
+)

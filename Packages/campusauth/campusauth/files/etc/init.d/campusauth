@@ -11,18 +11,31 @@ STOP=10
 . /lib/campusauth/netsched.sh
 
 start_service() {
-	ca_init_runtime
+	CA_START_RC=1
+	ca_start || return 1
+	CA_START_RC=0
+}
+
+# rc.common closes the procd service before this hook. Keep authentication
+# instances registered even if multi-dial is still waiting for addresses.
+service_started() {
+	[ "${CA_START_RC:-1}" = 0 ] || return 1
+	[ "$(uci -q get multidial.main.enabled)" = 1 ] || return 0
+	[ ! -f /tmp/campusauth/multidial.booted ] || return 0
+	/usr/bin/multidial-ctl boot </dev/null >/dev/null 2>&1 1000>&- || {
+		logger -t campusauth "Multi-dial boot failed or pending, will retry on next start"
+		return 1
+	}
+	: > /tmp/campusauth/multidial.booted
+}
+
+ca_start() {
+	ca_init_runtime || return 1
 	chmod 600 /etc/config/campusauth /etc/config/multidial /etc/config/wg_stun /etc/campusauth/dogcom.conf 2>/dev/null || true
-	config_load campusauth
+	config_load campusauth || return 1
 
 	# Sync cron schedules first (intentionally NOT cleared in stop_service so auto-ifdown keeps morning auto-ifup)
-	ca_apply_schedules
-
-	# Restore single-line multi-dial virtual interfaces once per boot/ifup cycle (avoid rebuild storm on reload)
-	if [ "$(uci -q get multidial.main.enabled 2>/dev/null)" = "1" ] && [ -x /usr/bin/multidial-ctl ] && [ ! -f /tmp/campusauth/multidial.booted ]; then
-		: > /tmp/campusauth/multidial.booted
-		/usr/bin/multidial-ctl boot </dev/null >/dev/null 2>&1 1000>&- &
-	fi
+	ca_apply_schedules || return 1
 
 	local en_mh en_mh2 en_me en_dr en_at en_es en_wl en_wl2 en_pr en_wd en_ps en_py
 	config_get_bool en_mh mentohust enabled 0

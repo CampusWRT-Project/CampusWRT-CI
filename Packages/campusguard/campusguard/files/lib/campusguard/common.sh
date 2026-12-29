@@ -28,3 +28,47 @@ cg_valid_mac() {
 cg_json_esc() {
 	printf '%s' "$1" | tr '[:cntrl:]' ' ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
 }
+
+# Only a UARF-owned TCX link on this device, or its named legacy classifier.
+cg_uarf_ebpf_attached() {
+	local dev="$1" idx="" pid
+	if [ -r "/sys/class/net/$dev/ifindex" ]; then
+		read -r idx < "/sys/class/net/$dev/ifindex"
+		for pid in $(pidof uarf-core 2>/dev/null); do
+			awk -v idx="$idx" '
+				FNR == 1 { tcx = iface = 0 }
+				$1 == "link_type:" && $2 == "tcx" { tcx = 1 }
+				$1 == "ifindex:" && idx > 0 && $2 == idx { iface = 1 }
+				tcx && iface { found = 1; exit }
+				END { exit !found }
+			' /proc/"$pid"/fdinfo/* 2>/dev/null && return 0
+		done
+	fi
+	tc filter show dev "$dev" ingress 2>/dev/null |
+		grep -Eq '(^|[^A-Za-z0-9_-])(uarf_tc_fastpath|uarf-ebpf)([^A-Za-z0-9_-]|$)'
+}
+
+# Keep empty TSV columns. The newest record for an address wins.
+cg_dhcp_sets() {
+	awk -F '\t' '
+		function valid(ip, oct, i) {
+			if (split(ip, oct, /[.]/) != 4) return 0
+			for (i = 1; i <= 4; i++)
+				if (oct[i] !~ /^[0-9]+$/ || oct[i] ~ /^0./ || oct[i]+0 > 255) return 0
+			return 1
+		}
+		NF >= 5 && valid($1) {
+			if (!($1 in cls)) order[++n] = $1
+			cls[$1] = $5
+		}
+		END {
+			for (i = 1; i <= n; i++) {
+				ip = order[i]
+				c = cls[ip]
+				if (c == "pc" || c == "mobile")
+					ips[c] = ips[c] (ips[c] ? ", " : "") ip
+			}
+			print ips["pc"] "|" ips["mobile"]
+		}
+	' "$1"
+}

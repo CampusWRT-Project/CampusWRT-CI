@@ -69,8 +69,12 @@ return view.extend({
 					E('button', {
 						'class': 'cbi-button cbi-button-positive',
 						'click': function() {
-							callAutoUp().then(function() {
-								ui.addNotification(null, E('p', _('已触发立即上线重拨与重认证。')), 'info');
+							return callAutoUp().then(function(result) {
+								if (!result || !result.ok) {
+									ui.addNotification(null, E('p', _('上线重拨未完成，请查看认证日志和多拨线路状态。')), 'warning');
+									return;
+								}
+								ui.addNotification(null, E('p', _('已完成 WAN 重拨和认证服务重启。')), 'info');
 							});
 						}
 					}, _('立即上线重拨')),

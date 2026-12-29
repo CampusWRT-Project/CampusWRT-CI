@@ -3,7 +3,7 @@
 # Scheduled / Manual Campus Network Reconnect & Re-Auth (auto_ifup equivalent)
 
 . /lib/campusauth/common.sh
-ca_init_runtime
+ca_init_runtime || exit 1
 LOG="/tmp/campusauth/watchdog.log"
 
 log_msg() {
@@ -11,17 +11,24 @@ log_msg() {
 }
 
 log_msg "Bringing up WAN interfaces and restarting campusauth"
+failed=0
 for iface in wan wan_mb wan2 wwan; do
 	if uci -q get "network.${iface}" >/dev/null 2>&1; then
-		ifup "$iface" >/dev/null 2>&1 || true
+		ifup "$iface" >/dev/null 2>&1 || failed=1
 	fi
 done
 
 sleep 2
-if [ "$(uci -q get multidial.main.enabled 2>/dev/null)" = "1" ] && [ -x /usr/bin/multidial-ctl ]; then
-	/usr/bin/multidial-ctl apply >/dev/null 2>&1 || true
-	: > /tmp/campusauth/multidial.booted
+if [ "$(uci -q get multidial.main.enabled 2>/dev/null)" = "1" ]; then
+	rm -f /tmp/campusauth/multidial.booted
+	/usr/bin/multidial-ctl apply >/dev/null 2>&1 &&
+		: > /tmp/campusauth/multidial.booted || failed=1
 fi
-/etc/init.d/campusauth restart >/dev/null 2>&1 || true
+/etc/init.d/campusauth restart >/dev/null 2>&1 || failed=1
+if [ "$failed" -ne 0 ]; then
+	rm -f /tmp/campusauth/multidial.booted
+	log_msg "WAN reconnect failed or pending"
+	exit 1
+fi
 log_msg "Completed scheduled/manual WAN reconnect"
 exit 0

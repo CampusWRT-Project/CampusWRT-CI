@@ -90,27 +90,14 @@ if [ "$INTERFACE" = "$wan_pc" ] || [ "$INTERFACE" = "$wan_mb" ]; then
 	lan_dev=""
 	network_get_device lan_dev lan
 	[ -n "$lan_dev" ] || lan_dev="br-lan"
-	lan_ifidx=""
-	[ -r "/sys/class/net/${lan_dev}/ifindex" ] && lan_ifidx="$(cat "/sys/class/net/${lan_dev}/ifindex" 2>/dev/null || true)"
 	per_packet_l3="$ipid_enabled"
-	if [ "$ebpf_offload" = "1" ] && [ -s /usr/lib/uarf/uarf-ebpf ]; then
-		uarf_pids="$(pidof uarf-core 2>/dev/null || true)"
-		if [ -n "$uarf_pids" ]; then
-			for upid in $uarf_pids; do
-				for fdinfo in "/proc/${upid}/fdinfo/"*; do
-					[ -r "$fdinfo" ] || continue
-					if grep -Eq '^link_type:[[:space:]]*tcx[[:space:]]*$' "$fdinfo" 2>/dev/null; then
-						if [ -z "$lan_ifidx" ] || grep -Eq "^ifindex:[[:space:]]*${lan_ifidx}[[:space:]]*$" "$fdinfo" 2>/dev/null; then
-							per_packet_l3="0"
-							break 2
-						fi
-					fi
-				done
-			done
-			if [ "$per_packet_l3" != "0" ] && command -v tc >/dev/null 2>&1; then
-				tc filter show dev "$lan_dev" ingress 2>/dev/null | grep -qiE 'uarf_tc_fastpath|uarf-ebpf|bpf' && per_packet_l3="0"
-			fi
-		fi
+	syn_nfq=0
+	if [ "$tcpts_strip" = "1" ] || [ "$tcpwin_norm" = "1" ]; then
+		syn_nfq=1
+	fi
+	if [ "$ebpf_offload" = "1" ] && [ -s /usr/lib/uarf/uarf-ebpf ] && cg_uarf_ebpf_attached "$lan_dev"; then
+		per_packet_l3=0
+		syn_nfq=0
 	fi
 
 	if [ -d /sys/module/ecm ]; then
@@ -122,7 +109,7 @@ if [ "$INTERFACE" = "$wan_pc" ] || [ "$INTERFACE" = "$wan_mb" ]; then
 		"$dns_hijack" "$dns_block_tcp53" "$ntp_hijack" "$block_quic" "$ipv6_guard" \
 		"$wan_pc" "$wan_mb" "$pc_ttl_thresh" "$ua_enabled" "$pc_q_spec" "$mb_q_spec" \
 		"$dhcp_classify" "$per_packet_l3" "$desync_inject" "$uarf_active" "$dpi_split" "$icmp_drop_low_ttl" "$desync_reorder" \
-		"$flow_offload_mode" "$flow_offload_min_bytes" "$dns_block_httpdns" "$ipv6_nat66" "$block_stun" "$nfq_fail_open" "$ipid_enabled" || exit 1
+		"$flow_offload_mode" "$flow_offload_min_bytes" "$dns_block_httpdns" "$ipv6_nat66" "$block_stun" "$nfq_fail_open" "$ipid_enabled" "$syn_nfq" || exit 1
 
 	# Sync school DHCP-assigned DNS into dnsmasq rules if WAN DNS changed (no-op via cmp -s when unchanged)
 	cg_apply_dns_rules "$mode" "$dns_telemetry_block" "$dns_filter_aaaa" "$ntp_hijack" "$dpi_split" "$dns_campus_passthrough" "$wan_pc" "$dns_upstream_mode" "$dns_block_httpdns" "$block_pcdn" "$ipv6_guard" "$ipv6_nat66" || exit 1
