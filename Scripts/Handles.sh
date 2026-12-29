@@ -426,8 +426,16 @@ MACVLAN_KPATCH="$PATCHES_DIR/kernel/990-net-macvlan-fill-forward-path.patch"
 if [ -f "$MACVLAN_KPATCH" ]; then
 	for HACK_DIR in ./target/linux/generic/hack-6.*; do
 		[ -d "$HACK_DIR" ] || continue
-		echo "=== Installing generic macvlan flowtable patch into $HACK_DIR ==="
-		tr -d '\r' < "$MACVLAN_KPATCH" > "$HACK_DIR/990-net-macvlan-fill-forward-path.patch"
+		KVER="${HACK_DIR##*hack-}"
+		if grep -rq 'nf_flow_upper_stats_add' \
+			"./target/linux/generic/pending-${KVER}" \
+			"./target/linux/generic/backport-${KVER}" \
+			"$HACK_DIR" 2>/dev/null; then
+			echo "=== Installing generic macvlan flowtable patch into $HACK_DIR ==="
+			tr -d '\r' < "$MACVLAN_KPATCH" > "$HACK_DIR/990-net-macvlan-fill-forward-path.patch"
+		else
+			echo "=== Skipping generic macvlan flowtable patch for $HACK_DIR (requires 6.18+ nf_flow_table_path/upper_stats) ==="
+		fi
 	done
 fi
 

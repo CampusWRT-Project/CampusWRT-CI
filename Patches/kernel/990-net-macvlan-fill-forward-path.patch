@@ -1,5 +1,5 @@
 From: CampusWRT <campuswrt@local>
-Subject: [PATCH] net: macvlan: implement ndo_fill_forward_path for flowtable offload
+Subject: [PATCH] net: macvlan: implement ndo_fill_forward_path and flowtable stats
 
 Implement .ndo_fill_forward_path on macvlan devices so Linux netfilter
 flowtables (nf_flow_table) can traverse macvlan upper interfaces down to
@@ -9,25 +9,25 @@ dev_addr as info->h_source and recording the macvlan in upper_ifidx[].
 This allows both hardware flowtable offload drivers (such as Qualcomm
 PPE and MediaTek Filogic PPE) and software flowtables to accelerate
 single-line multi-dial macvlan WAN links without breaking per-macvlan
-MAC identity or local bridge-mode macvlan-to-macvlan traffic.
+MAC identity, container netns isolation, or local bridge-mode traffic.
 
-- Exclude macvtap / custom rtnl_link_ops, detached devices, and
-  MACVLAN_MODE_SOURCE links (which require software source-MAC filtering).
+- Exclude macvtap / custom rtnl_link_ops, cross-netns macvlans, detached
+  devices, and MACVLAN_MODE_SOURCE links (which require software
+  source-MAC filtering).
 - In MACVLAN_MODE_BRIDGE, skip offload when ctx->daddr matches a sibling
   macvlan on the same port so local inter-macvlan traffic stays in software.
 - In nf_flow_table_path.c, preserve the macvlan upper as outdev for pure
   software FLOW_OFFLOAD_XMIT_NEIGH flowtables so egress frames keep the
   macvlan's own source MAC instead of inheriting lowerdev->dev_addr.
+- In nf_flow_table_ip.c, credit macvlan->pcpu_stats in
+  nf_flow_upper_stats_add() so software flowtables and XMIT_DIRECT
+  software fallbacks keep macvlan RX/TX counters accurate.
 
 Signed-off-by: CampusWRT <campuswrt@local>
 ---
- drivers/net/macvlan.c              | 37 +++++++++++++++++++++++++++++++++++++
- net/netfilter/nf_flow_table_path.c |  8 ++++++++
- 2 files changed, 45 insertions(+)
-
 --- a/drivers/net/macvlan.c
 +++ b/drivers/net/macvlan.c
-@@ -1172,6 +1172,42 @@ static int macvlan_dev_get_iflink(const
+@@ -1172,6 +1172,45 @@ static int macvlan_dev_get_iflink(const
  	return READ_ONCE(vlan->lowerdev->ifindex);
  }
  
@@ -39,8 +39,11 @@ Signed-off-by: CampusWRT <campuswrt@local>
 +	const struct macvlan_dev *vlan = netdev_priv(ctx->dev);
 +	const struct net_device *lowerdev = READ_ONCE(vlan->lowerdev);
 +
-+	/* Exclude macvtap / custom link ops and detached or source-filtered links. */
++	/* Exclude macvtap / custom link ops, cross-netns, detached, or
++	 * source-filtered links.
++	 */
 +	if (ctx->dev->rtnl_link_ops != &macvlan_link_ops || !lowerdev ||
++	    !net_eq(dev_net(ctx->dev), dev_net(lowerdev)) ||
 +	    vlan->mode == MACVLAN_MODE_SOURCE)
 +		return -EOPNOTSUPP;
 +
@@ -70,7 +73,7 @@ Signed-off-by: CampusWRT <campuswrt@local>
  static const struct ethtool_ops macvlan_ethtool_ops = {
  	.get_link		= ethtool_op_get_link,
  	.get_link_ksettings	= macvlan_ethtool_get_link_ksettings,
-@@ -1203,6 +1239,7 @@ static const struct net_device_ops macvl
+@@ -1203,6 +1242,7 @@ static const struct net_device_ops macvl
  	.ndo_netpoll_cleanup	= macvlan_dev_netpoll_cleanup,
  #endif
  	.ndo_get_iflink		= macvlan_dev_get_iflink,
@@ -78,13 +81,49 @@ Signed-off-by: CampusWRT <campuswrt@local>
  	.ndo_features_check	= passthru_features_check,
  	.ndo_hwtstamp_get	= macvlan_hwtstamp_get,
  	.ndo_hwtstamp_set	= macvlan_hwtstamp_set,
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -9,6 +9,7 @@
+ #include <linux/netdevice.h>
+ #include <linux/if_ether.h>
+ #include <linux/if_bridge.h>
++#include <linux/if_macvlan.h>
+ #include <net/gso.h>
+ #include <net/ip.h>
+ #include <net/ipv6.h>
+@@ -436,6 +437,26 @@ static void nf_flow_upper_stats_add(stru
+ 			else
+ 				vlan_dev_sw_netstats_tx_add(dev, 1, n);
+ 			vlan_hlen += VLAN_HLEN;
++		} else if (netif_is_macvlan(dev)) {
++#if IS_ENABLED(CONFIG_MACVLAN)
++			struct macvlan_dev *vlan = netdev_priv(dev);
++
++			if (vlan->pcpu_stats) {
++				struct vlan_pcpu_stats *s =
++					this_cpu_ptr(vlan->pcpu_stats);
++
++				u64_stats_update_begin(&s->syncp);
++				if (rx) {
++					u64_stats_inc(&s->rx_packets);
++					u64_stats_add(&s->rx_bytes,
++						      n + ETH_HLEN);
++				} else {
++					u64_stats_inc(&s->tx_packets);
++					u64_stats_add(&s->tx_bytes, n);
++				}
++				u64_stats_update_end(&s->syncp);
++			}
++#endif
+ 		} else if (dev->pcpu_stat_type == NETDEV_PCPU_STAT_TSTATS) {
+ 			if (rx)
+ 				dev_sw_netstats_rx_add(dev, n);
 --- a/net/netfilter/nf_flow_table_path.c
 +++ b/net/netfilter/nf_flow_table_path.c
-@@ -228,6 +228,14 @@ static int nft_dev_path_info(const struc
- 	if (nf_flowtable_hw_offload(flowtable) &&
+@@ -229,6 +229,14 @@ static int nft_dev_path_info(const struc
  	    nft_is_valid_ether_device(info->indev))
  		info->xmit_type = FLOW_OFFLOAD_XMIT_DIRECT;
-+
+ 
 +	/* Pure software flowtables transmit via FLOW_OFFLOAD_XMIT_NEIGH without an
 +	 * explicit source MAC override; keep the macvlan upper as outdev so egress
 +	 * packets preserve the macvlan's own MAC address instead of lowerdev's.
@@ -92,6 +131,7 @@ Signed-off-by: CampusWRT <campuswrt@local>
 +	if (info->xmit_type == FLOW_OFFLOAD_XMIT_NEIGH &&
 +	    stack->num_paths > 0 && netif_is_macvlan(stack->path[0].dev))
 +		info->outdev = stack->path[0].dev;
- 
++
  	return 0;
  }
+ 

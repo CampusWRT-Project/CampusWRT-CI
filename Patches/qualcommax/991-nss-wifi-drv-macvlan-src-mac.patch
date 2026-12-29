@@ -1,5 +1,5 @@
 From: CampusWRT <campuswrt@local>
-Subject: [PATCH] nss-wifi-drv: enable SRC_MAC override for routed macvlan flows
+Subject: [PATCH] nss-wifi-drv: support routed macvlan SRC_MAC, MTU, PPPoE and stats
 
 When a routed Wi-Fi flow exits a physical NSS-armed Ethernet port through
 an upper interface with a distinct MAC address (such as a single-line
@@ -13,20 +13,75 @@ transmitted offloaded Wi-Fi frames using the underlying physical port's
 base MAC instead of the macvlan's MAC, causing campus/ISP IP-MAC binding
 (e.g. Ruijie/Dr.COM) to drop offloaded Wi-Fi flows.
 
-Fix this by:
-- Enabling NSS_SRC_MAC_FLOW_VALID / NSS_SRC_MAC_RETURN_VALID on routed
+Fix and harden macvlan handling in nss_flow.c:
+- Enable NSS_SRC_MAC_FLOW_VALID / NSS_SRC_MAC_RETURN_VALID on routed
   non-PPPoE flows whenever a non-Wi-Fi physical NSS port's egress smac
   differs from the port's base dev_addr (while keeping DSA service_tag
   behavior unchanged).
-- Checking smac changes unconditionally on routed flow refreshes in
-  nss_flow_replace() so MAC updates on macvlan uppers trigger rule
-  reinstallation.
+- Track each direction's macvlan upper ifindex from tuple->upper_ifidx[],
+  clamp d->mtu to the macvlan's MTU, and check macvlan/smac changes
+  unconditionally on routed refreshes in nss_flow_replace().
+- Match local MAC in nss_flow_pppoe_ref() so multi-dial PPPoE-over-macvlan
+  sessions on the same physical port and BRAS never collide.
+- Credit NSS firmware sync deltas to macvlan->pcpu_stats so Wi-Fi NSS
+  offloaded traffic is reflected accurately in mdw*/mdm* interface stats.
 
 Signed-off-by: CampusWRT <campuswrt@local>
 ---
 --- a/package/qca-nss/nss-wifi-drv/src/nss_flow.c
 +++ b/package/qca-nss/nss-wifi-drv/src/nss_flow.c
-@@ -1204,13 +1204,53 @@ static_assert(NSS_IPV4_CR_BUFFER_ALLOC_FAIL_ERROR ==
+@@ -27,6 +27,7 @@
+ #include <linux/if_arp.h>
+ #include <linux/if_bridge.h>
+ #include <linux/if_vlan.h>
++#include <linux/if_macvlan.h>
+ #include <linux/hashtable.h>
+ #include <linux/jhash.h>
+ #include <linux/mutex.h>
+@@ -68,6 +69,7 @@ struct nss_flow_dir {
+ 	u8 mac[ETH_ALEN];	/* Ethernet destination of this direction */
+ 	u8 smac[ETH_ALEN];
+ 	int ifindex;		/* the device this direction arrives on */
++	int macvlan_ifindex;	/* macvlan upper above ifindex, if any */
+ 	int ifnum;
+ 	u32 mtu;
+ 	u32 service_tag;	/* private bidirectional VLAN on a DSA conduit */
+@@ -840,6 +842,24 @@ static int nss_flow_take_dir(struct nss_core *core, struct nss_flow_entry *e,
+ 					  meta.key->ingress_ifindex);
+ 	}
+ 
++	{
++		const struct flow_offload *flow = nss_flow_of(f->cookie);
++		const struct flow_offload_tuple *tuple = &flow->tuplehash[dir].tuple;
++
++		rcu_read_lock();
++		for (i = 0; i < tuple->num_uppers && i < NF_FLOW_TABLE_UPPER_MAX; i++) {
++			struct net_device *mdev =
++				dev_get_by_index_rcu(&init_net, tuple->upper_ifidx[i]);
++
++			if (mdev && netif_is_macvlan(mdev)) {
++				d->macvlan_ifindex = mdev->ifindex;
++				d->mtu = min_t(u32, d->mtu, mdev->mtu);
++				break;
++			}
++		}
++		rcu_read_unlock();
++	}
++
+ 	flow_action_for_each(i, act, &rule->action) {
+ 		switch (act->id) {
+ 		case FLOW_ACTION_MANGLE:
+@@ -992,7 +1012,8 @@ static struct nss_flow_pppoe *nss_flow_pppoe_ref(struct nss_core *core, u16 sid,
+ 			continue;
+ 		}
+ 		if (p->sid == sid && p->port == port && p->vlan_tag == tag &&
+-		    ether_addr_equal(p->server, server)) {
++		    ether_addr_equal(p->server, server) &&
++		    ether_addr_equal(p->local, local)) {
+ 			p->ref++;
+ 			return p;
+ 		}
+@@ -1204,13 +1225,53 @@ static_assert(NSS_IPV4_CR_BUFFER_ALLOC_FAIL_ERROR ==
  
  /* The firmware's source MAC fields follow the connection sides: a
   * packet going back to the flow side uses the flow side's source MAC.
@@ -85,7 +140,7 @@ Signed-off-by: CampusWRT <campuswrt@local>
  }
  
  static int nss_flow_send_v4(struct nss_core *core, struct nss_flow_entry *e,
-@@ -1278,12 +1318,9 @@ static int nss_flow_send_v4(struct nss_core *core, struct nss_flow_entry *e,
+@@ -1278,12 +1339,9 @@ static int nss_flow_send_v4(struct nss_core *core, struct nss_flow_entry *e,
  	c->valid_flags = NSS_IPV4_RULE_CREATE_CONN_VALID |
  			 NSS_IPV4_RULE_CREATE_QOS_VALID |
  			 NSS_IPV4_RULE_CREATE_NEXTHOP_VALID;
@@ -100,7 +155,7 @@ Signed-off-by: CampusWRT <campuswrt@local>
  	if (x.vlan[0] != NSS_FLOW_VLAN_NONE || x.vlan[1] != NSS_FLOW_VLAN_NONE) {
  		c->vlan_primary_rule.ingress_vlan_tag = x.vlan[0];
  		c->vlan_primary_rule.egress_vlan_tag = x.vlan[1];
-@@ -1397,12 +1434,9 @@ static int nss_flow_send_v6(struct nss_core *core, struct nss_flow_entry *e,
+@@ -1397,12 +1455,9 @@ static int nss_flow_send_v6(struct nss_core *core, struct nss_flow_entry *e,
  	c->valid_flags = NSS_IPV6_RULE_CREATE_CONN_VALID |
  			 NSS_IPV6_RULE_CREATE_QOS_VALID |
  			 NSS_IPV6_RULE_CREATE_NEXTHOP_VALID;
@@ -115,12 +170,81 @@ Signed-off-by: CampusWRT <campuswrt@local>
  	if (x.vlan[0] != NSS_FLOW_VLAN_NONE || x.vlan[1] != NSS_FLOW_VLAN_NONE) {
  		c->vlan_primary_rule.ingress_vlan_tag = x.vlan[0];
  		c->vlan_primary_rule.egress_vlan_tag = x.vlan[1];
-@@ -1764,7 +1798,7 @@ static int nss_flow_replace(struct nss_core *core, struct flow_cls_offload *f)
+@@ -1764,7 +1819,8 @@ static int nss_flow_replace(struct nss_core *core, struct flow_cls_offload *f)
  		    old.vid == e->dir[dir].vid &&
  		    old.vtpid == e->dir[dir].vtpid &&
  		    old.service_tag == e->dir[dir].service_tag &&
 -		    (e->bridged || !locked || ether_addr_equal(old.smac, e->dir[dir].smac)))
++		    old.macvlan_ifindex == e->dir[dir].macvlan_ifindex &&
 +		    (e->bridged || ether_addr_equal(old.smac, e->dir[dir].smac)))
  			return 0;
  		ret = nss_flow_withdraw(core, e);
  		if (ret) {
+@@ -1863,18 +1919,61 @@ static bool nss_flow_is_v6(const struct nss_flow_entry *e,
+ /* Firmware reports RX deltas from each direction's ingress. The tuple
+  * index lock protects the entry through both sweep and terminal syncs.
+  */
++static void nss_flow_macvlan_add(int ifindex, bool rx, u32 pkts, u32 bytes)
++{
++#if IS_ENABLED(CONFIG_MACVLAN)
++	struct net_device *dev;
++
++	if (!ifindex || !pkts)
++		return;
++
++	rcu_read_lock();
++	dev = dev_get_by_index_rcu(&init_net, ifindex);
++	if (dev && netif_is_macvlan(dev)) {
++		struct macvlan_dev *vlan = netdev_priv(dev);
++
++		if (vlan->pcpu_stats) {
++			struct vlan_pcpu_stats *s =
++				this_cpu_ptr(vlan->pcpu_stats);
++			u64 l2_bytes = (u64)bytes + (u64)pkts * ETH_HLEN;
++
++			u64_stats_update_begin(&s->syncp);
++			u64_stats_add(rx ? &s->rx_packets : &s->tx_packets,
++				      pkts);
++			u64_stats_add(rx ? &s->rx_bytes : &s->tx_bytes,
++				      l2_bytes);
++			u64_stats_update_end(&s->syncp);
++		}
++	}
++	rcu_read_unlock();
++#endif
++}
++
+ static void nss_flow_sync_account(const struct nss_flow_entry *e,
+ 				  u32 orig_pkts, u32 orig_bytes,
+ 				  u32 reply_pkts, u32 reply_bytes)
+ {
++	int orig_mv = e->dir[FLOW_OFFLOAD_DIR_ORIGINAL].macvlan_ifindex;
++	int reply_mv = e->dir[FLOW_OFFLOAD_DIR_REPLY].macvlan_ifindex;
++
+ 	lockdep_assert_held(&nss_flow_sync_lock);
+ 
+-	if (!e->ct)
+-		return;
+-	if (orig_pkts)
+-		nf_ct_acct_add(e->ct, IP_CT_DIR_ORIGINAL, orig_pkts, orig_bytes);
+-	if (reply_pkts)
+-		nf_ct_acct_add(e->ct, IP_CT_DIR_REPLY, reply_pkts, reply_bytes);
++	if (e->ct) {
++		if (orig_pkts)
++			nf_ct_acct_add(e->ct, IP_CT_DIR_ORIGINAL, orig_pkts,
++				       orig_bytes);
++		if (reply_pkts)
++			nf_ct_acct_add(e->ct, IP_CT_DIR_REPLY, reply_pkts,
++				       reply_bytes);
++	}
++	if (orig_mv) {
++		nss_flow_macvlan_add(orig_mv, true, orig_pkts, orig_bytes);
++		nss_flow_macvlan_add(orig_mv, false, reply_pkts, reply_bytes);
++	}
++	if (reply_mv) {
++		nss_flow_macvlan_add(reply_mv, false, orig_pkts, orig_bytes);
++		nss_flow_macvlan_add(reply_mv, true, reply_pkts, reply_bytes);
++	}
+ }
+ 
+ /* A firmware sync marks its connection recently used if
