@@ -16,28 +16,22 @@ _cg_save_orig_ipv6() {
 	[ -f "$CG_IPV6_BACKUP" ] && return 0
 	[ -f "$CG_IPV6_BACKUP_LEGACY" ] && return 0
 	mkdir -p /etc/campusguard 2>/dev/null || true
-	local cur_ra cur_d6 cur_ndp cur_radef cur_ip6cls
-	cur_ra="$(uci -q get dhcp.lan.ra || echo server)"
-	cur_d6="$(uci -q get dhcp.lan.dhcpv6 || echo server)"
+	local cur_ra cur_d6 cur_ndp cur_radef cur_ip6cls cur_ula
+	cur_ra="$(uci -q get dhcp.lan.ra || true)"
+	cur_d6="$(uci -q get dhcp.lan.dhcpv6 || true)"
 	cur_ndp="$(uci -q get dhcp.lan.ndp || true)"
 	cur_radef="$(uci -q get dhcp.lan.ra_default || true)"
 	cur_ip6cls="$(uci -q get network.lan.ip6class || true)"
-	# Upgrade safety: older versions stored ipv6_orig.env in /tmp (wiped on reboot),
-	# leaving dhcp.lan.ra='disabled' & dhcpv6='disabled' persisted. Avoid poisoning
-	# the new persistent backup with CampusGuard's own disabled state.
-	if [ "$cur_ra" = "disabled" ] && [ "$cur_d6" = "disabled" ]; then
-		cur_ra="server"
-		cur_d6="server"
-	fi
+	cur_ula="$(uci -q get network.globals.ula_prefix || true)"
 	# The backup must be readable by the same strict parser during rollback.
-	case "$cur_ra$cur_d6$cur_ndp$cur_radef$cur_ip6cls" in
+	case "$cur_ra$cur_d6$cur_ndp$cur_radef$cur_ip6cls$cur_ula" in
 		*[!A-Za-z0-9_:.@/[:blank:]-]*) return 1 ;;
 	esac
 	local tmp target
 	for target in "$CG_IPV6_BACKUP" "$CG_IPV6_BACKUP_LEGACY"; do
 		tmp="$(mktemp "${target}.XXXXXX" 2>/dev/null)" || continue
-		if printf "ORIG_RA='%s'\nORIG_DHCPV6='%s'\nORIG_NDP='%s'\nORIG_RA_DEF='%s'\nORIG_IP6CLASS='%s'\n" \
-			"$cur_ra" "$cur_d6" "$cur_ndp" "$cur_radef" "$cur_ip6cls" > "$tmp" &&
+		if printf "BACKUP_VER='2'\nORIG_RA='%s'\nORIG_DHCPV6='%s'\nORIG_NDP='%s'\nORIG_RA_DEF='%s'\nORIG_IP6CLASS='%s'\nORIG_ULA='%s'\n" \
+			"$cur_ra" "$cur_d6" "$cur_ndp" "$cur_radef" "$cur_ip6cls" "$cur_ula" > "$tmp" &&
 		   mv -f "$tmp" "$target"; then
 			return 0
 		fi
@@ -51,6 +45,10 @@ cg_apply_ipv6_policy() {
 	local ipv6_nat66="${2:-0}"
 	local wan_pc_iface="${3:-wan}"
 
+	if [ "$ipv6_guard" = 0 ] && [ "$ipv6_nat66" = 0 ]; then
+		cg_restore_ipv6_policy
+		return $?
+	fi
 	_cg_save_orig_ipv6 || return 1
 
 	local dhcp_changed=0 net_changed=0
@@ -66,16 +64,20 @@ cg_apply_ipv6_policy() {
 		# Strict IPv4-only leak guard: stop advertising IPv6 on LAN so phones do not stall
 		# trying IPv6 first or obtain multiple global SLAAC addresses.
 		if [ "$cur_ra" != "disabled" ]; then
-			uci -q set dhcp.lan.ra='disabled' && dhcp_changed=1
+			uci -q set dhcp.lan.ra='disabled' || return 1
+			dhcp_changed=1
 		fi
 		if [ "$cur_d6" != "disabled" ]; then
-			uci -q set dhcp.lan.dhcpv6='disabled' && dhcp_changed=1
+			uci -q set dhcp.lan.dhcpv6='disabled' || return 1
+			dhcp_changed=1
 		fi
 		if [ -n "$cur_ndp" ] && [ "$cur_ndp" != "disabled" ]; then
-			uci -q set dhcp.lan.ndp='disabled' && dhcp_changed=1
+			uci -q set dhcp.lan.ndp='disabled' || return 1
+			dhcp_changed=1
 		fi
 		if [ -n "$cur_radef" ]; then
-			uci -q delete dhcp.lan.ra_default && dhcp_changed=1
+			uci -q delete dhcp.lan.ra_default || return 1
+			dhcp_changed=1
 		fi
 	elif [ "$ipv6_nat66" = "1" ]; then
 		# Single-Terminal NAT66 Disguise:
@@ -84,23 +86,29 @@ cg_apply_ipv6_policy() {
 		# 2) Advertise router as default IPv6 gateway (ra_default=1) so clients route IPv6 via NAT66;
 		# 3) Enable forwarding + WAN accept_ra=2 so router retains upstream SLAAC default route.
 		if [ -z "$cur_ula" ]; then
-			uci -q set network.globals.ula_prefix='fd00:ca10::/48' && net_changed=1
+			uci -q set network.globals.ula_prefix='fd00:ca10::/48' || return 1
+			net_changed=1
 		fi
 		if [ "$cur_ip6cls" != "local" ]; then
-			uci -q delete network.lan.ip6class 2>/dev/null || true
-			uci -q add_list network.lan.ip6class='local' && net_changed=1
+			[ -z "$cur_ip6cls" ] || uci -q delete network.lan.ip6class || return 1
+			uci -q add_list network.lan.ip6class='local' || return 1
+			net_changed=1
 		fi
 		if [ "$cur_ra" != "server" ]; then
-			uci -q set dhcp.lan.ra='server' && dhcp_changed=1
+			uci -q set dhcp.lan.ra='server' || return 1
+			dhcp_changed=1
 		fi
 		if [ "$cur_d6" != "server" ]; then
-			uci -q set dhcp.lan.dhcpv6='server' && dhcp_changed=1
+			uci -q set dhcp.lan.dhcpv6='server' || return 1
+			dhcp_changed=1
 		fi
 		if [ "$cur_radef" != "1" ]; then
-			uci -q set dhcp.lan.ra_default='1' && dhcp_changed=1
+			uci -q set dhcp.lan.ra_default='1' || return 1
+			dhcp_changed=1
 		fi
 		if [ -n "$cur_ndp" ] && [ "$cur_ndp" != "disabled" ]; then
-			uci -q set dhcp.lan.ndp='disabled' && dhcp_changed=1
+			uci -q set dhcp.lan.ndp='disabled' || return 1
+			dhcp_changed=1
 		fi
 
 		sysctl -qw net.ipv6.conf.all.forwarding=1 2>/dev/null || true
@@ -117,11 +125,20 @@ cg_apply_ipv6_policy() {
 
 	if [ "$net_changed" -eq 1 ]; then
 		uci commit network || return 1
-		ubus call network reload >/dev/null 2>&1 || true
+		ubus call network reload >/dev/null 2>&1 || return 1
 	fi
 	if [ "$dhcp_changed" -eq 1 ]; then
 		uci commit dhcp || return 1
-		[ -x /etc/init.d/odhcpd ] && /etc/init.d/odhcpd reload >/dev/null 2>&1 || true
+		[ ! -x /etc/init.d/odhcpd ] || /etc/init.d/odhcpd reload >/dev/null 2>&1 || return 1
+	fi
+}
+
+_cg_restore_option() {
+	[ "$(uci -q get "$1")" != "$2" ] || return 0
+	if [ -n "$2" ]; then
+		uci -q set "$1=$2"
+	else
+		uci -q delete "$1"
 	fi
 }
 
@@ -136,12 +153,14 @@ cg_restore_ipv6_policy() {
 	fi
 	local ORIG_RA="server" ORIG_DHCPV6="server" ORIG_NDP="" ORIG_RA_DEF="" ORIG_IP6CLASS=""
 	# Read the existing backup format as data, including pre-upgrade files.
-	local key value seen=""
+	local key value seen="" BACKUP_VER="" ORIG_ULA=""
 	while IFS='=' read -r key value; do
 		case "$value" in \'*\') value="${value#\'}"; value="${value%\'}" ;; *) return 1 ;; esac
 		case "$value" in *[!A-Za-z0-9_:.@/[:blank:]-]*) return 1 ;; esac
 		seen="${seen} $key"
 		case "$key" in
+			BACKUP_VER) [ "$value" = 2 ] || return 1; BACKUP_VER="$value" ;;
+			ORIG_ULA) ORIG_ULA="$value" ;;
 			ORIG_RA) ORIG_RA="$value" ;;
 			ORIG_DHCPV6) ORIG_DHCPV6="$value" ;;
 			ORIG_NDP) ORIG_NDP="$value" ;;
@@ -150,46 +169,34 @@ cg_restore_ipv6_policy() {
 			*) return 1 ;;
 		esac
 	done < "$backup_file" || return 1
-	[ "$seen" = " ORIG_RA ORIG_DHCPV6 ORIG_NDP ORIG_RA_DEF ORIG_IP6CLASS" ] || return 1
+	case "$seen" in
+		" ORIG_RA ORIG_DHCPV6 ORIG_NDP ORIG_RA_DEF ORIG_IP6CLASS"|" BACKUP_VER ORIG_RA ORIG_DHCPV6 ORIG_NDP ORIG_RA_DEF ORIG_IP6CLASS ORIG_ULA") ;;
+		*) return 1 ;;
+	esac
 	# Guard against poisoned legacy /tmp backup saved after an earlier reboot
-	if [ "$ORIG_RA" = "disabled" ] && [ "$ORIG_DHCPV6" = "disabled" ]; then
+	if [ -z "$BACKUP_VER" ] && [ "$ORIG_RA" = "disabled" ] && [ "$ORIG_DHCPV6" = "disabled" ]; then
 		ORIG_RA="server"
 		ORIG_DHCPV6="server"
 	fi
 
-	local dhcp_changed=0 net_changed=0
-	if [ "$(uci -q get dhcp.lan.ra || true)" != "$ORIG_RA" ]; then
-		[ -n "$ORIG_RA" ] && uci -q set "dhcp.lan.ra=${ORIG_RA}" || uci -q delete dhcp.lan.ra
-		dhcp_changed=1
-	fi
-	if [ "$(uci -q get dhcp.lan.dhcpv6 || true)" != "$ORIG_DHCPV6" ]; then
-		[ -n "$ORIG_DHCPV6" ] && uci -q set "dhcp.lan.dhcpv6=${ORIG_DHCPV6}" || uci -q delete dhcp.lan.dhcpv6
-		dhcp_changed=1
-	fi
-	if [ "$(uci -q get dhcp.lan.ndp || true)" != "$ORIG_NDP" ]; then
-		[ -n "$ORIG_NDP" ] && uci -q set "dhcp.lan.ndp=${ORIG_NDP}" || uci -q delete dhcp.lan.ndp
-		dhcp_changed=1
-	fi
-	if [ "$(uci -q get dhcp.lan.ra_default || true)" != "$ORIG_RA_DEF" ]; then
-		[ -n "$ORIG_RA_DEF" ] && uci -q set "dhcp.lan.ra_default=${ORIG_RA_DEF}" || uci -q delete dhcp.lan.ra_default
-		dhcp_changed=1
-	fi
+	_cg_restore_option dhcp.lan.ra "$ORIG_RA" || return 1
+	_cg_restore_option dhcp.lan.dhcpv6 "$ORIG_DHCPV6" || return 1
+	_cg_restore_option dhcp.lan.ndp "$ORIG_NDP" || return 1
+	_cg_restore_option dhcp.lan.ra_default "$ORIG_RA_DEF" || return 1
+	[ -z "$BACKUP_VER" ] || _cg_restore_option network.globals.ula_prefix "$ORIG_ULA" || return 1
 	if [ "$(uci -q get network.lan.ip6class || true)" != "$ORIG_IP6CLASS" ]; then
-		uci -q delete network.lan.ip6class 2>/dev/null || true
+		if uci -q get network.lan.ip6class >/dev/null; then
+			uci -q delete network.lan.ip6class || return 1
+		fi
 		local cls
 		for cls in $ORIG_IP6CLASS; do
-			uci -q add_list "network.lan.ip6class=${cls}"
+			uci -q add_list "network.lan.ip6class=${cls}" || return 1
 		done
-		net_changed=1
 	fi
 
-	if [ "$net_changed" -eq 1 ]; then
-		uci commit network || return 1
-		ubus call network reload >/dev/null 2>&1 || true
-	fi
-	if [ "$dhcp_changed" -eq 1 ]; then
-		uci commit dhcp || return 1
-		[ -x /etc/init.d/odhcpd ] && /etc/init.d/odhcpd reload >/dev/null 2>&1 || true
-	fi
+	# Retry reloads even after a previous attempt committed successfully.
+	uci commit network && uci commit dhcp || return 1
+	ubus call network reload >/dev/null 2>&1 || return 1
+	[ ! -x /etc/init.d/odhcpd ] || /etc/init.d/odhcpd reload >/dev/null 2>&1 || return 1
 	rm -f "$CG_IPV6_BACKUP" "$CG_IPV6_BACKUP_LEGACY"
 }

@@ -17,10 +17,27 @@ cg_ensure_pc_hostname() {
 	printf '%s' "$h"
 }
 
+cg_save_dhcp_options() {
+	local file="/etc/campusguard/dhcp_orig_${1}.env" tmp key value
+	case "$1" in ''|*[!A-Za-z0-9_]*) return 1 ;; esac
+	[ -f "$file" ] && return 0
+	mkdir -p /etc/campusguard || return 1
+	tmp="$(mktemp "$file.XXXXXX")" || return 1
+	for key in hostname vendorid reqopts defaultreqopts classlessroute sendclientid; do
+		value="$(uci -q get "network.$1.$key" || true)"
+		case "$value" in *[[:cntrl:]]*) rm -f "$tmp"; return 1 ;; esac
+		printf '%s=%s\n' "$key" "$value" >> "$tmp" || { rm -f "$tmp"; return 1; }
+	done
+	mv "$tmp" "$file"
+}
+
 cg_apply_dhcp_profile() {
 	local iface="$1"
 	local profile="$2"
 	local proto changed=0
+	local file="/etc/campusguard/dhcp_orig_${iface}.env" key value
+	case "$iface" in ''|*[!A-Za-z0-9_]*) return 1 ;; esac
+	case "$profile" in windows|android|none) ;; *) return 1 ;; esac
 
 	proto="$(uci -q get "network.${iface}.proto")"
 	[ "$proto" = "dhcp" ] || return 0
@@ -43,6 +60,7 @@ cg_apply_dhcp_profile() {
 			if [ "$cur_vid" != "$tgt_vid" ] || [ "$cur_host" != "$tgt_host" ] || \
 			   [ "$cur_def" != "0" ] || [ "$cur_cr" != "0" ] || \
 			   [ "$cur_req" != "$tgt_req" ] || [ "$cur_cid" != "hardware" ]; then
+				cg_save_dhcp_options "$iface" || return 1
 				uci set "network.${iface}.hostname=${tgt_host}"
 				uci set "network.${iface}.vendorid=${tgt_vid}"
 				uci set "network.${iface}.sendclientid=hardware"
@@ -62,6 +80,7 @@ cg_apply_dhcp_profile() {
 			if [ "$cur_vid" != "$tgt_vid" ] || [ "$cur_host" != "$tgt_host" ] || \
 			   [ "$cur_def" != "0" ] || [ "$cur_cr" != "0" ] || \
 			   [ "$cur_req" != "$tgt_req" ] || [ "$cur_cid" != "hardware" ]; then
+				cg_save_dhcp_options "$iface" || return 1
 				uci set "network.${iface}.hostname=${tgt_host}"
 				uci set "network.${iface}.vendorid=${tgt_vid}"
 				uci set "network.${iface}.sendclientid=hardware"
@@ -71,21 +90,34 @@ cg_apply_dhcp_profile() {
 				changed=1
 			fi
 			;;
-		none|*)
-			if [ -n "$cur_vid" ] || [ -n "$cur_req" ] || [ "$cur_def" = "0" ] || [ "$cur_cr" = "0" ] || [ -n "$cur_host" ]; then
-				uci -q delete "network.${iface}.hostname"
-				uci -q delete "network.${iface}.vendorid"
-				uci -q delete "network.${iface}.reqopts"
-				uci -q delete "network.${iface}.defaultreqopts"
-				uci -q delete "network.${iface}.classlessroute"
-				uci -q delete "network.${iface}.sendclientid"
-				changed=1
+		none)
+			# Without a snapshot, only remove a recognizable legacy profile.
+			if [ ! -f "$file" ]; then
+				[ "$cur_cid" = hardware ] || return 0
+				case "$cur_vid" in 'MSFT 5.0'|android-dhcp-16) ;; *) return 0 ;; esac
 			fi
+			for key in hostname vendorid reqopts defaultreqopts classlessroute sendclientid; do
+				value=""
+				if [ -f "$file" ]; then
+					value="$(grep "^$key=" "$file")" || return 1
+					value="${value#*=}"
+				fi
+				if [ -n "$value" ]; then
+					uci set "network.$iface.$key=$value" || return 1
+				elif uci -q get "network.$iface.$key" >/dev/null; then
+					uci -q delete "network.$iface.$key" || return 1
+				fi
+				changed=1
+			done
 			;;
+		*) return 1 ;;
 	esac
 
 	if [ "$changed" -eq 1 ]; then
-		uci commit network
-		( exec 1000>&-; ifup "$iface" ) </dev/null >/dev/null 2>&1 &
+		uci commit network || return 1
+		[ "$profile" != none ] || rm -f "$file" || return 1
+		if [ "$(uci -q get "network.$iface.disabled")" != 1 ]; then
+			( exec 1000>&-; ifup "$iface" ) </dev/null >/dev/null 2>&1 &
+		fi
 	fi
 }

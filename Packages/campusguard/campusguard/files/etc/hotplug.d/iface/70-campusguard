@@ -3,7 +3,8 @@
 # Refresh CampusGuard dual-WAN policy routes & nftables whenever WAN changes state
 # without triggering a recursive uarf-core restart storm.
 
-[ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || exit 0
+case "$ACTION" in ifup|ifupdate|ifdown) ;; *) exit 0 ;; esac
+grep -qF paused_full /tmp/campusauth/portalrelay.state 2>/dev/null && exit 0
 
 enabled="$(uci -q get campusguard.main.enabled)"
 [ "$enabled" = "1" ] || exit 0
@@ -17,13 +18,14 @@ if [ "$INTERFACE" = "$wan_pc" ] || [ "$INTERFACE" = "$wan_mb" ]; then
 	cg_init_runtime || exit 1
 	lock /tmp/campusguard-hotplug.lock || exit 1
 	trap 'lock -u /tmp/campusguard-hotplug.lock 2>/dev/null || true' EXIT
+	grep -qF paused_full /tmp/campusauth/portalrelay.state 2>/dev/null && exit 0
 
 	if [ "$mode" = "dual_split" ] && [ "$(uci -q get campusmwan.main.enabled 2>/dev/null || echo 0)" != "1" ]; then
 		. /lib/campusguard/dual_wan.sh
 		pc_table="$(uci -q get campusguard.dual.pc_table || echo 1000)"
 		mb_table="$(uci -q get campusguard.dual.mb_table || echo 1001)"
 		failover_policy="$(uci -q get campusguard.dual.failover_policy || echo fallback)"
-		cg_refresh_policy_routes "$wan_pc" "$wan_mb" "$pc_table" "$mb_table" "$failover_policy"
+		cg_refresh_policy_routes "$wan_pc" "$wan_mb" "$pc_table" "$mb_table" "$failover_policy" || exit 1
 	fi
 
 	# Refresh nftables ruleset & WAN DHCP DNS passthrough in-place with resolved WAN devices
@@ -101,7 +103,7 @@ if [ "$INTERFACE" = "$wan_pc" ] || [ "$INTERFACE" = "$wan_mb" ]; then
 	fi
 
 	if [ -d /sys/module/ecm ]; then
-		cg_enforce_flow_offload_safety "$flow_offload_mode" "$ttl_enabled" "$ipid_enabled" "$ua_enabled"
+		cg_enforce_flow_offload_safety "$flow_offload_mode" "$ttl_enabled" "$ipid_enabled" "$ua_enabled" || exit 1
 	fi
 
 	cg_apply_nft_rules \
@@ -115,9 +117,7 @@ if [ "$INTERFACE" = "$wan_pc" ] || [ "$INTERFACE" = "$wan_mb" ]; then
 	cg_apply_dns_rules "$mode" "$dns_telemetry_block" "$dns_filter_aaaa" "$ntp_hijack" "$dpi_split" "$dns_campus_passthrough" "$wan_pc" "$dns_upstream_mode" "$dns_block_httpdns" "$block_pcdn" "$ipv6_guard" "$ipv6_nat66" || exit 1
 
 	# Only start/reload full service if uarf-core is not running yet (e.g. WAN came up late on boot)
-	if ! pidof uarf-core >/dev/null 2>&1; then
+	if [ "$uarf_active" = "1" ] && ! pidof uarf-core >/dev/null 2>&1; then
 		/etc/init.d/campusguard start >/dev/null 2>&1 &
 	fi
-
-	lock -u /tmp/campusguard-hotplug.lock
 fi

@@ -1,0 +1,6 @@
+/etc/campusguard/custom_game_domains.list
+/etc/campusguard/portal-custom.sh
+/etc/campusguard/ipv6_orig.env
+/etc/campusguard/dns_managed
+/etc/campusguard/dns_orig_servers
+/etc/campusguard/.migrated_v1

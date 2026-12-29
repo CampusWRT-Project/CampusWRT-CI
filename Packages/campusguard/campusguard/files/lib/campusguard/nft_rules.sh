@@ -13,8 +13,8 @@ CG_DHCP_DB="/tmp/campusguard/dhcp_clients.tsv"
 CG_ECM_HTTP_PORTS="80 8080 8000 8888"
 
 cg_apply_ecm_http_denylist() {
-	[ -w /proc/sys/net/ecm/tcp_denied_ports ] || return 0
-	printf 'add %s\n' "$CG_ECM_HTTP_PORTS" > /proc/sys/net/ecm/tcp_denied_ports 2>/dev/null || true
+	[ -w /proc/sys/net/ecm/tcp_denied_ports ] || return 1
+	printf 'add %s\n' "$CG_ECM_HTTP_PORTS" > /proc/sys/net/ecm/tcp_denied_ports 2>/dev/null || return 1
 	[ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && \
 		printf '1\n' > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
 }
@@ -23,6 +23,32 @@ cg_clear_ecm_http_denylist() {
 	[ -w /proc/sys/net/ecm/tcp_denied_ports ] || return 0
 	printf 'del %s\n' "$CG_ECM_HTTP_PORTS" > /proc/sys/net/ecm/tcp_denied_ports 2>/dev/null || true
 }
+
+_cg_ecm_allowed() (
+	[ "$1" = selective_hw ] && [ "$2" != 1 ] && [ "$3" != 1 ] && [ "${dscp_zero:-1}" != 1 ] || exit 1
+	local qos_global_active=0 rate_limited_elems="" dl ul
+	_check_limit() {
+		local en down up priority
+		config_get_bool en "$1" enabled 1
+		[ "$en" = 1 ] || return 0
+		config_get down "$1" dl_kbps 0
+		config_get up "$1" ul_kbps 0
+		config_get priority "$1" priority normal
+		[ "$down:$up:$priority" = "0:0:normal" ] || rate_limited_elems=1
+	}
+	config_load campusguard || exit 1
+	config_foreach _check_limit client
+	if [ "$(uci -q get campusqos.main.enabled)" = 1 ]; then
+		config_load campusqos || exit 1
+		config_get_bool qos_global_active main autorate 0
+		config_get dl main dl_mbps 0
+		config_get ul main ul_mbps 0
+		case "$dl" in 0|0.0) ;; *) qos_global_active=1 ;; esac
+		case "$ul" in 0|0.0) ;; *) qos_global_active=1 ;; esac
+		config_foreach _check_limit client
+	fi
+	[ "$qos_global_active" != 1 ] && [ -z "$rate_limited_elems" ]
+)
 
 cg_enforce_flow_offload_safety() {
 	local mode="${1:-strict}"
@@ -72,21 +98,28 @@ cg_enforce_flow_offload_safety() {
 	#   net.ecm.tcp_denied_ports so uarf-core still rewrites HTTP User-Agent on host.
 	# - Otherwise (strict mode or TTL/IPID enabled), stop ECM fail-closed so raw L3 headers
 	#   never bypass anti-detection rules.
-	if [ "$mode" = "selective_hw" ] && [ "$ttl_enabled" != "1" ] && [ "$ipid_enabled" != "1" ]; then
-		if [ "$ua_enabled" = "1" ]; then
-			cg_apply_ecm_http_denylist
-		else
+	if _cg_ecm_allowed "$mode" "$ttl_enabled" "$ipid_enabled"; then
+		if [ "$ua_enabled" != "1" ]; then
 			cg_clear_ecm_http_denylist
+			return 0
 		fi
-	elif [ -x /etc/init.d/qca-nss-ecm ]; then
-		/etc/init.d/qca-nss-ecm stop >/dev/null 2>&1 || true
+		[ -d /sys/module/ecm ] || return 0
+		cg_apply_ecm_http_denylist && return 0
+		logger -t campusguard "ECM denylist failed; disabling ECM"
+	fi
+	if [ -x /etc/init.d/qca-nss-ecm ]; then
+		/etc/init.d/qca-nss-ecm stop >/dev/null 2>&1 || return 1
+	elif [ -d /sys/module/ecm ]; then
+		return 1
 	fi
 }
 
-cg_clear_nft_rules() {
+cg_clear_nft_rules() (
+	lock /var/lock/campusguard-nft.lock || exit 1
+	trap 'lock -u /var/lock/campusguard-nft.lock' EXIT
 	nft delete table inet campusguard 2>/dev/null || true
-	rm -f "$CG_NFT_FILE" "$CG_NFT_SPEC"
-}
+	rm -f "$CG_NFT_FILE" "$CG_NFT_SPEC" /tmp/campusguard/effective_offload
+)
 
 # Init and hotplug must calculate the same ranges. Validate UCI values before
 # shell arithmetic, which also interprets leading zeroes as octal.
@@ -215,8 +248,8 @@ cg_apply_nft_rules() (
 	local pppoe_srv_en="0"
 	if [ "$(uci -q get campusauth.pppoe_srv.enabled)" = "1" ]; then
 		pppoe_srv_en="1"
-		lan_in_expr="{ \"$lan_dev\", \"ppp0\", \"ppp1\", \"ppp2\", \"ppp3\", \"ppp4\", \"ppp5\", \"ppp6\", \"ppp7\" }"
-		non_wan_out="{ \"lo\", \"$lan_dev\", \"ppp0\", \"ppp1\", \"ppp2\", \"ppp3\", \"ppp4\", \"ppp5\", \"ppp6\", \"ppp7\", \"singtun*\", \"tun*\", \"utun*\", \"wg*\", \"Meta\" }"
+		lan_in_expr="@cg_lan"
+		non_wan_out="@cg_nonwan"
 	fi
 	local homeproxy_en="0"
 	if [ -x /etc/init.d/homeproxy ] && [ "$(uci -q get homeproxy.config.enabled 2>/dev/null || echo 0)" = "1" ]; then
@@ -238,6 +271,16 @@ cg_apply_nft_rules() (
 	cg_valid_device "$lan_dev" || return 1
 	[ -z "$wan_pc_dev" ] || cg_valid_device "$wan_pc_dev" || return 1
 	[ -z "$wan_mb_dev" ] || cg_valid_device "$wan_mb_dev" || return 1
+	local ppp_exclude="" ppp_wan="" w
+	for w in "$wan_pc_dev" "$wan_mb_dev"; do
+		case "$w" in
+			ppp*)
+				[ "$ppp_wan" != "$w" ] || continue
+				ppp_exclude="$ppp_exclude iifname != \"$w\""
+				ppp_wan="${ppp_wan:+$ppp_wan }$w"
+				;;
+		esac
+	done
 	lan_ip="${lan_ip%%/*}"
 	[ -z "$lan_ip" ] || cg_valid_ipv4 "$lan_ip" || return 1
 
@@ -366,7 +409,8 @@ cg_apply_nft_rules() (
 	# net.ecm.tcp_denied_ports, because kernel flowtables bypass ECM's netfilter classification hooks.
 	local ft_devices="" ft_count=0 ft_active=0
 	local ecm_selective_hw=0
-	if [ "$flow_offload_mode" = "selective_hw" ] && [ "$ttl_enabled" != "1" ] && [ "$ipid_enabled" != "1" ]; then
+	if [ "$flow_offload_mode" = "selective_hw" ] && [ "$ttl_enabled" != "1" ] && [ "$ipid_enabled" != "1" ] &&
+	   [ "$dscp_zero" != 1 ] && [ "$qos_global_active" != 1 ] && [ -z "$rate_limited_elems" ]; then
 		if [ -d /sys/module/ecm ] || [ -x /etc/init.d/qca-nss-ecm ]; then
 			ecm_selective_hw=1
 		fi
@@ -441,10 +485,10 @@ cg_apply_nft_rules() (
 			config_foreach _cg_collect_mwan_ft interface
 			config_load campusguard
 		fi
-		[ "$ft_count" -ge 2 ] && ft_active=1
+		[ "$ft_count" -ge 2 ] && [ "$per_packet_l3" = 0 ] && [ "$qos_global_active" != 1 ] && ft_active=1
 	fi
 
-	_cg_emit_nft_ruleset() {
+	_cg_render_nft_ruleset() {
 		local with_dyn="${1:-0}"
 		local use_ft="${2:-$ft_active}"
 		local use_hw_ft="${3:-0}"
@@ -571,12 +615,8 @@ cg_apply_nft_rules() (
 		if [ "$dns_hijack" = "1" ]; then
 			echo "        iifname ${lan_in_expr} udp dport 53 redirect to :53"
 		fi
-		if [ "$dns_block_tcp53" = "1" ]; then
-			# Intercept external plaintext TCP/53 (DoT/853 is handled cleanly in forward_guard under strict mode)
-			echo "        iifname ${lan_in_expr} tcp dport 53 redirect to :53"
-		fi
 		if [ "$ntp_hijack" = "1" ]; then
-			echo "        iifname ${lan_in_expr} udp dport 123 redirect to :123"
+			echo "        iifname ${lan_in_expr} udp dport 123 counter redirect to :123"
 		fi
 		echo "    }"
 
@@ -588,14 +628,7 @@ cg_apply_nft_rules() (
 			echo "    }"
 		fi
 
-		# 3. INPUT guard: force LAN DNS onto UDP/53 -> local dnsmasq/DoH
-		echo "    chain input_guard {"
-		echo "        type filter hook input priority filter - 5; policy accept;"
-		echo "        meta mark & 0x000fffff == 0x200cf return"
-		if [ "$dns_block_tcp53" = "1" ]; then
-			echo "        iifname ${lan_in_expr} tcp dport 53 reject with tcp reset"
-		fi
-		echo "    }"
+		# Leave local TCP/53 available for RFC 7766 retries. Block only forwarding.
 
 		# 4. FORWARD guard: Hot-path structured so 99% established packets short-circuit early
 		echo "    chain forward_guard {"
@@ -617,8 +650,10 @@ cg_apply_nft_rules() (
 			echo "        oifname ${lan_in_expr} ip saddr @live_cdn_ips counter meta mark set meta mark | 0x01000000 comment \"cg_live_cdn\""
 			echo "        iifname ${lan_in_expr} ip daddr @live_cdn_ips counter meta mark set meta mark | 0x01000000 comment \"cg_live_cdn\""
 		fi
-		# Selective Hardware/Software Flow Offload BEFORE established fast-return so verified elephant flows enter cg_ft
-		if [ "$use_ft" = "1" ] && [ "$qos_global_active" != "1" ]; then
+		_cg_emit_offload() {
+			echo "    chain forward_offload {"
+			echo "        type filter hook forward priority filter + 5; policy accept;"
+			echo "        meta mark & 0x000fffff == 0x200cf return"
 			local ft_rl="" ft_bytes="" ft_tcp_cond=""
 			[ -n "$rate_limited_elems" ] && ft_rl="ip saddr != @rate_limited_ips ip daddr != @rate_limited_ips "
 			[ "$flow_offload_min_bytes" -gt 0 ] && ft_bytes="ct bytes > ${flow_offload_min_bytes} "
@@ -626,6 +661,7 @@ cg_apply_nft_rules() (
 				ft_tcp_cond="ct mark & 0x000fffff == 43 "
 			fi
 			local ft_base="iifname \"$lan_dev\" oifname != ${non_wan_out} ip daddr != { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 255.255.255.255 } ${ft_rl}ct state established"
+			[ "$dscp_zero" != 1 ] || ft_base="$ft_base ip dscp cs0"
 			if [ "$eff_dual" = "1" ] && [ "$ttl_enabled" = "1" ]; then
 				if [ "$dpi_split" = "1" ]; then
 					echo "        ${ft_base} meta l4proto { tcp, udp } ip daddr @game_cdn_ips ct mark & 0xf0000000 == 0x10000000 ip ttl > ${pc_ttl_thresh} counter flow add @cg_ft"
@@ -661,6 +697,10 @@ cg_apply_nft_rules() (
 					echo "        ${ft_base} meta l4proto udp ${ft_bytes}${ft_ttl}counter flow add @cg_ft"
 				fi
 			fi
+			echo "    }"
+		}
+		if [ "$dns_block_tcp53" = "1" ]; then
+			echo "        iifname ${lan_in_expr} tcp dport 53 counter reject with tcp reset comment \"cg_dns_tcp\""
 		fi
 		# Hot-path short-circuit: 99%+ established TCP/UDP flows skip all new-connection guard rules below!
 		echo "        meta l4proto { tcp, udp } ct state established accept"
@@ -672,9 +712,6 @@ cg_apply_nft_rules() (
 		fi
 		if [ "$dpi_split" = "1" ]; then
 			echo "        iifname ${lan_in_expr} meta l4proto udp ip daddr @dpi_drop_udp_ips counter drop comment \"cg_dpi_udp\""
-		fi
-		if [ "$dns_block_tcp53" = "1" ]; then
-			echo "        iifname ${lan_in_expr} tcp dport 53 counter reject with tcp reset comment \"cg_dns_tcp\""
 		fi
 		if [ "$block_httpdns" = "smart" ]; then
 			# Smart layered mode (default):
@@ -696,11 +733,11 @@ cg_apply_nft_rules() (
 			if [ "$ipv6_guard" = "0" ]; then
 				local httpdns_ip6s="{ 2001:4860:4860::8888, 2001:4860:4860::8844, 2606:4700:4700::1111, 2606:4700:4700::1001, 2620:fe::fe, 2400:3200::1, 2400:3200:baba::1, 2402:4e00::, 240c::6666 }"
 				echo "        iifname ${lan_in_expr} tcp dport { 80, 443 } ip6 daddr ${httpdns_ip6s} counter reject with tcp reset comment \"cg_httpdns\""
-				echo "        iifname ${lan_in_expr} udp dport 443 ip6 daddr ${httpdns_ip6s} counter reject with icmpv6 admin-prohibited comment \"cg_httpdns\""
+				echo "        iifname ${lan_in_expr} udp dport 443 ip6 daddr ${httpdns_ip6s} counter reject with icmpv6 type admin-prohibited comment \"cg_httpdns\""
 			fi
 		fi
 		if [ "$ipv6_guard" = "1" ]; then
-			echo "        iifname ${lan_in_expr} meta nfproto ipv6 counter reject with icmpv6 admin-prohibited comment \"cg_ipv6\""
+			echo "        iifname ${lan_in_expr} meta nfproto ipv6 counter reject with icmpv6 type admin-prohibited comment \"cg_ipv6\""
 		fi
 		if [ "$icmp_filter" = "1" ]; then
 			echo "        oifname != ${non_wan_out} icmp type destination-unreachable icmp code frag-needed accept"
@@ -712,9 +749,17 @@ cg_apply_nft_rules() (
 		fi
 		echo "    }"
 
+		# Admission runs after fw4's forward chain at priority zero.
+		if [ "$use_ft" = 1 ] && [ "$per_packet_l3" = "0" ] && [ "$qos_global_active" != 1 ]; then
+			_cg_emit_offload
+		fi
+
 		# 5. OUTPUT guard: suppress router ICMP redirect/unreachable leaks & router-originated STUN probes
 		echo "    chain output_guard {"
 		echo "        type filter hook output priority filter - 5; policy accept;"
+		if [ "$ipv6_guard" = 1 ]; then
+			echo "        oifname != ${non_wan_out} ip6 daddr != { ::1/128, fc00::/7, fe80::/10, ff02::/16 } counter reject with icmpv6 type admin-prohibited comment \"cg_ipv6_out\""
+		fi
 		if [ "$block_stun" = "1" ]; then
 			echo "        oifname != ${non_wan_out} udp dport { 3478, 3479, 5349, 19302 } counter reject comment \"cg_stun\""
 		fi
@@ -773,7 +818,7 @@ cg_apply_nft_rules() (
 				echo "        ip daddr @game_cdn_ips counter return comment \"cg_game_cdn\""
 			fi
 			if [ "$per_packet_l3" = "0" ] && [ "$pppoe_srv_en" = "1" ]; then
-				echo "        iifname { \"ppp0\", \"ppp1\", \"ppp2\", \"ppp3\", \"ppp4\", \"ppp5\", \"ppp6\", \"ppp7\" } meta l4proto udp ct direction original counter ${pc_q_expr} comment \"cg_nfq_pc\""
+				echo "        iifname \"ppp*\"${ppp_exclude} meta l4proto udp ct direction original counter ${pc_q_expr} comment \"cg_nfq_pc\""
 			fi
 			if [ "$mode" = "dual_split" ]; then
 				# Match actual egress WAN device (oifname) so failover_policy='fallback' traffic exiting WAN1 gets rewritten to PC UA (never leaking Android UA onto Windows WAN1)
@@ -840,16 +885,61 @@ cg_apply_nft_rules() (
 		echo "}"
 	}
 
+	_cg_emit_nft_ruleset() {
+		if [ "$pppoe_srv_en" != 1 ]; then
+			_cg_render_nft_ruleset "$@"
+			return $?
+		fi
+		# Expand LAN matches into separate bridge and PPP rules. For negated
+		# matches, WAN PPP devices must match even though they start with ppp.
+		_cg_render_nft_ruleset "$@" | awk -v lan="$lan_dev" -v wan="$ppp_wan" '
+			BEGIN { n=split(wan,w," ") }
+			function expand(rule, dir,neg,token,base,i,line,ppp) {
+				if (!match(rule, /[io]ifname (!= )?@cg_(lan|nonwan)/)) { print rule; return }
+				dir=substr(rule,RSTART,7)
+				neg=substr(rule,RSTART+8,2)=="!="
+				token=substr(rule,RSTART,RLENGTH)
+				base="\"" lan "\""
+				if (token ~ /nonwan/) base="{ \"lo\", " base ", \"singtun*\", \"tun*\", \"utun*\", \"wg*\", \"Meta\" }"
+				if (neg) {
+					for (i=1;i<=n;i++) {
+						line=rule
+						sub(token,dir " \"" w[i] "\"",line)
+						expand(line)
+					}
+					sub(token,dir " != " base " " dir " != \"ppp*\"",rule)
+				} else {
+					line=rule
+					sub(token,dir " " base,line)
+					expand(line)
+					ppp=dir " \"ppp*\""
+					for (i=1;i<=n;i++) ppp=ppp " " dir " != \"" w[i] "\""
+					sub(token,ppp,rule)
+				}
+				expand(rule)
+			}
+			{expand($0)}'
+	}
+
 	local spec_tmp="/tmp/campusguard/rules.spec.tmp"
 	local want_hw=0
-	[ "$flow_offload_mode" = "selective_hw" ] && want_hw=1
+	[ "$ft_active" = 1 ] && [ "$flow_offload_mode" = "selective_hw" ] && want_hw=1
+	local eff_ft="$ft_active" eff_hw="$want_hw"
+	_cg_save_offload() {
+		local effective=none
+		case "$flow_offload_mode" in 0|passthrough) effective=passthrough ;; esac
+		[ "$eff_ft" != 1 ] || effective=selective_sw
+		[ "$eff_hw" != 1 ] || effective=selective_hw
+		printf '%s\n' "$effective" > /tmp/campusguard/effective_offload
+	}
 	_cg_emit_nft_ruleset 0 "$ft_active" "$want_hw" > "$spec_tmp" || return 1
 
 	# Skip table delete/reload when live table exists and static ruleset spec is unchanged
 	# (avoids flushing PPE cg_ft flowtable & causing gaming micro-stutters on WAN DHCP renew)
 	if nft list table inet campusguard >/dev/null 2>&1 && [ -f "$CG_NFT_SPEC" ] && cmp -s "$spec_tmp" "$CG_NFT_SPEC"; then
 		rm -f "$spec_tmp"
-		return 0
+		_cg_save_offload
+		return $?
 	fi
 
 	if [ "$dpi_split" = "1" ] && nft list table inet campusguard >/dev/null 2>&1; then
@@ -867,16 +957,19 @@ cg_apply_nft_rules() (
 	elif [ "$ft_active" = "1" ] && [ "$flow_offload_mode" = "selective_hw" ]; then
 		# Driver/NIC does not support HW flags offload (e.g., virtual NIC): fall back to SW flowtable
 		logger -t campusguard "HW flowtable offload unsupported on current devices ($ft_devices); falling back to SW selective flowtable"
+		eff_hw=0
 		_cg_emit_nft_ruleset 1 1 0 > "$CG_NFT_FILE" || return 1
 		if nft -f "$CG_NFT_FILE" 2>/dev/null; then
 			load_ok=1
 		else
 			logger -t campusguard "SW flowtable load failed; loading core anti-detection ruleset without flowtable (restoring strict TTL)"
+			eff_ft=0
 			_cg_emit_nft_ruleset 1 0 0 > "$CG_NFT_FILE" || return 1
 			nft -f "$CG_NFT_FILE" && load_ok=1
 		fi
 	elif [ "$ft_active" = "1" ]; then
 		logger -t campusguard "Flowtable load failed; loading core anti-detection ruleset without flowtable (restoring strict TTL)"
+		eff_ft=0
 		_cg_emit_nft_ruleset 1 0 0 > "$CG_NFT_FILE" || return 1
 		nft -f "$CG_NFT_FILE" && load_ok=1
 	else
@@ -884,7 +977,8 @@ cg_apply_nft_rules() (
 	fi
 
 	if [ "$load_ok" = "1" ]; then
-		mv -f "$spec_tmp" "$CG_NFT_SPEC"
+		_cg_emit_nft_ruleset 0 "$eff_ft" "$eff_hw" > "$spec_tmp" || return 1
+		mv -f "$spec_tmp" "$CG_NFT_SPEC" && _cg_save_offload
 	else
 		rm -f "$spec_tmp"
 		return 1

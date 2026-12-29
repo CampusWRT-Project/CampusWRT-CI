@@ -36,6 +36,8 @@ endef
 define Package/campusguard/install
 	$(INSTALL_DIR) $(1)/etc/config $(1)/etc/init.d $(1)/etc/hotplug.d/iface $(1)/etc/hotplug.d/dhcp $(1)/etc/uci-defaults
 	$(INSTALL_DIR) $(1)/lib/campusguard $(1)/usr/bin
+	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
+	$(INSTALL_DATA) ./files/lib/upgrade/keep.d/campusguard $(1)/lib/upgrade/keep.d/campusguard
 
 	$(INSTALL_CONF) ./files/etc/config/campusguard $(1)/etc/config/campusguard
 	$(INSTALL_BIN) ./files/etc/init.d/campusguard $(1)/etc/init.d/campusguard

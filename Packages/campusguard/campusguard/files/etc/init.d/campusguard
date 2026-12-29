@@ -17,15 +17,26 @@ STOP=10
 UARF_BIN="/usr/bin/uarf-core"
 UARF_EBPF_OBJ="/usr/lib/uarf/uarf-ebpf"
 
+cg_restore_tcp_ts() {
+	local orig file=/tmp/campusguard/orig_tcp_ts
+	[ -f "$file" ] || return 0
+	read -r orig < "$file" || return 1
+	case "$orig" in 0|1|2) ;; *) return 1 ;; esac
+	sysctl -qw "net.ipv4.tcp_timestamps=$orig" && rm -f "$file"
+}
+
 cg_apply_sysctls() {
 	local mode="$1"
 	local tcpts_strip="$2"
 	local flow_offload_mode="${3:-strict}"
 
 	if [ "$tcpts_strip" = "1" ]; then
-		sysctl -qw net.ipv4.tcp_timestamps=0 2>/dev/null || true
+		if [ ! -s /tmp/campusguard/orig_tcp_ts ]; then
+			sysctl -n net.ipv4.tcp_timestamps > /tmp/campusguard/orig_tcp_ts || return 1
+		fi
+		sysctl -qw net.ipv4.tcp_timestamps=0 || return 1
 	else
-		sysctl -qw net.ipv4.tcp_timestamps=1 2>/dev/null || true
+		cg_restore_tcp_ts || return 1
 	fi
 
 	case "$mode" in
@@ -205,10 +216,6 @@ cg_start() {
 			*)
 				local ecm_tok
 				ecm_tok="$$.$(date +%s)"
-				local ecm_selective_ua="0"
-				if [ "$flow_offload_mode" = "selective_hw" ] && [ "$ttl_enabled" != "1" ] && [ "$ipid_enabled" != "1" ]; then
-					ecm_selective_ua="1"
-				fi
 				printf '%s\n' "$ecm_tok" > /tmp/campusguard/ecm_guard.token
 				(
 					exec 1000>&-
@@ -217,15 +224,7 @@ cg_start() {
 						[ "$(cat /tmp/campusguard/ecm_guard.token 2>/dev/null || true)" = "$ecm_tok" ] || exit 0
 						[ "$(uci -q get campusguard.main.enabled 2>/dev/null || echo 0)" = "1" ] || exit 0
 						if [ -d /sys/module/ecm ]; then
-							if [ "$ecm_selective_ua" = "1" ]; then
-								if [ "$ua_enabled" = "1" ] && [ -w /proc/sys/net/ecm/tcp_denied_ports ]; then
-									logger -t campusguard "Late-loaded qca-nss-ecm detected in selective_hw UA-only mode; excluding HTTP ports ($CG_ECM_HTTP_PORTS) from NSS offload"
-									cg_apply_ecm_http_denylist
-								fi
-							else
-								logger -t campusguard "Detected late-loaded qca-nss-ecm while CampusGuard ($flow_offload_mode) is active; stopping ECM to prevent anti-detection bypass"
-								/etc/init.d/qca-nss-ecm stop >/dev/null 2>&1 || true
-							fi
+							cg_enforce_flow_offload_safety "$flow_offload_mode" "$ttl_enabled" "$ipid_enabled" "$ua_enabled" || exit 1
 							exit 0
 						fi
 					done
@@ -235,7 +234,7 @@ cg_start() {
 	fi
 
 	# 2. TCP/IP stack sysctls
-	cg_apply_sysctls "$mode" "$tcpts_strip" "$flow_offload_mode"
+	cg_apply_sysctls "$mode" "$tcpts_strip" "$flow_offload_mode" || return 1
 
 	# 3. DHCP fingerprints & Dual-WAN topology
 	local mwan_active="0"
@@ -367,6 +366,7 @@ cg_start() {
 	# routing/disguise/offload topology changed; for per-client ban/route/QoS edits, flush
 	# only the affected client IPs so active dorm games, voice calls, and SSH stay uninterrupted.
 	local global_sig="${mode}:${ttl_enabled}:${ttl_value}:${ua_enabled}:${ua_mode}:${ebpf_offload}:${flow_offload_mode}:${ipv6_guard}:${ipv6_nat66}"
+	global_sig="${global_sig}:${block_quic}:${block_stun}:${dns_block_tcp53}:${dns_block_httpdns}:${dpi_split}"
 	local prev_sig=""
 	[ -f /tmp/campusguard/global.sig ] && prev_sig="$(cat /tmp/campusguard/global.sig 2>/dev/null || true)"
 
@@ -407,6 +407,7 @@ cg_start() {
 }
 
 stop_service() {
+	rm -f /tmp/campusguard/ecm_guard.token /tmp/campusguard/ebpf_verify.token
 	cg_init_runtime || return 1
 	config_load campusguard || return 1
 	local enabled pc_table mb_table wan_pc_iface wan_mb_iface
@@ -416,24 +417,23 @@ stop_service() {
 	config_get wan_pc_iface dual wan_pc_iface "wan"
 	config_get wan_mb_iface dual wan_mb_iface "wan_mb"
 
-	cg_clear_nft_rules
-	cg_clear_ecm_http_denylist
-	cg_clear_policy_routes "$pc_table" "$mb_table"
-	cg_teardown_managed_dual_wan "$wan_mb_iface"
 	local stop_rc=0
+	cg_clear_nft_rules || stop_rc=1
+	cg_clear_ecm_http_denylist
+	cg_clear_policy_routes "$pc_table" "$mb_table" || stop_rc=1
+	cg_teardown_managed_dual_wan "$wan_mb_iface"
 	cg_clear_dns_rules || stop_rc=1
 	cg_restore_ipv6_policy || stop_rc=1
 	# Only strip CampusGuard's WAN DHCP fingerprint & restore tcp_timestamps when
 	# CampusGuard is actually disabled (avoid bouncing WAN DHCP on a normal restart).
 	if [ "$enabled" != "1" ]; then
-		local cur_vid
-		cur_vid="$(uci -q get "network.${wan_pc_iface}.vendorid" || true)"
-		if [ "$cur_vid" = "MSFT 5.0" ] || [ "$cur_vid" = "android-dhcp-16" ]; then
-			cg_apply_dhcp_profile "$wan_pc_iface" "none"
+		cg_apply_dhcp_profile "$wan_pc_iface" none || stop_rc=1
+		if [ -f "/etc/campusguard/dhcp_orig_${wan_mb_iface}.env" ]; then
+			cg_apply_dhcp_profile "$wan_mb_iface" none || stop_rc=1
 		fi
-		sysctl -qw net.ipv4.tcp_timestamps=1 2>/dev/null || true
+		cg_restore_tcp_ts || stop_rc=1
 	fi
-	rm -f /tmp/campusguard/active_mode /tmp/campusguard/global.sig /tmp/campusguard/clients.sig /tmp/campusguard/ecm_guard.token /tmp/campusguard/ebpf_verify.token
+	rm -f /tmp/campusguard/active_mode /tmp/campusguard/global.sig /tmp/campusguard/clients.sig
 	return "$stop_rc"
 }
 
@@ -444,4 +444,5 @@ reload_service() {
 service_triggers() {
 	procd_add_reload_trigger "campusguard"
 	procd_add_reload_trigger "campusqos"
+	procd_add_reload_trigger "campusmwan"
 }

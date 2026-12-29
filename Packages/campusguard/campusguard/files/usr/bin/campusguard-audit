@@ -9,12 +9,15 @@ import { readfile, popen, stat } from 'fs';
 import { cursor } from 'uci';
 import { connect } from 'ubus';
 
-function run_cmd(cmd) {
+function run_cmd_rc(cmd) {
 	const p = popen(cmd, 'r');
-	if (!p) return '';
+	if (!p) return { out: '', rc: -1 };
 	const out = p.read('all') || '';
-	p.close();
-	return out;
+	return { out, rc: p.close() };
+}
+
+function run_cmd(cmd) {
+	return run_cmd_rc(cmd).out;
 }
 
 function read_sysctl(path) {
@@ -52,7 +55,12 @@ u.load('dhcp');
 const cg_en = (u.get('campusguard', 'main', 'enabled') == '1');
 const cg_mode = u.get('campusguard', 'main', 'mode') || 'single_pc';
 const ttl_val = int(u.get('campusguard', 'main', 'ttl_value') || '128');
-const target_ttl = (cg_mode == 'single_mb') ? 64 : ttl_val;
+const hw_ft = trim(readfile('/tmp/campusguard/effective_offload') || '') == 'selective_hw';
+const tracert = u.get('campusguard', 'main', 'tracert_passthrough') != '0';
+// The capture runs on the primary interface in dual mode.
+let target_ttl = cg_mode == 'dual_split' ? 128 : ttl_val;
+if (cg_mode == 'single_mb' && target_ttl == 128) target_ttl = 64;
+if (hw_ft && (target_ttl == 128 || target_ttl == 64)) target_ttl--;
 const ipv6_guard = (u.get('campusguard', 'main', 'ipv6_guard') != '0');
 const ipv6_nat66 = (u.get('campusguard', 'main', 'ipv6_nat66') == '1');
 const flow_mode = u.get('campusguard', 'main', 'flow_offload_mode') || 'strict';
@@ -161,7 +169,8 @@ if (dns_conf && (dns_upstream != 'doh' || doh_run)) {
 }
 
 // 6. IPv6 Leak Check (10 pts)
-const lan_neigh6 = split(trim(run_cmd(`ip -6 neigh show dev '${lan_dev}' 2>/dev/null`)), '\n');
+const neigh6 = run_cmd_rc(`ip -6 neigh show dev '${lan_dev}' 2>/dev/null`);
+const lan_neigh6 = split(trim(neigh6.out), '\n');
 let global_v6_clients = 0;
 for (let ln in lan_neigh6) {
 	const m = match(ln, /^([0-9a-fA-F:]+)\s+/);
@@ -170,7 +179,9 @@ for (let ln in lan_neigh6) {
 	if (!match(a, /^(fe80:|fc|fd|ff|::1$)/) && !match(ln, /FAILED/)) global_v6_clients++;
 }
 const lan_ra = u.get('dhcp', 'lan', 'ra') || '';
-if (ipv6_guard) {
+if (neigh6.rc !== 0) {
+	add_check('ipv6_leak', 'IPv6', 'warn', 0, '无法读取 IPv6 邻居表，检查结果不确定');
+} else if (ipv6_guard) {
 	if (global_v6_clients == 0) {
 		add_check('ipv6_leak', 'IPv6 多终端防泄漏检查', 'pass', 0,
 			`严格纯 IPv4 阻断已开启（LAN RA=${lan_ra || 'disabled'}，未检测到公网 IPv6 终端泄漏）`);
@@ -239,7 +250,7 @@ if (secs > 0 && wan_dev != '' && (stat('/usr/sbin/tcpdump') || stat('/usr/bin/tc
 			const flags = m4[5];
 
 			if (tos == 0) cap.tos_ok++; else cap.tos_bad++;
-			if (ttl <= 4 || ttl == target_ttl || (cg_mode == 'dual_split' && (ttl == 128 || ttl == 64))) {
+			if (!ttl_en || ttl == target_ttl || (tracert && (ttl <= 32 || ttl >= 250))) {
 				cap.ttl_ok++;
 			} else {
 				cap.ttl_bad++;
@@ -257,7 +268,7 @@ if (secs > 0 && wan_dev != '' && (stat('/usr/sbin/tcpdump') || stat('/usr/bin/tc
 			last_is_v4 = false;
 			cap.ipv6_pkts++;
 			const hlim = int(m6[1]);
-			if (hlim <= 4 || hlim == target_ttl || hlim == 255) cap.hop_ok++;
+			if (!ttl_en || hlim == target_ttl || (tracert && (hlim <= 4 || hlim >= 250))) cap.hop_ok++;
 			else cap.hop_bad++;
 			continue;
 		}

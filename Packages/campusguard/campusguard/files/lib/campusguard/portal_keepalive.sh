@@ -47,13 +47,27 @@ fi
 
 [ "$interval" -ge 10 ] 2>/dev/null || interval=60
 
-logger -t campusguard-portal "Portal keepalive started (interval=${interval}s, check=${check_url})"
+valid_http_url "$check_url" || check_url="http://connect.rom.miui.com/generate_204"
+host="${check_url#*://}"
+host="${host%%[/?#]*}"
+logger -t campusguard-portal "Portal keepalive started (interval=${interval}s, host=${host##*@})"
+body="$(mktemp /tmp/campusguard/check.XXXXXX)" || exit 1
+trap 'rm -f "$body"' EXIT
+delay="$interval"
+
+probe_online() {
+	code="$(curl -4 -s --proto '=http,https' --max-filesize 262144 -A "$probe_ua" -o "$body" -w '%{http_code}' --max-time 5 -- "$check_url" 2>/dev/null)" || return 1
+	case "${check_url%%[?#]*}" in
+		*generate_204*) [ "$code" = 204 ] ;;
+		*msftconnecttest*) [ "$code" = 200 ] && grep -qF 'Microsoft Connect Test' "$body" ;;
+		*) [ "$code" = 204 ] ;;
+	esac
+}
 
 while true; do
-	valid_http_url "$check_url" || check_url="http://connect.rom.miui.com/generate_204"
-	code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -A "$probe_ua" -o /dev/null -w '%{http_code}' --max-time 5 -- "$check_url" 2>/dev/null || true)"
-	[ -n "$code" ] || code="000"
-	if [ "$code" != "204" ] && [ "$code" != "200" ]; then
+	if probe_online; then
+		delay="$interval"
+	else
 		logger -t campusguard-portal "Connectivity check returned HTTP ${code}; attempting portal login"
 		if { [ "$use_custom_script" = "1" ] || [ "$custom_script" = "$FIXED_CUSTOM_SCRIPT" ]; } && [ -f "$FIXED_CUSTOM_SCRIPT" ] && [ -x "$FIXED_CUSTOM_SCRIPT" ]; then
 			( umask 077 && "$FIXED_CUSTOM_SCRIPT" >"$PORTAL_LOG" 2>&1 ) || true
@@ -63,7 +77,17 @@ while true; do
 			else
 				( umask 077 && curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -A "$login_ua" -m 10 -- "$login_url" >"$PORTAL_LOG" 2>&1 ) || true
 			fi
+		else
+			sleep "$interval"
+			continue
+		fi
+		# A login page can itself return 200. Confirm through the probe.
+		if probe_online; then
+			delay="$interval"
+		elif [ "$delay" -lt 900 ]; then
+			delay=$((delay * 2))
+			[ "$delay" -le 900 ] || delay=900
 		fi
 	fi
-	sleep "$interval"
+	sleep "$delay"
 done

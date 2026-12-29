@@ -95,7 +95,7 @@ DNS_UPSTREAM_MODE="$(uci -q get campusguard.main.dns_upstream_mode || echo doh)"
 DOH_PRESET="$(uci -q get campusguard.main.doh_preset || echo cn_dual)"
 DOH_RUNNING=0
 pidof https-dns-proxy >/dev/null 2>&1 && DOH_RUNNING=1
-DOH_ENDPOINTS="$(uci -q show https-dns-proxy 2>/dev/null | sed -n "s/^https-dns-proxy\.[^=]*\.resolver_url='\([^']*\)'$/\1/p" | sed 's|https://||; s|/dns-query||' | tr '\n' '+' | sed 's/+$//')"
+DOH_ENDPOINTS="$(uci -q show https-dns-proxy 2>/dev/null | sed -n "s|^https-dns-proxy\.[^=]*\.resolver_url='https://\([^/?#']*\).*'\$|\1|p" | sed 's/^.*@//' | tr '\n' '+' | sed 's/+$//')"
 [ -n "$DOH_ENDPOINTS" ] || DOH_ENDPOINTS="none"
 DNS_BLOCK_HTTPDNS_RAW="$(uci -q get campusguard.main.dns_block_httpdns || echo smart)"
 case "$DNS_BLOCK_HTTPDNS_RAW" in
@@ -123,8 +123,10 @@ DPI_MB_IPS="$(_cg_nft_set_count mobile_only_ips)"
 DPI_DROP_IPS="$(_cg_nft_set_count dpi_drop_udp_ips)"
 PKT_STEER="$(uci -q get network.@globals[0].packet_steering || echo 0)"
 
-T1000_DEF="$(ip -4 route show table 1000 2>/dev/null | grep -c '^default' || true)"
-T1001_DEF="$(ip -4 route show table 1001 2>/dev/null | grep -c '^default' || true)"
+PC_TABLE="$(uci -q get campusguard.dual.pc_table || echo 1000)"
+MB_TABLE="$(uci -q get campusguard.dual.mb_table || echo 1001)"
+T1000_DEF="$(ip -4 route show table "$PC_TABLE" 2>/dev/null | grep -c '^default' || true)"
+T1001_DEF="$(ip -4 route show table "$MB_TABLE" 2>/dev/null | grep -c '^default' || true)"
 
 # Check UARF Aya eBPF TCX link (Linux 6.6+ fdinfo) or legacy cls_bpf on LAN bridge
 EBPF_TC_ACTIVE=0
@@ -199,6 +201,8 @@ if [ "$JSON_OUT" -eq 1 ]; then
   "dpi_mb_ips": $(_json_int "${DPI_MB_IPS:-0}" 0),
   "dpi_drop_ips": $(_json_int "${DPI_DROP_IPS:-0}" 0),
   "packet_steering": $(_json_int "${PKT_STEER:-0}" 0),
+  "pc_table": $(_json_int "$PC_TABLE" 1000),
+  "mb_table": $(_json_int "$MB_TABLE" 1001),
   "table_1000_default": $(_json_int "${T1000_DEF:-0}" 0),
   "table_1001_default": $(_json_int "${T1001_DEF:-0}" 0),
   "capture": "$(cg_json_esc "$CAP_SUMMARY")"
@@ -215,8 +219,8 @@ echo "nftables    : table campusguard=$NFT_CG | uarf_dispatch=$NFT_UARF | cg_flo
 echo "DPI Split   : enabled=$DPI_SPLIT | game_cdn=$DPI_GAME_IPS | live_cdn=$DPI_LIVE_IPS | pc_pin=$DPI_PC_IPS | mb_pin=$DPI_MB_IPS | drop_udp=$DPI_DROP_IPS"
 echo "Hardening   : forward=$FW_FWD | syn_flood=$FW_SYN | cg_offload_mode=$FLOW_MODE | fw4_offload=${FLOW_SW}/${FLOW_HW} | packet_steering=$PKT_STEER | icmp_drop_low_ttl=$ICMP_LOW_TTL"
 echo "TCP Stack   : tcp_timestamps=$TCP_TS | tcp_ecn=$TCP_ECN | syn_retries=$SYN_RET | port_range=$PORT_RANGE"
-echo "WAN PC      : iface=$WAN_PC_IFACE dev=${WAN_PC_DEV:-none} ip=${WAN_PC_IP:-none} table1000_default=$T1000_DEF"
-echo "WAN Mobile  : iface=$WAN_MB_IFACE dev=${WAN_MB_DEV:-none} ip=${WAN_MB_IP:-none} table1001_default=$T1001_DEF"
+echo "WAN PC      : iface=$WAN_PC_IFACE dev=${WAN_PC_DEV:-none} ip=${WAN_PC_IP:-none} table${PC_TABLE}_default=$T1000_DEF"
+echo "WAN Mobile  : iface=$WAN_MB_IFACE dev=${WAN_MB_DEV:-none} ip=${WAN_MB_IP:-none} table${MB_TABLE}_default=$T1001_DEF"
 echo "DHCP Spoof  : vendorid='${WAN_VID:-none}' hostname='${WAN_HOST:-none}'"
 echo "DHCP Opt55  : ${WAN_REQ:-none}"
 echo "DNS / NTP   : blocklist=$DNS_CONF | httpdns_block=$DNS_BLOCK_HTTPDNS_MODE | filter_aaaa=$FILTER_AAAA | filter_https=$FILTER_HTTPS | ntp_server=$NTP_SRV"

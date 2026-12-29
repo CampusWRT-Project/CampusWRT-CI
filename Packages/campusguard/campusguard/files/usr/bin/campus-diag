@@ -149,9 +149,20 @@ run_diag_json() {
 		probe_url="http://www.msftconnecttest.com/connecttest.txt"
 		probe_ua="Microsoft NCSI"
 	fi
-	http_code="$(curl -4 -s -A "$probe_ua" -o /dev/null -w '%{http_code}' --max-time 2 "$probe_url" 2>/dev/null || true)"
-	[ -n "$http_code" ] || http_code="000"
-	if [ "$http_code" = "204" ] || [ "$http_code" = "200" ]; then
+	local body online=0
+	http_code=000
+	if body="$(mktemp /tmp/campus-diag.XXXXXX)"; then
+		if http_code="$(curl -4 -s -A "$probe_ua" -o "$body" -w '%{http_code}' --max-filesize 262144 --max-time 2 "$probe_url" 2>/dev/null)"; then
+			case "$probe_url:$http_code" in
+				*generate_204:204) online=1 ;;
+				*msftconnecttest*:200) grep -qF 'Microsoft Connect Test' "$body" && online=1 ;;
+			esac
+		else
+			http_code=000
+		fi
+		rm -f "$body"
+	fi
+	if [ "$online" = 1 ]; then
 		step5_st="pass"
 		step5_msg="网关连通=${gw_ping}, 外网 HTTP 探测=${http_code} (已通外网)"
 	elif [ "$gw_ping" = "1" ]; then
@@ -200,53 +211,55 @@ run_diag_json() {
 EOF
 }
 
-do_repair() {
-	local act="$1"
+_run_repair() {
+	local act="$1" rc=0
 	case "$act" in
 		renew_wan)
 			local wan_pc_iface wan_mb_iface
 			wan_pc_iface="$(uci -q get campusguard.dual.wan_pc_iface || echo wan)"
 			wan_mb_iface="$(uci -q get campusguard.dual.wan_mb_iface || echo wan_mb)"
-			ifdown "$wan_pc_iface" >/dev/null 2>&1 || true
-			[ -n "$(uci -q get "network.${wan_mb_iface}")" ] && ifdown "$wan_mb_iface" >/dev/null 2>&1 || true
+			set -- "$wan_pc_iface"
+			[ -z "$(uci -q get "network.${wan_mb_iface}")" ] || set -- "$@" "$wan_mb_iface"
+			local iface
+			for iface in "$@"; do ifdown "$iface" || rc=$?; done
 			sleep 1
-			ifup "$wan_pc_iface" >/dev/null 2>&1 &
-			[ -n "$(uci -q get "network.${wan_mb_iface}")" ] && ifup "$wan_mb_iface" >/dev/null 2>&1 &
-			echo '{"ok":true,"action":"renew_wan"}'
+			for iface in "$@"; do ifup "$iface" || rc=$?; done
+			return "$rc"
 			;;
 		restart_campusguard|restart_campusauth)
-			local ok=false
-			"/etc/init.d/${act#restart_}" restart >/dev/null 2>&1 && ok=true
-			printf '{"ok":%s,"action":"%s"}\n' "$ok" "$act"
+			"/etc/init.d/${act#restart_}" restart
 			;;
 		auto_ifdown)
-			/usr/bin/campus-auto-ifdown >/dev/null 2>&1 &
-			echo '{"ok":true,"action":"auto_ifdown"}'
+			/usr/bin/campus-auto-ifdown
 			;;
 		auto_ifup)
-			/usr/bin/campus-auto-ifup >/dev/null 2>&1 &
-			echo '{"ok":true,"action":"auto_ifup"}'
+			/usr/bin/campus-auto-ifup
 			;;
 		fix_offload)
-			uci -q set campusguard.main.flow_offload_mode='strict'
-			uci -q set campusguard.main.disable_flow_offload='1'
-			uci -q commit campusguard
-			uci -q set firewall.@defaults[0].flow_offloading='0'
-			uci -q set firewall.@defaults[0].flow_offloading_hw='0'
-			uci -q commit firewall
+			uci -q set campusguard.main.flow_offload_mode='strict' || return $?
+			uci -q set campusguard.main.disable_flow_offload='1' || return $?
+			uci -q commit campusguard || return $?
+			uci -q set firewall.@defaults[0].flow_offloading='0' || return $?
+			uci -q set firewall.@defaults[0].flow_offloading_hw='0' || return $?
+			uci -q commit firewall || return $?
 			if [ -x /etc/init.d/qca-nss-ecm ]; then
-				/etc/init.d/qca-nss-ecm stop >/dev/null 2>&1 || true
-				/etc/init.d/qca-nss-ecm disable >/dev/null 2>&1 || true
+				/etc/init.d/qca-nss-ecm stop || return $?
+				/etc/init.d/qca-nss-ecm disable || return $?
 			fi
-			/etc/init.d/firewall reload >/dev/null 2>&1 || true
-			/etc/init.d/campusguard restart >/dev/null 2>&1 || true
-			echo '{"ok":true,"action":"fix_offload"}'
+			/etc/init.d/firewall reload || return $?
+			/etc/init.d/campusguard restart
 			;;
 		*)
-			echo '{"ok":false,"error":"unknown_action"}'
 			return 1
 			;;
 	esac
+}
+
+do_repair() {
+	local rc=0 ok=true
+	_run_repair "$1" >/dev/null 2>&1 || { rc=$?; ok=false; }
+	printf '{"ok":%s,"action":"%s"}\n' "$ok" "$(cg_json_esc "$1")"
+	return "$rc"
 }
 
 case "${1:---json}" in
