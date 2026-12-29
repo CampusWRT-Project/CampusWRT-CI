@@ -104,8 +104,8 @@ case "$1" in
 				input="$(cat)"
 				tgt="$(printf '%s' "$input" | jsonfilter -e '@.target' 2>/dev/null || echo dogcom)"
 				path="$(resolve_allowed_file "$tgt")"
-				if [ -n "$path" ] && [ -f "$path" ] && [ ! -L "$path" ]; then
-					txt="$(tr -d '\000-\010\013\014\016-\037' < "$path")"
+				if [ -n "$path" ] && [ -f "$path" ] && [ ! -L "$path" ] &&
+				   txt="$(tr -d '\000-\010\013\014\016-\037' < "$path")"; then
 					json_init
 					json_add_boolean "ok" 1
 					json_add_string "path" "$path"

@@ -24,10 +24,7 @@ return view.extend({
 		caui.injectCss();
 		var self = this;
 
-		var dogText = E('textarea', { 'class': 'cw-code', 'spellcheck': 'false' });
-		dogText.value = (data[0] && data[0].content) || '';
-		var wlText = E('textarea', { 'class': 'cw-code', 'spellcheck': 'false' });
-		wlText.value = (data[1] && data[1].content) || '';
+		var logReqId = 0;
 		var logPre = E('pre', { 'class': 'cw-term' }, [String((data[2] && data[2].log) || '(当前日志文件为空)')]);
 		var linePill = caui.pill('info', '日志就绪', false);
 
@@ -49,13 +46,19 @@ return view.extend({
 		]);
 
 		var refreshLog = function() {
+			var id = ++logReqId;
 			return callLog(logSel.value).then(function(res) {
+				if (id !== logReqId) return;
 				var txt = (res && res.log) || '(当前日志文件为空)';
 				logPre.textContent = txt;
 				logPre.scrollTop = logPre.scrollHeight;
 				var lines = txt ? txt.split('\n').length : 0;
 				linePill.textContent = lines + ' 行';
-			}).catch(function() {});
+			}).catch(function() {
+				if (id !== logReqId) return;
+				logPre.textContent = _('日志读取失败，请重试。');
+				linePill.textContent = _('读取失败');
+			});
 		};
 		logSel.addEventListener('change', refreshLog);
 
@@ -90,35 +93,34 @@ return view.extend({
 			logPre
 		]);
 
-		var paneDog = E('div', { 'class': 'cw-card', 'style': 'display:none;' }, [
-			E('div', { 'class': 'cw-card-hd' }, [
-				E('h3', { 'class': 'cw-card-title' }, _('Dr.COM 配置文件 (/etc/campusauth/dogcom.conf)')),
-				E('button', {
-					'class': 'cbi-button cbi-button-apply',
-					'click': function() {
-						callWriteFile('dogcom', dogText.value).then(function(r) {
-							ui.addNotification(null, E('p', r.ok ? _('dogcom.conf 已保存。') : _('保存失败')), r.ok ? 'info' : 'error');
-						});
-					}
-				}, _('保存 dogcom.conf'))
-			]),
-			dogText
-		]);
+		function editor(res, target, title, label, saved) {
+			var loaded = !!(res && res.ok === true && typeof res.content === 'string');
+			var text = E('textarea', { 'class': 'cw-code', 'spellcheck': 'false' });
+			if (loaded) text.value = res.content;
+			var save = E('button', {
+				'class': 'cbi-button cbi-button-apply',
+				'click': function() {
+					if (!loaded) return;
+					return callWriteFile(target, text.value).then(function(r) {
+						if (!(r && r.ok === true)) throw new Error();
+						ui.addNotification(null, E('p', saved), 'info');
+					}).catch(function() {
+						ui.addNotification(null, E('p', _('保存失败')), 'error');
+					});
+				}
+			}, label);
+			save.disabled = !loaded;
+			return E('div', { 'class': 'cw-card', 'style': 'display:none;' }, [
+				E('div', { 'class': 'cw-card-hd' }, [E('h3', { 'class': 'cw-card-title' }, title), save]),
+				loaded ? text : E('div', { 'class': 'alert-message error', 'role': 'alert' },
+					_('文件读取失败，已禁用保存。请检查权限后刷新页面。'))
+			]);
+		}
 
-		var paneWl = E('div', { 'class': 'cw-card', 'style': 'display:none;' }, [
-			E('div', { 'class': 'cw-card-hd' }, [
-				E('h3', { 'class': 'cw-card-title' }, _('自定义网页登录脚本 (/etc/campusauth/weblogin-custom.sh)')),
-				E('button', {
-					'class': 'cbi-button cbi-button-apply',
-					'click': function() {
-						callWriteFile('weblogin', wlText.value).then(function(r) {
-							ui.addNotification(null, E('p', r.ok ? _('weblogin-custom.sh 已保存并赋予执行权限。') : _('保存失败')), r.ok ? 'info' : 'error');
-						});
-					}
-				}, _('保存 weblogin-custom.sh'))
-			]),
-			wlText
-		]);
+		var paneDog = editor(data[0], 'dogcom', _('Dr.COM 配置文件 (/etc/campusauth/dogcom.conf)'),
+			_('保存 dogcom.conf'), _('dogcom.conf 已保存。'));
+		var paneWl = editor(data[1], 'weblogin', _('自定义网页登录脚本 (/etc/campusauth/weblogin-custom.sh)'),
+			_('保存 weblogin-custom.sh'), _('weblogin-custom.sh 已保存并赋予执行权限。'));
 
 		var tabs = [
 			{ id: 'log', label: '实时认证日志控制台', pane: paneLog },

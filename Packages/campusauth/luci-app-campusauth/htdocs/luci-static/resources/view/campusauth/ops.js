@@ -58,11 +58,20 @@ return view.extend({
 				E('div', { 'class': 'cw-hero-actions' }, [
 					E('button', {
 						'class': 'cbi-button cbi-button-apply',
-						'click': function() {
+						'click': function(ev) {
+							var btn = ev.currentTarget;
+							if (btn.disabled) return;
+							btn.disabled = true;
 							return m.save().then(function() {
 								return callApplySched();
-							}).then(function() {
+							}).then(function(res) {
+								if (!(res && res.ok === true))
+									throw new Error((res && res.error) || _('请检查 cron 服务。'));
 								ui.addNotification(null, E('p', _('定时任务已同步写入 /etc/crontabs/root 并重载 cron。')), 'info');
+							}).catch(function(err) {
+								ui.addNotification(null, E('p', {}, [_('同步定时任务失败：') + String(err)]), 'error');
+							}).finally(function() {
+								btn.disabled = false;
 							});
 						}
 					}, _('同步定时任务到 Cron')),

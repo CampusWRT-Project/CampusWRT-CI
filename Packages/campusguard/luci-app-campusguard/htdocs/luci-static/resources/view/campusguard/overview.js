@@ -39,7 +39,7 @@ return view.extend({
 			var uarfOn = cur.uarf_running === 1;
 			var ebpfOn = cur.ebpf_tc_active === 1;
 			var nftOn = cur.nft_campusguard === 1;
-			var fm = cur.flow_offload_mode || 'strict';
+			var fm = cur.effective_offload || cur.flow_offload_mode || 'strict';
 			var fmLabel = fm === 'selective_hw' ? '选择性硬件 PPE' : (fm === 'selective_sw' ? '选择性软件流表' : (fm === 'passthrough' ? '不干预' : '严格软件栈'));
 
 			const uaCnt = cur.totals ? fmtNum(cur.totals.ua_rewritten) : '—';
@@ -53,7 +53,8 @@ return view.extend({
 						E('p', { 'class': 'cw-hero-desc' }, _('基于 UARF (Rust 多核 NFQUEUE + Aya eBPF TCX) 与 nftables 的校园网全栈防检测引擎，支持单终端全伪装与双终端智能分流。'))
 					]),
 					E('div', { 'class': 'cw-hero-actions' }, [
-						cgui.pill(uarfOn && nftOn ? 'ok' : 'warn', uarfOn && nftOn ? (ebpfOn ? '防检测生效中 · eBPF TCX' : '防检测生效中 · NFQUEUE') : '部分引擎未就绪'),
+						cur.degraded ? cgui.pill('warn', _('双终端降级运行')) :
+							cgui.pill(uarfOn && nftOn ? 'ok' : 'warn', uarfOn && nftOn ? (ebpfOn ? '防检测生效中 · eBPF TCX' : '防检测生效中 · NFQUEUE') : '部分引擎未就绪'),
 						E('a', {
 							'class': 'cbi-button cbi-button-action',
 							'href': L.url('admin', 'services', 'campusguard', 'stats')
@@ -63,9 +64,9 @@ return view.extend({
 				E('div', { 'class': 'cw-grid' }, [
 					cgui.kpi(
 						_('核心引擎与内核'),
-						uarfOn ? _('运行正常') : _('未运行'),
+						cur.degraded ? _('降级运行') : (uarfOn ? _('运行正常') : _('未运行')),
 						'%s · Linux %s · BBR(%s) · NFQ=%s'.format(cur.arch || '-', cur.kernel || '-', cur.sysctl_cc || '-', cur.nfq_bound || 0),
-						uarfOn ? 'ok' : 'err',
+						cur.degraded ? 'warn' : (uarfOn ? 'ok' : 'err'),
 						ebpfOn ? 'eBPF 在线' : '纯 NFQ'
 					),
 					cgui.kpi(

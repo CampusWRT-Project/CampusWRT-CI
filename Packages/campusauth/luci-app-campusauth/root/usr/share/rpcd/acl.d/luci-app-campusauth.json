@@ -4,14 +4,14 @@
     "read": {
       "uci": [ "campusauth" ],
       "ubus": {
-        "luci.campusauth": [ "status", "summary", "log", "read_file", "detect_portal" ],
+        "luci.campusauth": [ "status", "summary", "log", "detect_portal" ],
         "luci.multidial": [ "status" ]
       }
     },
     "write": {
       "uci": [ "campusauth" ],
       "ubus": {
-        "luci.campusauth": [ "reload", "apply_netkeeper", "test_weblogin", "test_weblogin2", "test_esurfing", "detect_portal", "test_notify", "portalrelay", "apply_schedules", "auto_ifdown", "auto_ifup", "write_file" ],
+        "luci.campusauth": [ "reload", "apply_netkeeper", "test_weblogin", "test_weblogin2", "test_esurfing", "detect_portal", "test_notify", "portalrelay", "apply_schedules", "auto_ifdown", "auto_ifup", "read_file", "write_file" ],
         "luci.multidial": [ "save_and_apply" ]
       }
     }

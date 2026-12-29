@@ -267,6 +267,7 @@ return view.extend({
 		o = s.taboption('wl_main', form.Value, 'post_data', _('POST 表单数据'));
 		o = s.taboption('wl_main', form.Value, 'check_url', _('连通性探测 URL')); o.default = 'http://connect.rom.miui.com/generate_204';
 		o = s.taboption('wl_main', form.Value, 'check_interval', _('保活检测间隔（秒）')); o.default = '60';
+		o.datatype = 'range(10,86400)';
 		o = s.taboption('wl_main', form.Button, '_test_wl', _('立即测试主口 WebLogin'));
 		o.inputstyle = 'apply';
 		o.onclick = function() {
@@ -311,7 +312,9 @@ return view.extend({
 		o.value('0', _('0 - 不使用')); o.value('1', _('1 - 二次认证')); o.value('2', _('2 - 认证后')); o.value('3', _('3 - 认证前'));
 		o = s.taboption('mh_adv', form.Value, 'version', _('客户端版本号')); o.default = '0.00';
 		o = s.taboption('mh_adv', form.Value, 'timeout', _('超时（秒）')); o.default = '8';
+		o.datatype = 'range(1,600)';
 		o = s.taboption('mh_adv', form.Value, 'echo_interval', _('心跳间隔（秒）')); o.default = '30';
+		o.datatype = 'range(1,600)';
 		o = s.taboption('mh_adv', form.Value, 'data_dir', _('数据文件目录（8021x.exe 等）')); o.default = '/etc/mentohust/';
 		o = s.taboption('mh_adv', form.Flag, 'enable_second', _('启用二级级联认证 (config2)')); o.rmempty = false;
 		o = s.taboption('mh_adv', form.Value, 'username2', _('二级账号')); o.depends('enable_second', '1');
@@ -329,6 +332,7 @@ return view.extend({
 		o.value('rjv3', _('rjv3 - 锐捷 V3 / V4'));
 		o.value('printer', _('printer - 调试打印'));
 		o = s.option(form.Value, 'heartbeat', _('心跳间隔（秒）')); o.default = '60';
+		o.datatype = 'range(1,600)';
 		o = s.option(form.Value, 'extra_args', _('附加命令行参数'));
 
 		/* 4. Dr.COM */
@@ -362,6 +366,7 @@ return view.extend({
 		};
 		o = s.option(form.Flag, 'enabled', _('启用天翼/飞Young认证')); o.rmempty = false;
 		o = s.option(form.ListValue, 'profile', _('省区协议模板'));
+		var esProfile = o;
 		o.value('hubei_mac', _('湖北飞Young - Mac/WISPr 版 (!^Mswx0)'));
 		o.value('hubei_android', _('湖北飞Young - Android 版 (!^Adcm0)'));
 		o.value('yunnan_web', _('云南天翼/掌上大学 - Web 版 (!^B6EA)'));
@@ -373,9 +378,14 @@ return view.extend({
 		o = s.option(form.Value, 'password', _('密码')); o.password = true;
 		o = s.option(form.Value, 'probe_url', _('重定向探测 URL')); o.default = 'http://www.baidu.com/';
 		o = s.option(form.Value, 'check_interval', _('保活检测间隔（秒）')); o.default = '60';
+		o.datatype = 'range(10,86400)';
 		o = s.option(form.Button, '_test_es', _('立即测试登录'));
 		o.inputstyle = 'apply';
 		o.onclick = function() {
+			var profile = esProfile.formvalue('esurfing') || uci.get('campusauth', 'esurfing', 'profile');
+			if ((profile === 'yunnan_pppoe' || profile === 'yunnan_dhcp_pppoe') &&
+			    !confirm(_('此测试会切换 WAN 协议至 PPPoE，可能中断当前网络连接。确定继续吗？')))
+				return;
 			return m.save().then(function() {
 				return callTestES();
 			}).then(function(res) {
@@ -391,6 +401,7 @@ return view.extend({
 		o = s.option(form.Value, 'username', _('账号'));
 		o = s.option(form.Value, 'password', _('密码')); o.password = true;
 		o = s.option(form.Value, 'server_ip', _('认证服务器 IP（留空自动探测）'));
+		o.datatype = 'ip4addr';
 		o = s.option(form.Value, 'service_type', _('服务类型（留空自动探测，如 int）'));
 		o = s.option(form.Flag, 'auto_reconnect', _('断线自动重连')); o.rmempty = false;
 
@@ -441,6 +452,7 @@ return view.extend({
 		o = s.option(form.Value, 'client_ip', _('放行客户端 LAN IP（留空则临时暂停全网防检测）'));
 		o.datatype = 'ip4addr';
 		o = s.option(form.Value, 'duration', _('自动恢复倒计时（秒）')); o.default = '300';
+		o.datatype = 'range(15,86400)';
 		o = s.option(form.Button, '_pr_start', _('立即开启限时认证窗口'));
 		o.inputstyle = 'action';
 		o.onclick = function() {

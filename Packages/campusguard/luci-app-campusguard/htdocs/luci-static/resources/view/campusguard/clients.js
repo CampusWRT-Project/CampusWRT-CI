@@ -41,16 +41,19 @@ return view.extend({
 		var quickAssign = function(c, routeVal, banVal, httpdnsVal) {
 			if (quickBusy) return;
 			quickBusy = true;
-			var matched = [];
+			var macMatch, ipMatch;
 			uci.sections('campusguard', 'client', function(sec) {
-				if ((c.ip && sec.ip === c.ip) || (c.mac && sec.mac && sec.mac.toLowerCase() === c.mac.toLowerCase()))
-					matched.push(sec['.name']);
+				if (!macMatch && c.mac && sec.mac && sec.mac.toLowerCase() === c.mac.toLowerCase())
+					macMatch = sec['.name'];
+				if (!ipMatch && c.ip && sec.ip === c.ip && (!c.mac || !sec.mac))
+					ipMatch = sec['.name'];
 			});
-			var sid = matched.length ? matched[0] : uci.add('campusguard', 'client');
-			for (var di = 1; di < matched.length; di++)
-				uci.remove('campusguard', matched[di]);
+			var sid = macMatch || ipMatch;
+			if (!sid) {
+				sid = uci.add('campusguard', 'client');
+				if (c.hostname) uci.set('campusguard', sid, 'comment', c.hostname);
+			}
 			uci.set('campusguard', sid, 'enabled', '1');
-			if (c.hostname) uci.set('campusguard', sid, 'comment', c.hostname);
 			if (c.ip) uci.set('campusguard', sid, 'ip', c.ip);
 			if (c.mac) uci.set('campusguard', sid, 'mac', c.mac);
 			if (routeVal !== null) uci.set('campusguard', sid, 'route', routeVal);
@@ -114,7 +117,7 @@ return view.extend({
 							E('button', { 'class': 'cbi-button cbi-button-action cw-btn-xs', 'click': function() { quickAssign(c, null, null, true); } }, _('放行DoH')),
 							E('button', { 'class': 'cbi-button cbi-button-action cw-btn-xs', 'click': function() { quickAssign(c, 'pc', null, null); } }, _('PC口')),
 							E('button', { 'class': 'cbi-button cbi-button-action cw-btn-xs', 'click': function() { quickAssign(c, 'mobile', null, null); } }, _('手机口')),
-							E('button', { 'class': 'cbi-button cbi-button-reset cw-btn-xs', 'click': function() { quickAssign(c, 'auto', false, false); } }, _('自动/解禁')),
+							E('button', { 'class': 'cbi-button cbi-button-reset cw-btn-xs', 'click': function() { quickAssign(c, 'auto', false, null); } }, _('自动/解禁')),
 							E('button', { 'class': 'cbi-button cbi-button-negative cw-btn-xs', 'click': function() { quickAssign(c, null, true, null); } }, _('禁网'))
 						]))
 					]));
@@ -207,11 +210,11 @@ return view.extend({
 		o.rmempty = false;
 
 		o = s.option(form.Value, 'dl_kbps', _('下行硬限速 (KB/s，1 MB/s = 1024；建议优先用 CampusQoS kbps)'));
-		o.datatype = 'uinteger';
+		o.datatype = 'range(0,10000000)';
 		o.default = '0';
 
 		o = s.option(form.Value, 'ul_kbps', _('上行硬限速 (KB/s，1 MB/s = 1024；建议优先用 CampusQoS kbps)'));
-		o.datatype = 'uinteger';
+		o.datatype = 'range(0,10000000)';
 		o.default = '0';
 
 		return m.render();

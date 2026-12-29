@@ -234,10 +234,9 @@ function is_fresh_stats(inst, now) {
 	return (age >= -5 && age < 15);
 }
 
-function merge_uarf(list, leases) {
+function merge_uarf(list, leases, now) {
 	const acc = empty_uarf();
 	const sample_map = {};
-	const now = time();
 
 	for (let entry in list) {
 		const inst = entry.data;
@@ -297,6 +296,16 @@ function merge_uarf(list, leases) {
 
 let arch = null;
 
+function health(mode, active, healthy, configured) {
+	const expected = mode == 'dual_split' ? 2 : (active ? 1 : 0);
+	return {
+		expected_instances: expected,
+		healthy_instances: healthy,
+		degraded: expected > healthy && healthy > 0,
+		effective_offload: trim(readfile('/tmp/campusguard/effective_offload') ?? '') || configured
+	};
+}
+
 function read_summary() {
 	const u = cursor();
 	u.load('campusguard');
@@ -315,13 +324,13 @@ function read_summary() {
 
 	const now = time();
 	const totals = { ua_rewritten: 0, ipid_zeroed: 0 };
-	let fresh = running;
+	const flow_mode = main.flow_offload_mode || (main.disable_flow_offload == '0' ? 'passthrough' : 'strict');
+	let healthy = 0;
 	for (let suffix in (mode == 'dual_split' ? ['_pc', '_mb'] : [''])) {
 		const inst = read_json_file(`/tmp/campusguard/uarf_stats${suffix}.json`);
-		if (!is_fresh_stats(inst, now)) {
-			fresh = false;
+		if (!is_fresh_stats(inst, now))
 			continue;
-		}
+		healthy++;
 		for (let key in keys(totals)) totals[key] += +(inst.totals?.[key] ?? 0);
 	}
 	const nft = read_nft_stats(true);
@@ -339,7 +348,8 @@ function read_summary() {
 		sysctl_cc: trim(readfile('/proc/sys/net/ipv4/tcp_congestion_control') || ''),
 		nfq_bound: queues ? length(split(queues, '\n')) : 0,
 		mode,
-		flow_offload_mode: main.flow_offload_mode || (main.disable_flow_offload == '0' ? 'passthrough' : 'strict'),
+		flow_offload_mode: flow_mode,
+		...health(mode, main.enabled == '1' || running, healthy, flow_mode),
 		uarf_running: running ? 1 : 0,
 		ebpf_tc_active: attached ? 1 : 0,
 		nft_campusguard: nft.loaded ? 1 : 0,
@@ -349,7 +359,7 @@ function read_summary() {
 		dhcp_vendorid: u.get('network', pc, 'vendorid'),
 		dhcp_hostname: u.get('network', pc, 'hostname'),
 		dhcp_reqopts: u.get('network', pc, 'reqopts'),
-		totals: fresh ? totals : null,
+		totals: running && healthy == (mode == 'dual_split' ? 2 : 1) ? totals : null,
 		ttl_packets: nft.loaded ? nft.counters.cg_ttl.p : null
 	};
 }
@@ -363,7 +373,8 @@ const methods = {
 			const enabled = u.get('campusguard', 'main', 'enabled') == '1';
 			const mode = trim(readfile('/tmp/campusguard/active_mode') ?? '') || (u.get('campusguard', 'main', 'mode') ?? 'single_pc');
 			const ttl_target = +(u.get('campusguard', 'main', 'ttl_value') ?? 128);
-			const flow_mode = u.get('campusguard', 'main', 'flow_offload_mode') ?? 'strict';
+			const flow_mode = u.get('campusguard', 'main', 'flow_offload_mode') ||
+				(u.get('campusguard', 'main', 'disable_flow_offload') == '0' ? 'passthrough' : 'strict');
 			const pc_ua = u.get('campusguard', 'main', 'pc_ua') ?? '';
 			const mb_ua = u.get('campusguard', 'main', 'mb_ua') ?? '';
 
@@ -382,9 +393,10 @@ const methods = {
 			}
 
 			const now = time();
-			const uarf = merge_uarf(instances, leases);
+			const uarf = merge_uarf(instances, leases, now);
 			const fresh_pc = is_fresh_stats(uarf_pc, now) ? uarf_pc : null;
 			const fresh_mb = is_fresh_stats(uarf_mb, now) ? uarf_mb : null;
+			const healthy = mode == 'dual_split' ? (fresh_pc ? 1 : 0) + (fresh_mb ? 1 : 0) : (uarf.running ? 1 : 0);
 			const nft = read_nft_stats();
 			const ct_count = read_int_file('/proc/sys/net/netfilter/nf_conntrack_count');
 			const ct_max = read_int_file('/proc/sys/net/netfilter/nf_conntrack_max');
@@ -397,6 +409,7 @@ const methods = {
 				mode,
 				ttl_target,
 				flow_mode,
+				...health(mode, enabled || uarf.running, healthy, flow_mode),
 				target_ua: {
 					pc: pc_ua,
 					mb: mb_ua

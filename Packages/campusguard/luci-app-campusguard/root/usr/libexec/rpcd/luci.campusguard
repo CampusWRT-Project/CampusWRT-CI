@@ -7,6 +7,16 @@ wizard_failed() {
 	exit 0
 }
 
+wizard_done() {
+	# Reload sequentially so network configuration commits cannot race.
+	(
+		/etc/init.d/campusguard reload
+		[ -f /etc/config/campusauth ] && /etc/init.d/campusauth reload
+	) >/dev/null 2>&1 &
+	printf '{"ok":true,"mode":"%s","auth":"%s"}\n' "$w_mode" "$w_auth"
+	exit 0
+}
+
 case "$1" in
 	list)
 		echo '{"status":{},"capture":{"seconds":5},"live_audit":{"seconds":5},"reload":{},"diag":{},"clients":{},"repair":{"action":"restart_campusguard"},"apply_wizard":{"mode":"single_pc","auth":"none","username":"","password":"","province":"chongqing","esurfing_profile":"hubei_mac"}}'
@@ -70,6 +80,10 @@ case "$1" in
 				case "$w_es" in
 					''|*[!a-z0-9_]*) w_es="hubei_mac" ;;
 				esac
+				if [ "$w_auth" != none ] && [ ! -f /etc/config/campusauth ]; then
+					echo '{"ok":false,"error":"campusauth_missing"}'
+					exit 0
+				fi
 				uci set campusguard.main.enabled='1' || wizard_failed
 				uci set "campusguard.main.mode=${w_mode}" || wizard_failed
 				if [ "$w_mode" = "single_mb" ]; then
@@ -81,6 +95,10 @@ case "$1" in
 				fi
 				uci commit campusguard || wizard_failed
 
+				if [ "$w_auth" = none ] && [ ! -f /etc/config/campusauth ]; then
+					wizard_done
+				fi
+				chmod 600 /etc/config/campusauth || wizard_failed
 				prev_nk="$(uci -q get campusauth.netkeeper.enabled || echo 0)"
 				# Reset CampusAuth dialer toggles (including secondary cascade toggles) before enabling selected preset
 				for sec in mentohust minieap drcom atclient esurfing weblogin netkeeper; do
@@ -101,18 +119,13 @@ case "$1" in
 						[ -n "$w_pass" ] && printf "set campusauth.%s.password=%s\n" "$w_auth" "$(uci_sq "$w_pass")"
 					} | uci -q batch || wizard_failed
 				fi
-				uci commit campusauth || wizard_failed
-				chmod 600 /etc/config/campusauth 2>/dev/null || true
+				(umask 077 && uci commit campusauth) || wizard_failed
+				chmod 600 /etc/config/campusauth || wizard_failed
 
 				if [ "$w_auth" = "netkeeper" ] || [ "$prev_nk" = "1" ] || [ "$(uci -q get network.wan.proto)" = "netkeeper" ]; then
 					/usr/bin/campusauth-ctl apply-netkeeper | jsonfilter -e '@.ok' | grep -qx true || wizard_failed
 				fi
-				# Reload sequentially inside one background subshell so concurrent uci commits never race on network config
-				(
-					/etc/init.d/campusguard reload >/dev/null 2>&1
-					/etc/init.d/campusauth reload >/dev/null 2>&1
-				) >/dev/null 2>&1 &
-				printf '{"ok":true,"mode":"%s","auth":"%s"}\n' "$w_mode" "$w_auth"
+				wizard_done
 				;;
 		esac
 		;;

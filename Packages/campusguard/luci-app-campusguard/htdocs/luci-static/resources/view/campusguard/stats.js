@@ -98,7 +98,7 @@ return view.extend({
 	_histMax: 60,
 	_hist: null,
 	_filter: '',
-	_lastSampleSig: '',
+	_lastSampleSig: null,
 	_lastSamples: [],
 	_lastNow: 0,
 	_els: null,
@@ -333,12 +333,22 @@ return view.extend({
 		if (!d || !this._els) return;
 		this._lastRaw = d;
 		var els = this._els;
+		var u = d.uarf || {};
+		// Partial dual totals and unloaded nft counters cannot be compared to a full sample.
+		var valid = d.enabled && u.running && !d.degraded && u.totals && u.nfq && u.ebpf &&
+			d.nft && d.nft.loaded && d.nft.counters && d.ts - u.ts >= -5 && d.ts - u.ts < 15;
 		var flat = this._extractFlat(d);
 		var nowMs = performance.now();
 		var dt = this._prevMs > 0 ? Math.max(0.2, (nowMs - this._prevMs) / 1000) : 0;
 
 		var rEbpf = 0, rNfq = 0, rUa = 0, rIpid = 0, rTtl = 0, rTcp = 0, rBlk = 0, rFast = 0;
-		if (this._prev && dt > 0) {
+		if (valid && this._prev && this._baseline) {
+			for (var key in flat) {
+				if (flat[key] < this._prev[key])
+					this._baseline[key] = flat[key];
+			}
+		}
+		if (valid && this._prev && dt > 0) {
 			var diff = function(a, b) { return a >= b ? (a - b) / dt : 0; };
 			rEbpf = diff(flat.ebpf_pkts, this._prev.ebpf_pkts);
 			rNfq = diff(flat.nfq_pkts, this._prev.nfq_pkts);
@@ -352,15 +362,19 @@ return view.extend({
 				this._prev.ebpf_pkts + this._prev.game_cdn_pkts + this._prev.enc_bypass_pkts + this._prev.non_http_pkts
 			);
 		}
-		this._prev = flat;
-		this._prevMs = nowMs;
+		if (valid) {
+			this._prev = flat;
+			this._prevMs = nowMs;
+		}
 
-		var u = d.uarf || {};
 		var sys = d.system || {};
 		var ebpfOn = !!(u.ebpf && u.ebpf.attached);
 
 		// Top bar status badges
-		if (d.enabled && u.running) {
+		if (d.mode === 'dual_split' && d.degraded) {
+			els.status_pill.className = 'cg-pill warn';
+			els.status_txt.textContent = '双线降级运行 · 在线实例 ' + d.healthy_instances + '/' + d.expected_instances;
+		} else if (d.enabled && u.running) {
 			els.status_pill.className = 'cg-pill ok';
 			els.status_txt.textContent = ebpfOn ? '运行中 · eBPF TCX + NFQUEUE' : '运行中 · NFQUEUE 模式';
 		} else if (d.enabled) {
@@ -396,7 +410,7 @@ return view.extend({
 		var vNfq = this._rel(flat, 'nfq_pkts');
 		var vFastTotal = vEbpf + vGame + vEnc + vNonHttp;
 		var vGrandTotal = vFastTotal + vNfq;
-		var offloadPct = vGrandTotal > 0 ? ((vFastTotal * 100) / vGrandTotal) : 100;
+		var offloadPct = vGrandTotal > 0 ? (vFastTotal * 100 / vGrandTotal).toFixed(1) + '%' : '—';
 
 		// KPI Cards
 		els.kpi_ua_val.textContent = fmtNum(vUa);
@@ -421,7 +435,7 @@ return view.extend({
 			' · QUIC ' + fmtNum(this._rel(flat, 'quic_pkts')) +
 			' · DPI-UDP ' + fmtNum(this._rel(flat, 'dpi_udp_pkts'));
 
-		els.kpi_fast_val.textContent = offloadPct.toFixed(1) + '%';
+		els.kpi_fast_val.textContent = offloadPct;
 		els.kpi_fast_rate.textContent = fmtRate(rFast, 'pps');
 		els.kpi_fast_sub.textContent = '游戏白名单 ' + fmtNum(vGame) + ' · 加密免排队 ' + fmtNum(vEnc) + ' · NFQ ' + fmtNum(vNfq);
 
@@ -453,43 +467,40 @@ return view.extend({
 			h.ebpf.shift(); h.nfq.shift(); h.ua.shift(); h.blk.shift();
 		}
 
-		var maxPps = 10;
-		for (var i = 0; i < h.ebpf.length; i++) {
-			if (h.ebpf[i] > maxPps) maxPps = h.ebpf[i];
-			if (h.nfq[i] > maxPps) maxPps = h.nfq[i];
-		}
+		var observedPeak = 0;
+		for (var i = 0; i < h.ebpf.length; i++)
+			observedPeak = Math.max(observedPeak, h.ebpf[i], h.nfq[i]);
+		var maxPps = Math.max(10, observedPeak);
 		var lp1 = buildSvgPoints(h.ebpf, maxPps, 400, 110, 4);
 		var lp2 = buildSvgPoints(h.nfq, maxPps, 400, 110, 4);
 		els.ch_pps_l1.setAttribute('points', lp1);
 		els.ch_pps_a1.setAttribute('points', buildAreaPoints(lp1, 400, 110, 4));
 		els.ch_pps_l2.setAttribute('points', lp2);
 		els.ch_pps_a2.setAttribute('points', buildAreaPoints(lp2, 400, 110, 4));
-		els.ch_pps_peak.textContent = '峰值: ' + fmtRate(maxPps, 'pps');
+		els.ch_pps_peak.textContent = '峰值: ' + fmtRate(observedPeak, 'pps');
 
-		var maxAct = 5;
-		for (var j = 0; j < h.ua.length; j++) {
-			if (h.ua[j] > maxAct) maxAct = h.ua[j];
-			if (h.blk[j] > maxAct) maxAct = h.blk[j];
-		}
+		observedPeak = 0;
+		for (var j = 0; j < h.ua.length; j++)
+			observedPeak = Math.max(observedPeak, h.ua[j], h.blk[j]);
+		var maxAct = Math.max(5, observedPeak);
 		var la1 = buildSvgPoints(h.ua, maxAct, 400, 110, 4);
 		var la2 = buildSvgPoints(h.blk, maxAct, 400, 110, 4);
 		els.ch_act_l1.setAttribute('points', la1);
 		els.ch_act_a1.setAttribute('points', buildAreaPoints(la1, 400, 110, 4));
 		els.ch_act_l2.setAttribute('points', la2);
 		els.ch_act_a2.setAttribute('points', buildAreaPoints(la2, 400, 110, 4));
-		els.ch_act_peak.textContent = '峰值: ' + fmtRate(maxAct, '/s');
+		els.ch_act_peak.textContent = '峰值: ' + fmtRate(observedPeak, '/s');
 
 		// Target UA preview & Top-32 UA samples table (diff-guarded)
 		var targetUa = d.mode === 'single_mb' ? (d.target_ua && d.target_ua.mb) : (d.target_ua && d.target_ua.pc);
 		els.ua_target.textContent = '目标替换 UA: ' + (u.ua_mode === 'repeat-F' ? "等长 'F' 填充模式" : (targetUa || '-'));
 		var samples = u.ua_samples || [];
-		var sig = '';
-		for (var sIdx = 0; sIdx < samples.length; sIdx++) {
-			var sm = samples[sIdx];
-			sig += (sm.ip || '') + '|' + (sm.hits || 0) + '|' + (sm.last_seen || 0) + ';';
-		}
+		var now = d.ts || Math.floor(Date.now() / 1000);
+		var sig = JSON.stringify(samples.map(function(sm) {
+			return [sm.ip, sm.host, sm.role, sm.ua, sm.hits, sm.last_seen, fmtAgo(sm.last_seen, now)];
+		}));
 		this._lastSamples = samples;
-		this._lastNow = d.ts || Math.floor(Date.now() / 1000);
+		this._lastNow = now;
 		if (sig !== this._lastSampleSig) {
 			this._lastSampleSig = sig;
 			this._renderUaTable(samples, this._lastNow);
@@ -565,6 +576,7 @@ return view.extend({
 		this._hist = { ebpf: [], nfq: [], ua: [], blk: [] };
 		this._prev = null;
 		this._prevMs = 0;
+		this._lastSampleSig = null;
 
 		// Top status bar + controls
 		var statusDot = E('span', { 'class': 'cg-dot' });

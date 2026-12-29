@@ -68,7 +68,10 @@ return view.extend({
 		var userInp = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': '校园网账号（可选）' });
 		var passInp = E('input', { 'type': 'password', 'class': 'cbi-input-text', 'placeholder': '校园网密码（可选）' });
 
+		var webHint = E('small', { 'style': 'display:none' },
+			_('首次使用 WebLogin，请先在 CampusAuth 中配置学校预设和登录 URL。'));
 		authSel.addEventListener('change', function() {
+			webHint.style.display = authSel.value === 'weblogin' ? 'block' : 'none';
 			esSel.style.display = (authSel.value === 'esurfing') ? '' : 'none';
 			nkSel.style.display = (authSel.value === 'netkeeper') ? '' : 'none';
 		});
@@ -241,10 +244,20 @@ return view.extend({
 					E('h3', { 'class': 'cw-card-title' }, _('一、新手三步快速配置向导')),
 					E('button', {
 						'class': 'cbi-button cbi-button-apply',
-						'click': function() {
-							callWizard(modeSel.value, authSel.value, userInp.value, passInp.value, nkSel.value, esSel.value).then(function(res) {
-								ui.addNotification(null, E('p', res.ok ? _('向导配置已一键应用并重载服务！') : _('向导应用失败。')), res.ok ? 'info' : 'error');
+						'click': function(ev) {
+							var btn = ev.currentTarget;
+							if (btn.disabled) return;
+							btn.disabled = true;
+							return callWizard(modeSel.value, authSel.value, userInp.value, passInp.value, nkSel.value, esSel.value).then(function(res) {
+								if (!(res && res.ok === true))
+									throw new Error(res && res.error === 'campusauth_missing'
+										? _('请先安装 CampusAuth 或选择「无需客户端」。') : _('请检查配置和服务日志。'));
+								ui.addNotification(null, E('p', _('向导配置已应用，正在重载服务。')), 'info');
 								setTimeout(function() { callDiag().then(renderDiagTable); }, 1500);
+							}).catch(function(err) {
+								ui.addNotification(null, E('p', {}, [_('向导应用失败：') + String(err)]), 'error');
+							}).finally(function() {
+								btn.disabled = false;
 							});
 						}
 					}, _('一键应用向导配置'))
@@ -259,6 +272,7 @@ return view.extend({
 						E('div', { 'class': 'cw-step-hd' }, [E('span', { 'class': 'cw-step-num' }, '2'), _('选择校园网认证方式')]),
 						E('div', { 'style': 'font-size:12px;opacity:.72;' }, _('选择学校对应的拨号或网页认证协议')),
 						authSel,
+						webHint,
 						esSel,
 						nkSel
 					]),
