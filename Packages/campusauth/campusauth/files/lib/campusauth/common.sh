@@ -42,6 +42,43 @@ EOF
 	return 0
 }
 
+# Take protocol, link state and lease from the same netifd snapshot.
+ca_iface_ipv4() {
+	local status ip
+	status="$(ubus call "network.interface.$1" status 2>/dev/null)" || return 1
+	[ "$(printf '%s' "$status" | jsonfilter -e '@.up')" = true ] || return 1
+	[ "$(printf '%s' "$status" | jsonfilter -e '@.proto')" = "$2" ] || return 1
+	ip="$(printf '%s' "$status" | jsonfilter -e '@["ipv4-address"][0].address')"
+	ca_valid_ipv4 "$ip" && [ "$ip" != 0.0.0.0 ] || return 1
+	printf '%s\n' "$ip"
+}
+
+ca_switch_iface() {
+	local iface="$1" proto="$2" timeout="$3" i=0 up ip
+	[ "$(uci -q get "network.$iface.proto")" = "$proto" ] || return 1
+	# Require an observed down edge. A new lease may reuse the previous IP.
+	ifdown "$iface" >/dev/null 2>&1 || return 1
+	while [ "$i" -lt "$timeout" ]; do
+		up="$(ubus call "network.interface.$iface" status 2>/dev/null | jsonfilter -e '@.up')"
+		[ "$up" = false ] && break
+		sleep 1
+		i=$((i + 1))
+	done
+	[ "$up" = false ] || return 1
+	ubus call network reload >/dev/null 2>&1 || return 1
+	ifup "$iface" >/dev/null 2>&1 || return 1
+	while [ "$i" -lt "$timeout" ]; do
+		if ip="$(ca_iface_ipv4 "$iface" "$proto")"; then
+			printf '%s\n' "$ip" > /tmp/campusauth/wanip || return 1
+			log_msg "Interface $iface switched to $proto and obtained IP $ip"
+			return 0
+		fi
+		sleep 1
+		i=$((i + 1))
+	done
+	return 1
+}
+
 ca_valid_http_url() {
 	local u="$1"
 	case "$u" in

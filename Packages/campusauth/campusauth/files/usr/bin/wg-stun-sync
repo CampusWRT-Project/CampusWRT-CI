@@ -128,27 +128,51 @@ CUR_EP="$(wg show "$IFACE" endpoints 2>/dev/null | awk -v p="$PUB" '$1==p {print
 CUR_LPORT="$(wg show "$IFACE" listen-port 2>/dev/null)" || CUR_LPORT=""
 STALE_EP="$CUR_EP"
 case "$STALE_EP" in ''|'(none)') STALE_EP="$NEW_EP" ;; esac
-ep_host=""
-ep_port=""
+stale_ep_host=""
+stale_ep_port=""
 case "$STALE_EP" in
 	\[*\]:*)
-		ep_host="${STALE_EP#\[}"
-		ep_host="${ep_host%%\]:*}"
-		ep_port="${STALE_EP##*\]:}"
+		stale_ep_host="${STALE_EP#\[}"
+		stale_ep_host="${stale_ep_host%%\]:*}"
+		stale_ep_port="${STALE_EP##*\]:}"
 		;;
 	*:*)
-		ep_host="${STALE_EP%%:*}"
-		ep_port="${STALE_EP##*:}"
+		stale_ep_host="${STALE_EP%%:*}"
+		stale_ep_port="${STALE_EP##*:}"
 		;;
 esac
-if command -v conntrack >/dev/null 2>&1 && [ -n "$ep_host" ] && [ -n "$ep_port" ]; then
-	set -- -D -p udp -d "$ep_host" --dport "$ep_port"
-	case "$ep_host" in *:*) set -- "$@" -f ipv6 ;; esac
+
+# Realign only the new endpoint's pinned IPv4 route. Octets were validated above.
+new_ep_host="${NEW_EP%:*}"
+if printf '%s\n' "$new_ep_host" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+	best_def="$(ip -4 route show default 2>/dev/null | head -n1 || true)"
+	best_gw="$(printf '%s\n' "$best_def" | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')"
+	best_dev="$(printf '%s\n' "$best_def" | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')"
+	best_src="$(printf '%s\n' "$best_def" | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')"
+	cur_host_rt="$(ip -4 route show exact "${new_ep_host}/32" 2>/dev/null | head -n1 || true)"
+	cur_host_dev="$(printf '%s\n' "$cur_host_rt" | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')"
+	if [ -n "$best_dev" ] && [ -n "$cur_host_dev" ] && [ "$cur_host_dev" != "$best_dev" ] && [ "$best_dev" != "$IFACE" ]; then
+		set -- dev "$best_dev"
+		if [ -n "$best_gw" ]; then
+			set -- via "$best_gw" "$@"
+			[ -z "$best_src" ] || set -- "$@" src "$best_src"
+		fi
+		if ip -4 route replace "${new_ep_host}/32" "$@" 2>/dev/null; then
+			ip -4 route del "${new_ep_host}/32" dev "$cur_host_dev" 2>/dev/null || true
+		fi
+	fi
+fi
+
+# Never flush another socket's flow when the local listen port is unknown.
+if command -v conntrack >/dev/null 2>&1 && [ -n "$stale_ep_host" ] && [ -n "$stale_ep_port" ]; then
 	case "$CUR_LPORT" in
-		''|0|*[!0-9]*) ;;
-		*) set -- "$@" --sport "$CUR_LPORT" ;;
+		''|0*|*[!0-9]*) ;;
+		*)
+			set -- -D -p udp -d "$stale_ep_host" --dport "$stale_ep_port" --sport "$CUR_LPORT"
+			case "$stale_ep_host" in *:*) set -- "$@" -f ipv6 ;; esac
+			conntrack "$@" >/dev/null 2>&1 || true
+			;;
 	esac
-	conntrack "$@" >/dev/null 2>&1 || true
 fi
 UCI_LPORT="$(uci -q get "network.${IFACE}.listen_port" || true)"
 if [ -z "$UCI_LPORT" ] || [ "$UCI_LPORT" = "0" ]; then

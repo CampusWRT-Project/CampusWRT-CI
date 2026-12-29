@@ -12,27 +12,29 @@
 CG_IPV6_BACKUP="/etc/campusguard/ipv6_orig.env"
 CG_IPV6_BACKUP_LEGACY="/tmp/campusguard/ipv6_orig.env"
 
+_cg_snapshot_option() {
+	local value present=1
+	value="$(uci -q get "$2")" || present=0
+	case "$value" in *[!A-Za-z0-9_:.@/[:blank:]-]*) return 1 ;; esac
+	printf "HAS_%s='%s'\nORIG_%s='%s'\n" "$1" "$present" "$1" "$value"
+}
+
 _cg_save_orig_ipv6() {
 	[ -f "$CG_IPV6_BACKUP" ] && return 0
 	[ -f "$CG_IPV6_BACKUP_LEGACY" ] && return 0
 	mkdir -p /etc/campusguard 2>/dev/null || true
-	local cur_ra cur_d6 cur_ndp cur_radef cur_ip6cls cur_ula
-	cur_ra="$(uci -q get dhcp.lan.ra || true)"
-	cur_d6="$(uci -q get dhcp.lan.dhcpv6 || true)"
-	cur_ndp="$(uci -q get dhcp.lan.ndp || true)"
-	cur_radef="$(uci -q get dhcp.lan.ra_default || true)"
-	cur_ip6cls="$(uci -q get network.lan.ip6class || true)"
-	cur_ula="$(uci -q get network.globals.ula_prefix || true)"
-	# The backup must be readable by the same strict parser during rollback.
-	case "$cur_ra$cur_d6$cur_ndp$cur_radef$cur_ip6cls$cur_ula" in
-		*[!A-Za-z0-9_:.@/[:blank:]-]*) return 1 ;;
-	esac
 	local tmp target
 	for target in "$CG_IPV6_BACKUP" "$CG_IPV6_BACKUP_LEGACY"; do
 		tmp="$(mktemp "${target}.XXXXXX" 2>/dev/null)" || continue
-		if printf "BACKUP_VER='2'\nORIG_RA='%s'\nORIG_DHCPV6='%s'\nORIG_NDP='%s'\nORIG_RA_DEF='%s'\nORIG_IP6CLASS='%s'\nORIG_ULA='%s'\n" \
-			"$cur_ra" "$cur_d6" "$cur_ndp" "$cur_radef" "$cur_ip6cls" "$cur_ula" > "$tmp" &&
-		   mv -f "$tmp" "$target"; then
+		if {
+			echo 'BACKUP_VERSION=3' &&
+			_cg_snapshot_option RA dhcp.lan.ra &&
+			_cg_snapshot_option DHCPV6 dhcp.lan.dhcpv6 &&
+			_cg_snapshot_option NDP dhcp.lan.ndp &&
+			_cg_snapshot_option RA_DEF dhcp.lan.ra_default &&
+			_cg_snapshot_option IP6CLASS network.lan.ip6class &&
+			_cg_snapshot_option ULA network.globals.ula_prefix
+		} > "$tmp" && mv -f "$tmp" "$target"; then
 			return 0
 		fi
 		rm -f "$tmp"
@@ -134,11 +136,18 @@ cg_apply_ipv6_policy() {
 }
 
 _cg_restore_option() {
-	[ "$(uci -q get "$1")" != "$2" ] || return 0
-	if [ -n "$2" ]; then
-		uci -q set "$1=$2"
+	local path="$1" present="$2" value="$3" current exists=1 cls
+	current="$(uci -q get "$path")" || exists=0
+	[ "$present" = "$exists" ] && [ "$current" = "$value" ] && return 0
+	if [ "$present" = 0 ]; then
+		uci -q delete "$path" || return 1
+	elif [ "$path" = network.lan.ip6class ] && [ -n "$value" ]; then
+		if [ "$exists" = 1 ]; then uci -q delete "$path" || return 1; fi
+		for cls in $value; do
+			uci -q add_list "$path=$cls" || return 1
+		done
 	else
-		uci -q delete "$1"
+		uci -q set "$path=$value" || return 1
 	fi
 }
 
@@ -153,13 +162,32 @@ cg_restore_ipv6_policy() {
 	fi
 	local ORIG_RA="server" ORIG_DHCPV6="server" ORIG_NDP="" ORIG_RA_DEF="" ORIG_IP6CLASS=""
 	# Read the existing backup format as data, including pre-upgrade files.
-	local key value seen="" BACKUP_VER="" ORIG_ULA=""
+	local key value seen="" version=1
+	local HAS_RA=0 HAS_DHCPV6=0 HAS_NDP=0 HAS_RA_DEF=0 HAS_IP6CLASS=0
+	local HAS_ULA="" ORIG_ULA=""
 	while IFS='=' read -r key value; do
+		if [ "$key" = BACKUP_VERSION ] || [ "$key" = BACKUP_VER ]; then
+			[ -z "$seen" ] && [ "$version" = 1 ] || return 1
+			case "$key=$value" in
+				BACKUP_VERSION=2|BACKUP_VERSION=3) version="$value" ;;
+				"BACKUP_VER='2'") version=orig2 ;;
+				*) return 1 ;;
+			esac
+			continue
+		fi
 		case "$value" in \'*\') value="${value#\'}"; value="${value%\'}" ;; *) return 1 ;; esac
 		case "$value" in *[!A-Za-z0-9_:.@/[:blank:]-]*) return 1 ;; esac
 		seen="${seen} $key"
 		case "$key" in
-			BACKUP_VER) [ "$value" = 2 ] || return 1; BACKUP_VER="$value" ;;
+			HAS_*) [ "$value" = 0 ] || [ "$value" = 1 ] || return 1 ;;
+		esac
+		case "$key" in
+			HAS_RA) HAS_RA="$value" ;;
+			HAS_DHCPV6) HAS_DHCPV6="$value" ;;
+			HAS_NDP) HAS_NDP="$value" ;;
+			HAS_RA_DEF) HAS_RA_DEF="$value" ;;
+			HAS_IP6CLASS) HAS_IP6CLASS="$value" ;;
+			HAS_ULA) HAS_ULA="$value" ;;
 			ORIG_ULA) ORIG_ULA="$value" ;;
 			ORIG_RA) ORIG_RA="$value" ;;
 			ORIG_DHCPV6) ORIG_DHCPV6="$value" ;;
@@ -169,30 +197,37 @@ cg_restore_ipv6_policy() {
 			*) return 1 ;;
 		esac
 	done < "$backup_file" || return 1
-	case "$seen" in
-		" ORIG_RA ORIG_DHCPV6 ORIG_NDP ORIG_RA_DEF ORIG_IP6CLASS"|" BACKUP_VER ORIG_RA ORIG_DHCPV6 ORIG_NDP ORIG_RA_DEF ORIG_IP6CLASS ORIG_ULA") ;;
-		*) return 1 ;;
-	esac
-	# Guard against poisoned legacy /tmp backup saved after an earlier reboot
-	if [ -z "$BACKUP_VER" ] && [ "$ORIG_RA" = "disabled" ] && [ "$ORIG_DHCPV6" = "disabled" ]; then
-		ORIG_RA="server"
-		ORIG_DHCPV6="server"
+	local expected
+	if [ "$version" = 2 ] || [ "$version" = 3 ]; then
+		expected=" HAS_RA ORIG_RA HAS_DHCPV6 ORIG_DHCPV6 HAS_NDP ORIG_NDP HAS_RA_DEF ORIG_RA_DEF HAS_IP6CLASS ORIG_IP6CLASS"
+		[ "$version" != 3 ] || expected="$expected HAS_ULA ORIG_ULA"
+	else
+		expected=" ORIG_RA ORIG_DHCPV6 ORIG_NDP ORIG_RA_DEF ORIG_IP6CLASS"
+		if [ "$version" = orig2 ]; then
+			expected="$expected ORIG_ULA"
+			HAS_ULA=0
+			[ -n "$ORIG_ULA" ] && HAS_ULA=1
+		fi
+		# Only unversioned snapshots may contain our own post-reboot defaults.
+		if [ "$version" = 1 ] && [ "$ORIG_RA" = disabled ] && [ "$ORIG_DHCPV6" = disabled ]; then
+			ORIG_RA=server
+			ORIG_DHCPV6=server
+		fi
+		[ -n "$ORIG_RA" ] && HAS_RA=1
+		[ -n "$ORIG_DHCPV6" ] && HAS_DHCPV6=1
+		[ -n "$ORIG_NDP" ] && HAS_NDP=1
+		[ -n "$ORIG_RA_DEF" ] && HAS_RA_DEF=1
+		[ -n "$ORIG_IP6CLASS" ] && HAS_IP6CLASS=1
 	fi
 
-	_cg_restore_option dhcp.lan.ra "$ORIG_RA" || return 1
-	_cg_restore_option dhcp.lan.dhcpv6 "$ORIG_DHCPV6" || return 1
-	_cg_restore_option dhcp.lan.ndp "$ORIG_NDP" || return 1
-	_cg_restore_option dhcp.lan.ra_default "$ORIG_RA_DEF" || return 1
-	[ -z "$BACKUP_VER" ] || _cg_restore_option network.globals.ula_prefix "$ORIG_ULA" || return 1
-	if [ "$(uci -q get network.lan.ip6class || true)" != "$ORIG_IP6CLASS" ]; then
-		if uci -q get network.lan.ip6class >/dev/null; then
-			uci -q delete network.lan.ip6class || return 1
-		fi
-		local cls
-		for cls in $ORIG_IP6CLASS; do
-			uci -q add_list "network.lan.ip6class=${cls}" || return 1
-		done
-	fi
+	[ "$seen" = "$expected" ] || return 1
+	_cg_restore_option dhcp.lan.ra "$HAS_RA" "$ORIG_RA" || return 1
+	_cg_restore_option dhcp.lan.dhcpv6 "$HAS_DHCPV6" "$ORIG_DHCPV6" || return 1
+	_cg_restore_option dhcp.lan.ndp "$HAS_NDP" "$ORIG_NDP" || return 1
+	_cg_restore_option dhcp.lan.ra_default "$HAS_RA_DEF" "$ORIG_RA_DEF" || return 1
+	_cg_restore_option network.lan.ip6class "$HAS_IP6CLASS" "$ORIG_IP6CLASS" || return 1
+	# Unversioned and BACKUP_VERSION=2 snapshots never recorded ULA.
+	[ -z "$HAS_ULA" ] || _cg_restore_option network.globals.ula_prefix "$HAS_ULA" "$ORIG_ULA" || return 1
 
 	# Retry reloads even after a previous attempt committed successfully.
 	uci commit network && uci commit dhcp || return 1

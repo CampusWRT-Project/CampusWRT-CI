@@ -1,0 +1,80 @@
+From: CampusWRT <campuswrt@local>
+Subject: [PATCH] cpufreq: qcom-nvmem: cap IPQ6000 without cpu-supply at 1.2GHz
+
+Upstream qualcommax DTS patches set opp-supported-hw = <0xf> on the
+1320/1440/1512 MHz OPPs in ipq6018.dtsi so IPQ6000 boards with active
+CPR4 + PMIC voltage scaling (cpu-supply) can boost up to 1.512 GHz.
+
+However, several IPQ6000 boards (including ZN M2, CMIOT AX18, Link
+NN6000 v1/v2, GL-AX1800/AXT1800, RE-SS-01, and AP3000-2C) disable &rpm
+and omit cpu-supply on &CPU0..&CPU3. Running these unregulated boards at
+1.32-1.512 GHz without raising core voltage causes silent undervolt brownout
+resets under load.
+
+Restrict 1320/1440/1512 MHz OPPs to BIT(0..2) (<0x7>) while keeping
+864/1056/1200 MHz enabled on BIT(3) (<0xf>), and assign
+IPQ6000_UNREGULATED_VERSION (BIT(3)) in qcom-cpufreq-nvmem when IPQ6000
+CPU0 has no cpu-supply property. Boards with cpu-supply keep BIT(2)
+unchanged.
+
+Signed-off-by: CampusWRT <campuswrt@local>
+---
+--- a/arch/arm64/boot/dts/qcom/ipq6018.dtsi
++++ b/arch/arm64/boot/dts/qcom/ipq6018.dtsi
+@@ -133,21 +133,21 @@
+ 		opp-1320000000 {
+ 			opp-hz = /bits/ 64 <1320000000>;
+ 			opp-microvolt = <862500>;
+-			opp-supported-hw = <0xf>;
++			opp-supported-hw = <0x7>;
+ 			clock-latency-ns = <200000>;
+ 		};
+ 
+ 		opp-1440000000 {
+ 			opp-hz = /bits/ 64 <1440000000>;
+ 			opp-microvolt = <925000>;
+-			opp-supported-hw = <0xf>;
++			opp-supported-hw = <0x7>;
+ 			clock-latency-ns = <200000>;
+ 		};
+ 
+ 		opp-1512000000 {
+ 			opp-hz = /bits/ 64 <1512000000>;
+ 			opp-microvolt = <937500>;
+-			opp-supported-hw = <0xf>;
++			opp-supported-hw = <0x7>;
+ 			clock-latency-ns = <200000>;
+ 		};
+ 
+--- a/drivers/cpufreq/qcom-cpufreq-nvmem.c
++++ b/drivers/cpufreq/qcom-cpufreq-nvmem.c
+@@ -38,7 +38,8 @@ enum ipq806x_versions {
+ 	IPQ8065_VERSION,
+ };
+ 
+-#define IPQ6000_VERSION	BIT(2)
++#define IPQ6000_VERSION			BIT(2)
++#define IPQ6000_UNREGULATED_VERSION	BIT(3)
+ 
+ enum ipq8074_versions {
+ 	IPQ8074_HAWKEYE_VERSION = 0,
+@@ -346,9 +347,17 @@ static int qcom_cpufreq_ipq6018_name_ver
+ 		 * IPQ6018 family only has one bit to advertise the CPU
+ 		 * speed-bin, but that is not enough for IPQ6000 which
+ 		 * is only rated up to 1.2GHz.
+-		 * So for IPQ6000 manually set BIT(2) based on SMEM ID.
++		 * Boards without a CPU voltage regulator (cpu-supply) cannot
++		 * raise voltage for 1.32-1.512GHz OPPs and must stay capped
++		 * at the rated 1.2GHz ceiling to prevent undervolt resets.
+ 		 */
+-		drv->versions = IPQ6000_VERSION;
++		if (!of_property_present(cpu_dev->of_node, "cpu-supply")) {
++			dev_info(cpu_dev,
++				 "IPQ6000 without cpu-supply; capping CPU OPP at 1.2GHz\n");
++			drv->versions = IPQ6000_UNREGULATED_VERSION;
++		} else {
++			drv->versions = IPQ6000_VERSION;
++		}
+ 		break;
+ 	default:
+ 		dev_err(cpu_dev,

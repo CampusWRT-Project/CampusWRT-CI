@@ -10,7 +10,6 @@ ONCE=0
 
 ca_init_runtime
 LOG="/tmp/campusauth/watchdog.log"
-OUTAGE=/tmp/campusauth/watchdog.outage
 
 log_msg() {
 	printf '%s [watchdog] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG"
@@ -48,7 +47,7 @@ probe_online() {
 			*generate_204*) [ "$code" = 204 ] ;;
 			*msftconnecttest*) [ "$code" = 200 ] && [ "$(cat "$body")" = "Microsoft Connect Test" ] ;;
 			*msftncsi*) [ "$code" = 200 ] && [ "$(cat "$body")" = "Microsoft NCSI" ] ;;
-			*) [ "$code" = 204 ] ;;
+			*) [ "$code" = 204 ] || [ "$code" = 200 ] ;;
 		esac
 		local rc=$?
 		rm -f "$body"
@@ -63,17 +62,8 @@ probe_online() {
 }
 
 trigger_recovery() (
-	lock /tmp/campusauth/recovery.lock || exit 1
+	lock -n /tmp/campusauth/recovery.lock || exit 1
 	trap 'lock -u /tmp/campusauth/recovery.lock' EXIT
-	now="$(awk '{print int($1)}' /proc/uptime)" || exit 1
-	delay=30
-	if [ -s "$OUTAGE" ]; then
-		read -r next delay previous < "$OUTAGE" || exit 1
-		[ "$now" -ge "$next" ] || exit 0
-		delay=$((delay * 2))
-		[ "$delay" -le 600 ] || delay=600
-	fi
-	printf '%s %s %s\n' "$((now + delay))" "$delay" "$fail_cnt" > "$OUTAGE" || exit 1
 	log_msg "Connectivity lost (${fail_cnt}/${max_fail} failures) -> executing action=${action}"
 	[ -x /lib/campusauth/notify.sh ] && /lib/campusauth/notify.sh outage "校园网断线告警" "看门狗连续 ${fail_cnt} 次探测失败，已自动触发自愈动作：${action}" >/dev/null 2>&1 &
 	case "$action" in
@@ -109,25 +99,51 @@ if [ "$ONCE" = "1" ]; then
 fi
 
 log_msg "Watchdog started (targets='${targets}' check_url='${check_url}' interval=${interval}s max_fail=${max_fail} action=${action})"
+# Save the next allowed recovery before restarting our own supervisor.
+state=/tmp/campusauth/watchdog.state
 fail_cnt=0
+backoff=20
+retry_at=0
+if [ -f "$state" ]; then
+	read -r fail_cnt backoff retry_at < "$state"
+	case "$fail_cnt:$backoff:$retry_at" in
+		*[!0-9:]*|:*|*::*|*:) fail_cnt=0; backoff=20; retry_at=0 ;;
+	esac
+fi
+
+save_watchdog() {
+	local tmp
+	tmp="$(mktemp "$state.XXXXXX")" || return 1
+	printf '%s %s %s\n' "$fail_cnt" "$backoff" "$retry_at" > "$tmp" && mv -f "$tmp" "$state" && return 0
+	rm -f "$tmp"
+	return 1
+}
+
 while true; do
 	if probe_online; then
-		if [ -s "$OUTAGE" ]; then
-			read -r next delay previous < "$OUTAGE" && fail_cnt=$((fail_cnt + previous))
-			rm -f "$OUTAGE"
-		fi
 		if [ "$fail_cnt" -gt 0 ]; then
 			log_msg "Connectivity restored after ${fail_cnt} failed probes"
 			[ -x /lib/campusauth/notify.sh ] && /lib/campusauth/notify.sh recover "校园网已自动恢复" "看门狗在 ${fail_cnt} 次探测失败后确认外网已恢复连通。" >/dev/null 2>&1 &
 		fi
 		fail_cnt=0
+		backoff=20
+		retry_at=0
+		rm -f "$state"
 	else
 		fail_cnt=$((fail_cnt + 1))
 		log_msg "Probe failed (${fail_cnt}/${max_fail})"
-		if [ "$fail_cnt" -ge "$max_fail" ]; then
-			trigger_recovery </dev/null >/dev/null 2>&1 &
-			fail_cnt=0
-			sleep 20
+		now="$(awk '{print int($1)}' /proc/uptime)"
+		if [ "$fail_cnt" -ge "$max_fail" ] && [ "$now" -ge "$retry_at" ]; then
+			retry_at=$((now + backoff))
+			backoff=$((backoff * 2))
+			[ "$backoff" -le 600 ] || backoff=600
+			if save_watchdog; then
+				trigger_recovery </dev/null >/dev/null 2>&1 &
+			else
+				log_msg "Unable to persist watchdog state, deferring recovery"
+			fi
+		else
+			save_watchdog || log_msg "Unable to persist watchdog state"
 		fi
 	fi
 	sleep "$interval"

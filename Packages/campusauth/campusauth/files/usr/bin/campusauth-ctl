@@ -9,6 +9,14 @@
 cmd="${1:-status}"
 [ "$#" -eq 0 ] || shift
 
+netkeeper_available() (
+	command -v campus-nk-pin >/dev/null 2>&1 && [ -x /usr/sbin/pppd ] &&
+		[ -r /lib/netifd/proto/netkeeper.sh ] || exit 1
+	INCLUDE_ONLY=1
+	. /lib/netifd/proto/netkeeper.sh
+	netkeeper_plugins
+)
+
 apply_netkeeper() {
 	config_load campusauth || return 1
 	local key value orig_iface
@@ -29,6 +37,7 @@ apply_netkeeper() {
 	cur_proto="$(uci -q get "network.${iface}.proto" || echo dhcp)"
 
 	if [ "$enabled" = "1" ]; then
+		netkeeper_available || return 1
 		if [ -n "$cur_proto" ] && [ "$cur_proto" != "netkeeper" ]; then
 			{
 				printf 'set campusauth.netkeeper.orig_iface=%s\n' "$(ca_uci_sq "$iface")"
@@ -149,7 +158,7 @@ EOF
 	command -v atclient >/dev/null 2>&1 && has_at=1
 	command -v esurfingclient >/dev/null 2>&1 && has_esc=1
 	command -v mwan-core >/dev/null 2>&1 && has_mwan=1
-	command -v campus-nk-pin >/dev/null 2>&1 && [ -n "$(ls /usr/lib/pppd/*/campus_netkeeper.so 2>/dev/null)" ] && has_nk=1
+	netkeeper_available && has_nk=1
 	command -v campus-srun-sign >/dev/null 2>&1 && has_srun=1
 	command -v pppoe-server >/dev/null 2>&1 && has_pppoesrv=1
 	command -v pppoe-relay >/dev/null 2>&1 && has_pppoerel=1

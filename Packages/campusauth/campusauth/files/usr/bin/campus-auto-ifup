@@ -23,12 +23,12 @@ for iface in wan wan_mb wan2 wwan "$(uci -q get campusguard.dual.wan_pc_iface)" 
 done
 
 sleep 2
-if [ "$(uci -q get multidial.main.enabled 2>/dev/null)" = "1" ]; then
-	rm -f /tmp/campusauth/multidial.booted
-	/usr/bin/multidial-ctl apply >/dev/null 2>&1 &&
-		: > /tmp/campusauth/multidial.booted || failed=1
-fi
+# service_started owns the only multi-dial attempt, including pending leases.
+rm -f /tmp/campusauth/multidial.booted || exit 1
 /etc/init.d/campusauth restart >/dev/null 2>&1 || failed=1
+if [ "$(uci -q get multidial.main.enabled 2>/dev/null)" = "1" ]; then
+	[ -f /tmp/campusauth/multidial.booted ] || failed=1
+fi
 if [ "$failed" -ne 0 ]; then
 	rm -f /tmp/campusauth/multidial.booted
 	log_msg "WAN reconnect failed or pending"

@@ -56,11 +56,20 @@ trap 'rm -f "$body"' EXIT
 delay="$interval"
 
 probe_online() {
-	code="$(curl -4 -s --proto '=http,https' --max-filesize 262144 -A "$probe_ua" -o "$body" -w '%{http_code}' --max-time 5 -- "$check_url" 2>/dev/null)" || return 1
+	code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -A "$probe_ua" -o "$body" -w '%{http_code}' --max-time 5 -- "$check_url" 2>/dev/null)" || code=000
+	[ -n "$code" ] || code=000
 	case "${check_url%%[?#]*}" in
 		*generate_204*) [ "$code" = 204 ] ;;
 		*msftconnecttest*) [ "$code" = 200 ] && grep -qF 'Microsoft Connect Test' "$body" ;;
-		*) [ "$code" = 204 ] ;;
+		*msftncsi.com/ncsi.txt) [ "$code" = 200 ] && grep -qF 'Microsoft NCSI' "$body" ;;
+		*)
+			[ "$code" = 204 ] && return 0
+			[ "$code" = 200 ] || return 1
+			# Captive gateways often return a login form or a client-side redirect.
+			tr '\r\n' '  ' < "$body" | grep -Eiq \
+				'<form[^>]*(login|portal|auth)|<input[^>]*password|<meta[^>]*refresh|(^|[^[:alnum:]_])location([.]href)?[[:space:]]*=|location[.](replace|assign)[[:space:]]*\('
+			[ "$?" = 1 ]
+			;;
 	esac
 }
 

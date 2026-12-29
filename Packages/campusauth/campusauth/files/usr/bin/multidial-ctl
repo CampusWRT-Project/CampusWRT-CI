@@ -170,7 +170,6 @@ function stop_weblogin_workers() {
 }
 
 function start_weblogin_workers(cfg, lines) {
-	stop_weblogin_workers();
 	if (!cfg.enabled || cfg.auth_proto != 'weblogin' || length(lines) == 0) return;
 
 	for (let l in lines) {
@@ -307,7 +306,7 @@ function derive_hostname(mac, role, idx) {
 
 function load_multidial_config() {
 	const u = cursor();
-	u.load('multidial');
+	if (!u.load('multidial')) die('Cannot load multi-dial configuration');
 	const enabled = (u.get('multidial', 'main', 'enabled') == '1');
 	let auth_proto = u.get('multidial', 'main', 'auth_proto') || 'esurfing';
 	if (!(auth_proto in AUTH_PROTOS)) auth_proto = 'esurfing';
@@ -341,8 +340,7 @@ function load_multidial_config() {
 			// Backward-compatible default: rows saved before per-row toggle existed default to enabled
 			const row_en = (en_raw == null || en_raw == '') ? true : (en_raw != '0');
 			const remark = trim(u.get('multidial', sid, 'remark') || u.get('multidial', sid, 'note') || '');
-			let row_parent = trim(u.get('multidial', sid, 'parent_iface') || '');
-			if (row_parent && !match(row_parent, /^[A-Za-z0-9_.-]{1,32}$/)) row_parent = '';
+			const row_parent = trim(u.get('multidial', sid, 'parent_iface') || '');
 			push(tabs[m], { idx: i, enabled: row_en, username: usr, password: pwd, remark, parent_iface: row_parent });
 		}
 	}
@@ -396,7 +394,11 @@ function build_active_lines(cfg, validate) {
 	for (let m in MODES) {
 		const rows = cfg.tabs[m] ?? [];
 		for (let r in rows) {
-			if (!r.enabled || !r.username || !r.password) continue;
+			if (!r.enabled || (!r.username && !r.password)) continue;
+			if (!r.username || !r.password) {
+				if (validate) die(`Incomplete credentials for ${m}_${r.idx}`);
+				continue;
+			}
 			if (validate && slot + (m == 'both' ? 2 : 1) > MAX_ACTIVE_LINES)
 				die(`Too many lines at ${m}_${r.idx} (maximum ${MAX_ACTIVE_LINES})`);
 			const eff_parent = (r.parent_iface && r.parent_iface != '') ? r.parent_iface : cfg.parent_iface;
@@ -534,6 +536,21 @@ function update_esurfing_json(enabled, lines) {
 	write_private_json(json_path, doc);
 }
 
+// Hotplug may run synchronously inside ifdown, or queue behind an earlier reload.
+function set_mwan_suspended(suspend) {
+	const dir = '/tmp/campus-mwan';
+	const marker = dir + '/suspended';
+	mkdir(dir, 0o700);
+	const st = lstat(dir);
+	if (!st || st.type != 'directory' || st.uid != 0 || (st.mode & 0o077))
+		die('Unsafe CampusMWAN state directory');
+	if (suspend) {
+		write_private_json(marker, { suspended: true });
+	} else if (lstat(marker) && !unlink(marker)) {
+		die('Cannot resume CampusMWAN');
+	}
+}
+
 function sync_campusmwan(cfg, lines) {
 	if (!stat('/etc/init.d/campusmwan')) return;
 	const u = cursor();
@@ -579,7 +596,12 @@ function sync_campusmwan(cfg, lines) {
 		u.set('campusmwan', l.iface, 'up_count', '2');
 	}
 	commit_required(u, 'campusmwan');
-	run_required(['/etc/init.d/campusmwan', 'restart']);
+	set_mwan_suspended(false);
+	if (run_quiet(['/etc/init.d/campusmwan', 'restart']) != 0) {
+		set_mwan_suspended(true);
+		run_quiet(['/etc/init.d/campusmwan', 'stop']);
+		die('Cannot restart CampusMWAN');
+	}
 }
 
 function apply_multiwan_arp_sysctls() {
@@ -591,10 +613,19 @@ function apply_multiwan_arp_sysctls() {
 }
 
 function sync_campusguard_mode(state, active) {
-	if (!stat('/etc/config/campusguard')) return false;
+	if (!stat('/etc/config/campusguard')) {
+		if (state[CG_MODE]) die('Cannot restore missing CampusGuard configuration');
+		return false;
+	}
 	const u_cg = cursor();
-	u_cg.load('campusguard');
+	if (!u_cg.load('campusguard')) die('Cannot load CampusGuard configuration');
 	const current = u_cg.get('campusguard', 'main', 'mode');
+	const target = active ? 'single_pc' : state[CG_MODE];
+	// A previous commit may have succeeded while the service reload failed.
+	if (current == target && state[CG_MODE] == 'dual_split') {
+		if (stat('/etc/init.d/campusguard')) run_required(['/etc/init.d/campusguard', 'reload']);
+		return false;
+	}
 	if (active) {
 		if (current != 'dual_split') return false;
 		state[CG_MODE] = current;
@@ -604,7 +635,7 @@ function sync_campusguard_mode(state, active) {
 	}
 	// CampusGuard dual_split overwrites skb->mark high bits and installs pref 100/101
 	// locking routing to 2 WANs; switch to single_pc so CampusMWAN owns N-WAN routing.
-	u_cg.set('campusguard', 'main', 'mode', active ? 'single_pc' : state[CG_MODE]);
+	if (!u_cg.set('campusguard', 'main', 'mode', target)) die('Cannot change CampusGuard mode');
 	commit_required(u_cg, 'campusguard');
 	if (stat('/etc/init.d/campusguard')) {
 		run_required(['/etc/init.d/campusguard', 'reload']);
@@ -646,15 +677,17 @@ function save_prev_parent_state(u_net, used_parents, state) {
 function restore_removed_parents(u_net, state, used_parents) {
 	const retained = {};
 	for (let p_if, vals in state) {
-		if (p_if == CG_MODE || p_if in used_parents) {
+		if (p_if == CG_MODE || p_if in used_parents || !u_net.get('network', p_if)) {
 			retained[p_if] = vals;
 			continue;
 		}
-		if (!u_net.get('network', p_if)) continue;
-		if (vals.metric != '') u_net.set('network', p_if, 'metric', `${vals.metric}`);
-		else u_net.delete('network', p_if, 'metric');
-		if (vals.peerdns != '') u_net.set('network', p_if, 'peerdns', `${vals.peerdns}`);
-		else u_net.delete('network', p_if, 'peerdns');
+		for (let key in ['metric', 'peerdns']) {
+			if (vals[key] != '') {
+				if (!u_net.set('network', p_if, key, `${vals[key]}`)) die(`Cannot restore ${p_if}.${key}`);
+			} else if (u_net.get('network', p_if, key) != null && !u_net.delete('network', p_if, key)) {
+				die(`Cannot clear ${p_if}.${key}`);
+			}
+		}
 	}
 	return retained;
 }
@@ -665,7 +698,7 @@ function apply_multidial_inner() {
 	if (cfg.enabled && cfg.auth_proto != 'dhcp_only' && length(lines) == 0)
 		return { ok: false, state: 'invalid', error: 'No enabled account with username and password' };
 	const u_net = cursor();
-	u_net.load('network');
+	if (!u_net.load('network')) die('Cannot load network configuration');
 	const net_dump = read_netifd_dump();
 	const parent_dev = resolve_parent_dev(u_net, net_dump, cfg.parent_iface);
 	const active_run = cfg.enabled && length(lines) > 0;
@@ -674,12 +707,14 @@ function apply_multidial_inner() {
 	const used_parents = [];
 	const parent_devs = {};
 	const raw = readfile(STATE_PATH);
+	if (!raw && lstat(STATE_PATH)) die('Cannot read saved multi-dial state');
 	const state = raw ? json(raw) : {};
 	if (type(state) != 'object') die('Invalid saved multi-dial state');
 
 	if (active_run) {
 		for (let l in lines) {
 			const name = l.parent_iface;
+			if (!match(name, /^[A-Za-z0-9_-]{1,32}$/)) die('Invalid parent interface');
 			if (name in used_parents) continue;
 			const dev = resolve_parent_dev(u_net, net_dump, name);
 			if (!dev) die(`Cannot resolve parent device for ${name}`);
@@ -691,6 +726,12 @@ function apply_multidial_inner() {
 			die('ESurfingClient is not installed');
 		if (cfg.auth_proto == 'weblogin' && !stat('/lib/campusauth/weblogin_runner.sh'))
 			die('WebLogin runner is not installed');
+	}
+
+	// On timeout leave the previous routing state and snapshots intact.
+	stop_weblogin_workers();
+	set_mwan_suspended(true);
+	if (active_run) {
 		// Prevent same-subnet macvlan ARP flux before interfaces even request DHCP
 		apply_multiwan_arp_sysctls();
 		save_prev_parent_state(u_net, used_parents, state);
@@ -759,8 +800,6 @@ function apply_multidial_inner() {
 		}
 	}
 	commit_required(u_net, 'network');
-	if (active_run && length(retained) != length(state))
-		write_private_json(STATE_PATH, retained);
 
 	// 2. Sync firewall wan zone
 	sync_firewall_wan_zone(zone, active_ifaces);
@@ -773,27 +812,30 @@ function apply_multidial_inner() {
 
 	// 4. Sync CampusMWAN first (installs ip rule fwmark <mark>/0xfc000000 -> table 1000+slot)
 	sync_campusmwan(cfg, lines);
-	if (!active_run && raw) {
-		sync_campusguard_mode(state, false);
-		unlink(STATE_PATH);
-	}
 
 	// 5. Orchestrate selected authentication protocol
-	if (active_run && cfg.auth_proto == 'esurfing') {
-		stop_weblogin_workers();
-		update_esurfing_json(true, lines);
-		if (stat('/etc/init.d/esurfingclient')) {
-			run_required(['/etc/init.d/esurfingclient', 'restart']);
-		}
-	} else if (active_run && cfg.auth_proto == 'weblogin') {
-		update_esurfing_json(false, []);
-		if (stat('/etc/init.d/esurfingclient')) run_required(['/etc/init.d/esurfingclient', 'stop']);
+	try {
+		const use_esurfing = active_run && cfg.auth_proto == 'esurfing';
+		update_esurfing_json(use_esurfing, lines);
+		if (use_esurfing) run_required(['/etc/init.d/esurfingclient', 'restart']);
+		else if (stat('/etc/init.d/esurfingclient')) run_required(['/etc/init.d/esurfingclient', 'stop']);
 		start_weblogin_workers(cfg, lines);
-	} else {
-		// Disabled or pure DHCP-only multi-dial
-		stop_weblogin_workers();
-		update_esurfing_json(false, []);
-		if (stat('/etc/init.d/esurfingclient')) run_required(['/etc/init.d/esurfingclient', 'stop']);
+	} catch (e) {
+		if (active_run) {
+			set_mwan_suspended(true);
+			run_quiet(['/etc/init.d/campusmwan', 'stop']);
+		}
+		die(`${e}`);
+	}
+
+	if (!active_run && raw) {
+		sync_campusguard_mode(state, false);
+		// A temporarily absent parent may need restoration on a later apply.
+		delete retained[CG_MODE];
+		if (length(retained)) write_private_json(STATE_PATH, retained);
+		else if (!unlink(STATE_PATH)) die('Cannot remove restored multi-dial state');
+	} else if (active_run && length(retained) != length(state)) {
+		write_private_json(STATE_PATH, retained);
 	}
 
 	return {
@@ -953,6 +995,7 @@ function get_status() {
 
 function stop_multidial() {
 	stop_weblogin_workers();
+	set_mwan_suspended(true);
 	update_esurfing_json(false, []);
 	if (stat('/etc/init.d/esurfingclient')) run_required(['/etc/init.d/esurfingclient', 'stop']);
 	if (stat('/etc/init.d/campusmwan')) run_required(['/etc/init.d/campusmwan', 'stop']);

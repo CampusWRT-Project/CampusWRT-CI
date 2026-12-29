@@ -4,6 +4,7 @@
 # Strictly manages only lines tagged '# campusauth-sched' in /etc/crontabs/root.
 
 . /lib/functions.sh
+. /lib/campusauth/common.sh
 
 CRON_FILE="/etc/crontabs/root"
 TAG="# campusauth-sched"
@@ -18,10 +19,12 @@ _validate_field() {
 }
 
 ca_apply_schedules() {
+	ca_init_runtime || return 1
+	local pending=/tmp/campusauth/cron_reload_pending
 	mkdir -p /etc/crontabs || return 1
 
 	local tmp failed=0
-	tmp="$(mktemp /tmp/campusauth-cron.XXXXXX)" || return 1
+	tmp="$(mktemp "${CRON_FILE}.campusauth.XXXXXX")" || return 1
 	if [ -f "$CRON_FILE" ] && ! sed '/# campusauth-sched$/d' "$CRON_FILE" > "$tmp"; then
 		rm -f "$tmp"
 		return 1
@@ -65,9 +68,14 @@ ca_apply_schedules() {
 	fi
 
 	if ! cmp -s "$CRON_FILE" "$tmp" 2>/dev/null; then
-		mv -f "$tmp" "$CRON_FILE" || { rm -f "$tmp"; return 1; }
-		/etc/init.d/cron reload >/dev/null 2>&1 || /etc/init.d/cron restart >/dev/null 2>&1
+		if ! touch "$pending" || ! mv -f "$tmp" "$CRON_FILE"; then
+			rm -f "$tmp"
+			return 1
+		fi
 	else
 		rm -f "$tmp"
 	fi
+	[ -f "$pending" ] || return 0
+	/etc/init.d/cron reload >/dev/null 2>&1 || /etc/init.d/cron restart >/dev/null 2>&1 || return 1
+	rm -f "$pending"
 }

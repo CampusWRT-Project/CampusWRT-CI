@@ -32,7 +32,10 @@ cg_apply_sysctls() {
 
 	if [ "$tcpts_strip" = "1" ]; then
 		if [ ! -s /tmp/campusguard/orig_tcp_ts ]; then
-			sysctl -n net.ipv4.tcp_timestamps > /tmp/campusguard/orig_tcp_ts || return 1
+			local tmp
+			tmp="$(mktemp /tmp/campusguard/orig_tcp_ts.XXXXXX)" || return 1
+			sysctl -n net.ipv4.tcp_timestamps > "$tmp" &&
+				mv -f "$tmp" /tmp/campusguard/orig_tcp_ts || { rm -f "$tmp"; return 1; }
 		fi
 		sysctl -qw net.ipv4.tcp_timestamps=0 || return 1
 	else
@@ -271,7 +274,7 @@ cg_start() {
 	if [ "$tcpts_strip" = "1" ] || [ "$tcpwin_norm" = "1" ]; then
 		syn_nfq=1
 	fi
-	if [ "$ebpf_offload" = "1" ] && [ -s "$UARF_EBPF_OBJ" ] && cg_uarf_ebpf_attached "$lan_dev"; then
+	if [ "$ebpf_offload" = "1" ] && [ -s "$UARF_EBPF_OBJ" ] && cg_uarf_ebpf_attached "$lan_dev" "$mode"; then
 		per_packet_l3=0
 		syn_nfq=0
 	fi
@@ -334,7 +337,7 @@ cg_start() {
 				if [ "$tcpts_strip" = "1" ] || [ "$tcpwin_norm" = "1" ]; then
 					target_syn=1
 				fi
-				if cg_uarf_ebpf_attached "$lan_dev"; then
+				if cg_uarf_ebpf_attached "$lan_dev" "$mode"; then
 					target_l3=0
 					target_syn=0
 				fi
@@ -442,7 +445,5 @@ reload_service() {
 }
 
 service_triggers() {
-	procd_add_reload_trigger "campusguard"
-	procd_add_reload_trigger "campusqos"
-	procd_add_reload_trigger "campusmwan"
+	procd_add_reload_trigger "campusguard" "campusqos" "campusmwan"
 }

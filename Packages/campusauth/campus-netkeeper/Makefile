@@ -35,13 +35,13 @@ define Build/Compile
 	$(TARGET_CC) $(TARGET_CFLAGS) -Wall -Wextra -fPIC -shared \
 		-I$(STAGING_DIR)/usr/include \
 		$(PKG_BUILD_DIR)/campus_netkeeper.c \
-		-o $(PKG_BUILD_DIR)/campus_netkeeper.so
+		$(TARGET_LDFLAGS) -o $(PKG_BUILD_DIR)/campus_netkeeper.so
 	$(TARGET_CC) $(TARGET_CFLAGS) -Wall -Wextra -DSTANDALONE_CLI \
 		$(PKG_BUILD_DIR)/campus_netkeeper.c \
-		-o $(PKG_BUILD_DIR)/campus-nk-pin
+		$(TARGET_LDFLAGS) -o $(PKG_BUILD_DIR)/campus-nk-pin
 	$(TARGET_CC) $(TARGET_CFLAGS) -Wall -Wextra \
 		$(PKG_BUILD_DIR)/campus_srun.c \
-		-o $(PKG_BUILD_DIR)/campus-srun-sign
+		$(TARGET_LDFLAGS) -o $(PKG_BUILD_DIR)/campus-srun-sign
 endef
 
 define Package/campus-netkeeper/install

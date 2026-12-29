@@ -95,11 +95,11 @@ static void nk_generate_pin(const char *raw_user, const char *radius, char prefi
 
 	if (mode == 2) {
 		/* Hainan sxplugin hex PIN format: \r\n + 8-hex(time_hash) + 4-hex(md5[0..1]) + raw_user */
-		snprintf(out, out_sz, "\r%c%02x%02x%02x%02x%02x%02x%s",
+		snprintf(out, out_sz, "\r%c%02x%02x%02x%02x%02x%02x",
 			prefix1,
 			time_hash[0], time_hash[1], time_hash[2], time_hash[3],
-			after_md5[0], after_md5[1],
-			raw_user);
+			after_md5[0], after_md5[1]);
+		memcpy(out + prefix_len, raw_user, user_len + 1);
 		return;
 	}
 
@@ -267,16 +267,14 @@ static int nk_fill_credentials(char *u, char *p, const char *proto_tag) {
 		goto cleanup;
 	}
 
-	if (u) {
-		strncpy(u, pin, MAXNAMELEN - 1);
-		u[MAXNAMELEN - 1] = '\0';
-	}
-	strncpy(user, pin, MAXNAMELEN - 1);
-	user[MAXNAMELEN - 1] = '\0';
+	/* nk_generate_pin rejects overflow and always terminates a successful PIN. */
+	const size_t pin_len = strlen(pin);
+	if (u)
+		memcpy(u, pin, pin_len + 1);
+	memcpy(user, pin, pin_len + 1);
 	/* pppd 2.5+ CHAP caches cs->name = our_name in chap_auth_with_peer() before
 	 * chap_passwd_hook() runs; update our_name in-place so CHAP_RESPONSE sends the dynamic PIN. */
-	strncpy(our_name, pin, MAXNAMELEN - 1);
-	our_name[MAXNAMELEN - 1] = '\0';
+	memcpy(our_name, pin, pin_len + 1);
 
 	/* Write passfile password ONLY into callback buffer `p` (never global `passwd`),
 	 * because pppd 2.5+ auth.c skips chap_passwd_hook on re-challenges if global passwd[0] != 0. */
@@ -290,7 +288,7 @@ static int nk_fill_credentials(char *u, char *p, const char *proto_tag) {
 		}
 	}
 
-	info("campus_netkeeper: generated %s PIN for province=%s (len=%zu)", proto_tag, opt_province, strlen(pin));
+	info("campus_netkeeper: generated %s PIN for province=%s (len=%zu)", proto_tag, opt_province, pin_len);
 	result = 0;
 cleanup:
 	for (size_t i = 0; i < sizeof(pin); i++)

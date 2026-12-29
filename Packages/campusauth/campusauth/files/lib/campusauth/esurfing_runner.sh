@@ -42,7 +42,7 @@ extract_xml_tag() {
 	local tag="$1"
 	local file="$2"
 	tr -d '\r\n' < "$file" |
-		sed -n "s:.*<${tag}[[:space:]]*>[[:space:]]*\([^<]*\)</${tag}[[:space:]]*>.*:\1:p" |
+		sed -n "s|.*<${tag}[[:space:]]*>[[:space:]]*\([^<]*\)</${tag}[[:space:]]*>.*|\1|p" |
 		sed "s/[[:space:]]*$//; s/&lt;/</g; s/&gt;/>/g; s/&quot;/\"/g; s/&apos;/'/g; s/&amp;/\\&/g"
 }
 
@@ -102,6 +102,7 @@ do_wispr_login() {
 	: > "$body"
 	: > "$resp"
 	code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -D "$hdr" -o "$body" -w '%{http_code}' -A "$ua" --max-time 8 -- "$probe_url" 2>/dev/null)" || {
+		log_msg "Probe transfer failed"
 		rm -f "$hdr" "$body" "$resp"
 		return 1
 	}
@@ -202,7 +203,8 @@ if [ "$profile" = "yunnan_pppoe" ]; then
 	prefixed_user="!^B6EA${username}"
 	if [ "$(uci -q get "network.${iface}.proto")" != "pppoe" ] || \
 	   [ "$(uci -q get "network.${iface}.username")" != "$prefixed_user" ] || \
-	   [ "$(uci -q get "network.${iface}.password")" != "$password" ]; then
+	   [ "$(uci -q get "network.${iface}.password")" != "$password" ] || \
+	   ! ca_iface_ipv4 "$iface" pppoe >/dev/null; then
 		ESURFING_PASS="$password" /usr/bin/campus-switch-pppoe "$iface" "$prefixed_user" "" "pppoe" 20 || exit 1
 		log_msg "Applied Yunnan ESurfing PPPoE prefix (!^B6EA) to ${iface}"
 	fi
@@ -230,8 +232,12 @@ if [ "$profile" = "yunnan_dhcp_pppoe" ]; then
 		unset restore_batch
 	else
 		log_msg "Yunnan flow failed; restoring ${iface}"
-		printf '%s\n' "$restore_batch" | uci -q batch &&
-			uci commit network && ifup "$iface" || log_msg "ERROR: rollback failed for ${iface}"
+		if printf '%s\n' "$restore_batch" | uci -q batch && uci commit network; then
+			/etc/init.d/network reload || log_msg "WARN: network reload failed during rollback"
+			ifup "$iface" || log_msg "ERROR: rollback ifup failed for ${iface}"
+		else
+			log_msg "ERROR: rollback failed for ${iface}"
+		fi
 		exit 1
 	fi
 	park_procd_daemon

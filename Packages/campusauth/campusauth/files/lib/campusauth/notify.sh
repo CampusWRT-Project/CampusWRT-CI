@@ -65,18 +65,16 @@ WAN IP：${WAN_IP:-未获取}"
 
 T_ESC="$(ca_json_esc "$FULL_TITLE")"
 B_ESC="$(ca_json_esc "$FULL_BODY")"
-HTTP_CODE="000"
 ERR_MSG=""
+URL=""
+PAYLOAD=""
 
 case "$channel" in
 	serverchan)
 		if [ -z "$token" ]; then
 			ERR_MSG="未填写 Server酱 SendKey"
 		else
-			HTTP_CODE="$(curl -s --proto '=https' --proto-redir '=https' -o /dev/null -w '%{http_code}' -m 8 \
-				--data-urlencode "title=${FULL_TITLE}" \
-				--data-urlencode "desp=${FULL_BODY}" \
-				-- "https://sctapi.ftqq.com/${token}.send" 2>/dev/null)" || HTTP_CODE=000
+			URL="https://sctapi.ftqq.com/${token}.send"
 		fi
 		;;
 	pushplus)
@@ -84,9 +82,7 @@ case "$channel" in
 			ERR_MSG="未填写 PushPlus Token"
 		else
 			PAYLOAD="{\"token\":\"$(ca_json_esc "$token")\",\"title\":\"${T_ESC}\",\"content\":\"${B_ESC}\",\"template\":\"txt\"}"
-			HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -s --proto '=https' --proto-redir '=https' -o /dev/null -w '%{http_code}' -m 8 \
-				-H "Content-Type: application/json" --data-binary @- \
-				-- "https://www.pushplus.plus/send" 2>/dev/null)" || HTTP_CODE=000
+			URL="https://www.pushplus.plus/send"
 		fi
 		;;
 	feishu)
@@ -94,9 +90,7 @@ case "$channel" in
 			ERR_MSG="未填写或无效的飞书机器人 Webhook URL"
 		else
 			PAYLOAD="{\"msg_type\":\"text\",\"content\":{\"text\":\"${T_ESC}\\n${B_ESC}\"}}"
-			HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -s --proto '=https' --proto-redir '=https' -o /dev/null -w '%{http_code}' -m 8 \
-				-H "Content-Type: application/json" --data-binary @- \
-				-- "$webhook_url" 2>/dev/null)" || HTTP_CODE=000
+			URL="$webhook_url"
 		fi
 		;;
 	dingtalk)
@@ -104,9 +98,7 @@ case "$channel" in
 			ERR_MSG="未填写或无效的钉钉机器人 Webhook URL"
 		else
 			PAYLOAD="{\"msgtype\":\"text\",\"text\":{\"content\":\"${T_ESC}\\n${B_ESC}\"}}"
-			HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -s --proto '=https' --proto-redir '=https' -o /dev/null -w '%{http_code}' -m 8 \
-				-H "Content-Type: application/json" --data-binary @- \
-				-- "$webhook_url" 2>/dev/null)" || HTTP_CODE=000
+			URL="$webhook_url"
 		fi
 		;;
 	telegram)
@@ -114,9 +106,7 @@ case "$channel" in
 			ERR_MSG="未填写 Telegram Bot Token 或 Chat ID"
 		else
 			PAYLOAD="{\"chat_id\":\"$(ca_json_esc "$tg_chat_id")\",\"text\":\"${T_ESC}\\n${B_ESC}\"}"
-			HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -s --proto '=https' --proto-redir '=https' -o /dev/null -w '%{http_code}' -m 8 \
-				-H "Content-Type: application/json" --data-binary @- \
-				-- "https://api.telegram.org/bot${token}/sendMessage" 2>/dev/null)" || HTTP_CODE=000
+			URL="https://api.telegram.org/bot${token}/sendMessage"
 		fi
 		;;
 	custom|*)
@@ -124,13 +114,53 @@ case "$channel" in
 			ERR_MSG="未填写或无效的自定义 Webhook URL"
 		else
 			PAYLOAD="{\"event\":\"$(ca_json_esc "$EVENT")\",\"title\":\"${T_ESC}\",\"message\":\"${B_ESC}\"}"
-			HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -s --proto '=http,https' --proto-redir '=http,https' -o /dev/null -w '%{http_code}' -m 8 \
-				-H "Content-Type: application/json" --data-binary @- \
-				-- "$webhook_url" 2>/dev/null)" || HTTP_CODE=000
+			URL="$webhook_url"
 		fi
 		;;
 esac
-[ -n "$HTTP_CODE" ] || HTTP_CODE="000"
+
+# Keep credentials out of argv, including form fields and provider URLs.
+# curl double-quoted config values recognize backslash escapes.
+curl_option() {
+	printf '%s\n' "$2" | LC_ALL=C awk -v option="$1" '
+		BEGIN { printf "%s = \"", option }
+		NR > 1 { printf "\\n" }
+		{
+			for (i = 1; i <= length($0); i++) {
+				c = substr($0, i, 1)
+				if (c == "\\" || c == "\"") printf "\\"
+				if (c == "\r") printf "\\r"
+				else printf "%s", c
+			}
+		}
+		END { print "\"" }'
+}
+
+send_notification() {
+	local protocols='=https'
+	ca_valid_http_url "$URL" || return 1
+	if [ "$channel" = custom ]; then
+		protocols='=http,https'
+	else
+		case "$URL" in https://*) ;; *) return 1 ;; esac
+	fi
+	cfg_file="$(mktemp /tmp/campusauth/notify.XXXXXX)" || return 1
+	trap 'rm -f "$cfg_file"' EXIT
+	trap 'exit 1' HUP INT TERM
+	chmod 600 "$cfg_file" || return 1
+	{
+		curl_option url "$URL" || return 1
+		if [ "$channel" = serverchan ]; then
+			curl_option data-urlencode "title=$FULL_TITLE" || return 1
+			curl_option data-urlencode "desp=$FULL_BODY" || return 1
+		else
+			printf '%s\n' 'header = "Content-Type: application/json"' 'data-binary = "@-"' || return 1
+		fi
+	} > "$cfg_file" || return 1
+	HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -q -K "$cfg_file" -s --proto "$protocols" \
+		--proto-redir "$protocols" -o /dev/null -w '%{http_code}' -m 8 2>/dev/null)" || return 1
+	[ -n "$HTTP_CODE" ]
+}
 
 if [ -n "$ERR_MSG" ]; then
 	log_msg "SKIP event=${EVENT} channel=${channel}: ${ERR_MSG}"
@@ -138,6 +168,7 @@ if [ -n "$ERR_MSG" ]; then
 	exit 1
 fi
 
+send_notification || HTTP_CODE="000"
 case "$HTTP_CODE" in
 	2??)
 		[ "$FORCE" = 1 ] || date +%s > "$TS_FILE"

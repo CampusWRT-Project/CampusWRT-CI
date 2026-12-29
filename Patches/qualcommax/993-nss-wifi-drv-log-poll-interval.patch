@@ -1,0 +1,26 @@
+From: CampusWRT <campuswrt@local>
+Subject: [PATCH] nss-wifi-drv: relax default log_poll_us from 200us to 50ms
+
+The nss-wifi-drv log shadow timer (nss_log_shadow_tick) defaults to
+200 us (5,000 Hz hrtimer permanently firing on CPU0), generating ~5,000
+arch_timer interrupts/sec on CPU0 even when the router is completely idle
+and preventing CPU0 from entering deeper idle states.
+
+Relax the default nss_log_poll_us to 50000 us (50 ms / 20 Hz), cutting
+idle CPU0 arch_timer interrupts by ~98% while keeping runtime adjustment
+available via /sys/module/nss_wifi_drv/parameters/log_poll_us for crash
+debugging.
+
+Signed-off-by: CampusWRT <campuswrt@local>
+---
+--- a/package/qca-nss/nss-wifi-drv/src/nss_ring.c
++++ b/package/qca-nss/nss-wifi-drv/src/nss_ring.c
+@@ -341,7 +341,7 @@ int nss_data_send(struct nss_core *core, struct sk_buff *skb, u32 if_num,
+  * point is not to have one. It is a parameter so the cost can be measured
+  * against the risk of missing a line rather than argued about.
+  */
+-static unsigned int nss_log_poll_us = 200;
++static unsigned int nss_log_poll_us = 50000;
+ static int nss_log_poll_set(const char *value, const struct kernel_param *kp)
+ {
+ 	unsigned int interval;

@@ -80,7 +80,13 @@ _cg_dns_restore() {
 }
 
 _cg_dns_listener() {
-	awk '$2 == "0100007F:13BD" && ($4 == "0A" || $4 == "07") {found=1} END {exit !found}' /proc/net/tcp /proc/net/udp
+	awk -v secondary="${s_url:+1}" '
+		$4 == "0A" || $4 == "07" {
+			if ($2 == "0100007F:13BD") primary=1
+			if ($2 == "0100007F:13BE") backup=1
+		}
+		END {exit !(primary && (!secondary || backup))}
+	' /proc/net/tcp /proc/net/udp
 }
 
 _cg_dns_options() {
@@ -173,7 +179,7 @@ cg_apply_dns_rules() (
 	local block_pcdn="${10:-1}"
 	local ipv6_guard="${11:-1}"
 	local ipv6_nat66="${12:-0}"
-	local changed_dhcp=0 changed_include=0
+	local changed_dhcp=0 changed_include=0 pending=/tmp/campusguard/dns_restart_pending
 	local changed_sys=0
 
 	local doh_tmp="" tmpf="" marker_tmp="" cleanup=0 family=auto
@@ -266,8 +272,9 @@ EOF
 
 			local doh_changed=0 proxy_failed=0 previous=/tmp/campusguard/proxy.bak
 			if [ ! -f /etc/config/https-dns-proxy ] || ! cmp -s "$doh_tmp" /etc/config/https-dns-proxy; then
-				rm -f "$previous"
+				rm -f "$previous" || exit 1
 				[ ! -f /etc/config/https-dns-proxy ] || cp -p /etc/config/https-dns-proxy "$previous" || exit 1
+				: > /tmp/campusguard/doh_restart_pending || exit 1
 				rm -f /tmp/.uci/https-dns-proxy
 				mv -f "$doh_tmp" /etc/config/https-dns-proxy || exit 1
 				doh_changed=1
@@ -275,29 +282,30 @@ EOF
 				rm -f "$doh_tmp"
 			fi
 
-			if [ "$doh_changed" -eq 1 ]; then
-				/etc/init.d/https-dns-proxy enable >/dev/null 2>&1 || true
-				/etc/init.d/https-dns-proxy restart >/dev/null 2>&1 || proxy_failed=1
+			if [ "$doh_changed" -eq 1 ] || [ -f /tmp/campusguard/doh_restart_pending ]; then
+				/etc/init.d/https-dns-proxy enable >/dev/null 2>&1 &&
+					/etc/init.d/https-dns-proxy restart >/dev/null 2>&1 || proxy_failed=1
 			elif ! pidof https-dns-proxy >/dev/null 2>&1; then
-				/etc/init.d/https-dns-proxy enable >/dev/null 2>&1 || true
-				/etc/init.d/https-dns-proxy start >/dev/null 2>&1 || proxy_failed=1
+				/etc/init.d/https-dns-proxy enable >/dev/null 2>&1 &&
+					/etc/init.d/https-dns-proxy start >/dev/null 2>&1 || proxy_failed=1
 			fi
 
 			# Explicitly wire dnsmasq upstream to active local https-dns-proxy listeners
 			local tries=0
-			while ! _cg_dns_listener; do
+			while [ "$proxy_failed" = 0 ] && ! _cg_dns_listener; do
 				[ "$tries" -lt 3 ] || { proxy_failed=1; break; }
 				sleep 1
 				tries=$((tries + 1))
 			done
 			if [ "$proxy_failed" = 1 ]; then
-				logger -p daemon.err -t campusguard "DoH startup failed on 127.0.0.1:5053; retaining previous upstreams"
-				if [ "$doh_changed" = 1 ] && [ -f "$previous" ]; then
+				logger -p daemon.err -t campusguard "DoH startup or listener check failed; retaining previous upstreams"
+				: > /tmp/campusguard/doh_restart_pending
+				if [ -f "$previous" ]; then
 					mv "$previous" /etc/config/https-dns-proxy && /etc/init.d/https-dns-proxy restart >/dev/null 2>&1
 				fi
 				exit 1
 			fi
-			rm -f "$previous"
+			rm -f "$previous" /tmp/campusguard/doh_restart_pending || exit 1
 		else
 			logger -p daemon.err -t campusguard "DoH proxy unavailable; retaining previous upstreams"
 			exit 1
@@ -533,6 +541,7 @@ EOF
 				dnsmasq --test -C "$tmpf" || exit 1
 			fi
 			[ ! -f "$CG_DNS_CONF" ] || cp -p "$CG_DNS_CONF" "$CG_DNS_BAK" || exit 1
+			: > "$pending" || exit 1
 			chmod 644 "$tmpf" && mv -f "$tmpf" "$CG_DNS_CONF" || exit 1
 			changed_include=1
 		else
@@ -540,6 +549,7 @@ EOF
 		fi
 	else
 		if [ -f "$CG_DNS_CONF" ]; then
+			: > "$pending" || exit 1
 			mv "$CG_DNS_CONF" "$CG_DNS_BAK" || exit 1
 			changed_include=1
 		fi
@@ -547,6 +557,7 @@ EOF
 
 	_cg_dns_options || exit 1
 	if [ "$changed_dhcp" -eq 1 ]; then
+		: > "$pending" || exit 1
 		uci commit dhcp || exit 1
 	fi
 	local managed_mode=""
@@ -557,7 +568,7 @@ EOF
 		printf '%s\n' "$dns_upstream_mode" > "$marker_tmp" &&
 			mv -f "$marker_tmp" "$CG_DNS_MANAGED" || exit 1
 	fi
-	if [ "$changed_dhcp" -eq 1 ] || [ "$changed_include" -eq 1 ] || [ -f /tmp/campusguard/dns_restart_pending ]; then
+	if [ -f "$pending" ]; then
 		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || {
 			if [ "$changed_include" = 1 ]; then
 				if [ -f "$CG_DNS_BAK" ]; then
@@ -567,10 +578,9 @@ EOF
 				fi
 				/etc/init.d/dnsmasq restart >/dev/null 2>&1 || :
 			fi
-			: > /tmp/campusguard/dns_restart_pending
 			exit 1
 		}
-		rm -f /tmp/campusguard/dns_restart_pending "$CG_DNS_BAK"
+		rm -f "$pending" "$CG_DNS_BAK" || exit 1
 	fi
 	if [ "$dns_upstream_mode" = campus_dhcp ] && [ -x /etc/init.d/https-dns-proxy ]; then
 		/etc/init.d/https-dns-proxy stop >/dev/null 2>&1 || true
@@ -602,17 +612,18 @@ EOF
 )
 
 cg_clear_dns_rules() (
-	local changed_dhcp=0 changed_include=0
+	local changed_dhcp=0 pending=/tmp/campusguard/dns_restart_pending
 	local removed_doh=0
 	local was_managed=0 cleanup=1
 
 	lock /tmp/campusguard-dns.lock || exit 1
 	trap 'lock -u /tmp/campusguard-dns.lock' EXIT
+	mkdir -p /tmp/campusguard || exit 1
 	[ -f "$CG_DNS_MANAGED" ] && was_managed=1
 
 	if [ -f "$CG_DNS_CONF" ]; then
+		: > "$pending" || exit 1
 		rm -f "$CG_DNS_CONF" || exit 1
-		changed_include=1
 	fi
 
 	# Restore dnsmasq upstream & AAAA resolution only if CampusGuard managed them
@@ -621,7 +632,8 @@ cg_clear_dns_rules() (
 	cur_servers="$(uci -q get dhcp.@dnsmasq[0].server || true)"
 	for srv in 127.0.0.1#5053 127.0.0.1#5054; do
 		if printf '%s\n' "$cur_servers" | grep -qw "$srv"; then
-			uci -q del_list "dhcp.@dnsmasq[0].server=${srv}" || true
+			: > "$pending" || exit 1
+			uci -q del_list "dhcp.@dnsmasq[0].server=${srv}" || exit 1
 			removed_doh=1
 			changed_dhcp=1
 		fi
@@ -631,18 +643,19 @@ cg_clear_dns_rules() (
 	[ -f "$CG_DNS_MANAGED" ] && managed_mode="$(cat "$CG_DNS_MANAGED" 2>/dev/null || true)"
 
 	if [ "$removed_doh" -eq 1 ] || [ "$was_managed" -eq 1 ]; then
+		: > "$pending" || exit 1
 		if [ "$removed_doh" -eq 1 ] || [ "$managed_mode" = "doh" ]; then
 			if [ -x /etc/init.d/https-dns-proxy ]; then
 				/etc/init.d/https-dns-proxy stop >/dev/null 2>&1 || true
 				/etc/init.d/https-dns-proxy disable >/dev/null 2>&1 || true
 			fi
 			if [ "$(uci -q get dhcp.@dnsmasq[0].noresolv || echo 0)" = "1" ]; then
-				uci set dhcp.@dnsmasq[0].noresolv='0'
+				uci set dhcp.@dnsmasq[0].noresolv='0' || exit 1
 				changed_dhcp=1
 			fi
 		fi
 		if [ "$(uci -q get dhcp.@dnsmasq[0].filter_aaaa || echo 0)" = "1" ]; then
-			uci set dhcp.@dnsmasq[0].filter_aaaa='0'
+			uci set dhcp.@dnsmasq[0].filter_aaaa='0' || exit 1
 			changed_dhcp=1
 		fi
 	elif [ -x /etc/init.d/https-dns-proxy ] && [ "$(uci -q get https-dns-proxy.config.dnsmasq_config_update 2>/dev/null || true)" = "-" ]; then
@@ -660,10 +673,11 @@ cg_clear_dns_rules() (
 		changed_dhcp=1
 	fi
 	if [ "$changed_dhcp" -eq 1 ]; then
+		: > "$pending" || exit 1
 		uci commit dhcp || exit 1
 	fi
-	if [ "$changed_dhcp" -eq 1 ] || [ "$changed_include" -eq 1 ]; then
+	if [ -f "$pending" ]; then
 		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || exit 1
 	fi
-	rm -f "$CG_DNS_MANAGED" "$CG_DNS_ORIG" /tmp/campusguard/dns_restart_pending
+	rm -f "$CG_DNS_MANAGED" "$CG_DNS_ORIG" "$pending"
 )

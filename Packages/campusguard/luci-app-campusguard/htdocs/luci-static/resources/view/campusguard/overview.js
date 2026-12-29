@@ -37,6 +37,7 @@ return view.extend({
 		const renderStatusCards = function(cur) {
 			if (!cur.mode) return cgui.pill('warn', _('状态读取失败，正在等待刷新'));
 			var uarfOn = cur.uarf_running === 1;
+			var degraded = cur.degraded || cur.uarf_degraded;
 			var ebpfOn = cur.ebpf_tc_active === 1;
 			var nftOn = cur.nft_campusguard === 1;
 			var fm = cur.effective_offload || cur.flow_offload_mode || 'strict';
@@ -53,7 +54,7 @@ return view.extend({
 						E('p', { 'class': 'cw-hero-desc' }, _('基于 UARF (Rust 多核 NFQUEUE + Aya eBPF TCX) 与 nftables 的校园网全栈防检测引擎，支持单终端全伪装与双终端智能分流。'))
 					]),
 					E('div', { 'class': 'cw-hero-actions' }, [
-						cur.degraded ? cgui.pill('warn', _('双终端降级运行')) :
+						degraded ? cgui.pill('warn', _('双终端降级运行')) :
 							cgui.pill(uarfOn && nftOn ? 'ok' : 'warn', uarfOn && nftOn ? (ebpfOn ? '防检测生效中 · eBPF TCX' : '防检测生效中 · NFQUEUE') : '部分引擎未就绪'),
 						E('a', {
 							'class': 'cbi-button cbi-button-action',
@@ -64,9 +65,9 @@ return view.extend({
 				E('div', { 'class': 'cw-grid' }, [
 					cgui.kpi(
 						_('核心引擎与内核'),
-						cur.degraded ? _('降级运行') : (uarfOn ? _('运行正常') : _('未运行')),
+						degraded ? _('降级运行') : (uarfOn ? _('运行正常') : _('未运行')),
 						'%s · Linux %s · BBR(%s) · NFQ=%s'.format(cur.arch || '-', cur.kernel || '-', cur.sysctl_cc || '-', cur.nfq_bound || 0),
-						cur.degraded ? 'warn' : (uarfOn ? 'ok' : 'err'),
+						degraded ? 'warn' : (uarfOn ? 'ok' : 'err'),
 						ebpfOn ? 'eBPF 在线' : '纯 NFQ'
 					),
 					cgui.kpi(
@@ -217,8 +218,8 @@ return view.extend({
 		o.default = '4';
 
 		o = s.taboption('ua_dpi', form.ListValue, 'nfq_fail_open', _('NFQUEUE 重载容错策略'));
-		o.value('1', _('不断网优先（队列繁忙/重载时 bypass 放行，默认推荐）'));
-		o.value('0', _('严格零泄漏（队列未就绪时丢弃明文包，绝不漏出原始 UA）'));
+		o.value('1', _('无监听进程时放行（重载或服务停止期间，不适用于队列满）'));
+		o.value('0', _('无监听进程时丢弃排队的数据包'));
 		o.default = '1';
 
 		o = s.taboption('ua_dpi', form.Flag, 'desync_reorder', _('DPI 抗检测：首包乱序分片 (desync_reorder)'),

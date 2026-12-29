@@ -316,7 +316,7 @@ return view.extend({
 		for (var j = 0; j < filtered.length; j++) {
 			var it = filtered[j];
 			var dev = it.host ? (it.host + ' (' + it.ip + ')') : it.ip;
-			var roleCls = it.role === 'MB' ? 'cg-tag mb' : 'cg-tag pc';
+			var roleCls = it.role === 'PC+MB' ? 'cg-tag' : (it.role === 'MB' ? 'cg-tag mb' : 'cg-tag pc');
 			frag.appendChild(E('tr', {}, [
 				E('td', { 'class': 'cg-mono', 'style': 'white-space:nowrap;' }, [String(dev)]),
 				E('td', {}, E('span', { 'class': roleCls }, [String(it.role || 'PC')])),
@@ -334,8 +334,9 @@ return view.extend({
 		this._lastRaw = d;
 		var els = this._els;
 		var u = d.uarf || {};
+		var degraded = d.enabled && d.mode === 'dual_split' && (d.degraded || (d.uarf && d.uarf.degraded));
 		// Partial dual totals and unloaded nft counters cannot be compared to a full sample.
-		var valid = d.enabled && u.running && !d.degraded && u.totals && u.nfq && u.ebpf &&
+		var valid = d.enabled && u.running && !degraded && u.totals && u.nfq && u.ebpf &&
 			d.nft && d.nft.loaded && d.nft.counters && d.ts - u.ts >= -5 && d.ts - u.ts < 15;
 		var flat = this._extractFlat(d);
 		var nowMs = performance.now();
@@ -371,9 +372,11 @@ return view.extend({
 		var ebpfOn = !!(u.ebpf && u.ebpf.attached);
 
 		// Top bar status badges
-		if (d.mode === 'dual_split' && d.degraded) {
+		if (degraded) {
+			var roles = Array.isArray(u.active_roles) ? u.active_roles.join('+') : '';
 			els.status_pill.className = 'cg-pill warn';
-			els.status_txt.textContent = '双线降级运行 · 在线实例 ' + d.healthy_instances + '/' + d.expected_instances;
+			els.status_txt.textContent = '双线降级运行 · 在线实例 ' + (d.healthy_instances ?? 1) + '/' +
+				(d.expected_instances ?? 2) + (roles ? ' · ' + roles : '');
 		} else if (d.enabled && u.running) {
 			els.status_pill.className = 'cg-pill ok';
 			els.status_txt.textContent = ebpfOn ? '运行中 · eBPF TCX + NFQUEUE' : '运行中 · NFQUEUE 模式';

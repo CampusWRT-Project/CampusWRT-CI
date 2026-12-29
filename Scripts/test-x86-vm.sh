@@ -58,11 +58,13 @@ FAIL_CNT=0
 
 pass() {
 	PASS_CNT=$((PASS_CNT + 1))
+	printf 'KVM_CHECK PASS line=%d\n' "${BASH_LINENO[0]}"
 	printf '\033[1;32m[PASS]\033[0m %s\n' "$1"
 }
 
 fail() {
 	FAIL_CNT=$((FAIL_CNT + 1))
+	printf 'KVM_CHECK FAIL line=%d\n' "${BASH_LINENO[0]}"
 	printf '\033[1;31m[FAIL]\033[0m %s\n' "$1"
 }
 
@@ -867,9 +869,17 @@ else
 	fail "NetKeeper PIN output unexpected (CQ=$NK_PIN_CQ HB=$NK_PIN_HB HN=$NK_PIN_HN)"
 fi
 
-NK_PPPD_OUT="$(vm_ssh 'pppd plugin campus_netkeeper.so nk_province chongqing nk_rawuser test@cq pty "true" nodetach logfd 1 dump dryrun 2>&1 || true' | tr -d '\r')"
-if echo "$NK_PPPD_OUT" | grep -q "nk_province chongqing" && ! echo "$NK_PPPD_OUT" | grep -qiE "incompatible|unrecognized|cannot open|symbol not found|failed to load"; then
-	pass "pppd 2.5+ dynamically loaded campus_netkeeper.so and parsed nk_province/nk_rawuser cleanly"
+if NK_PPPD_OUT="$(vm_ssh '
+[ -x /usr/sbin/pppd ] || exit 1
+INCLUDE_ONLY=1
+. /lib/netifd/proto/netkeeper.sh
+netkeeper_plugins || exit 1
+pppd plugin "$nk_pppoe" nic-eth1 plugin "$nk_plugin" nk_province chongqing nk_rawuser test@cq noauth nodetach logfd 1 dump dryrun 2>&1
+')" &&
+   NK_PPPD_OUT="${NK_PPPD_OUT//$'\r'/}" &&
+   grep -q "nk_province chongqing" <<< "$NK_PPPD_OUT" &&
+   ! grep -qiE "incompatible|unrecognized|cannot open|symbol not found|failed to load" <<< "$NK_PPPD_OUT"; then
+	pass "pppd 2.5+ dynamically loaded PPPoE and campus_netkeeper.so and parsed nk_province/nk_rawuser cleanly"
 else
 	fail "pppd failed to load campus_netkeeper.so: $NK_PPPD_OUT"
 fi
