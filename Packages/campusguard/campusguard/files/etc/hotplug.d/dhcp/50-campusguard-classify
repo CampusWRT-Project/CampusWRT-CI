@@ -19,6 +19,9 @@ EOF
 		*.*.*.*) return 1 ;;
 	esac
 	for o in "$o1" "$o2" "$o3" "$o4"; do
+		case "$o" in
+			""|0[0-9]*) return 1 ;;
+		esac
 		[ "$o" -ge 0 ] 2>/dev/null && [ "$o" -le 255 ] 2>/dev/null || return 1
 	done
 	return 0

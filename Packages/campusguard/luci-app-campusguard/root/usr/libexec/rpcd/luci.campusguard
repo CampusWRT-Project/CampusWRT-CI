@@ -86,7 +86,7 @@ case "$1" in
 				uci -q set campusauth.mentohust.enable_second='0' || true
 				uci -q set campusauth.weblogin.enable_second='0' || true
 				# Apply credentials via uci batch on stdin so passwords never appear in /proc/<pid>/cmdline.
-				uci_sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+				uci_sq() { printf "'%s'" "$(printf '%s' "$1" | tr -d '\r\n' | sed "s/'/'\\\\''/g")"; }
 				case "$w_auth" in
 					mentohust|minieap|drcom|atclient|weblogin)
 						{

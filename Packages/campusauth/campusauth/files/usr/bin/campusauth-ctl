@@ -30,23 +30,25 @@ apply_netkeeper() {
 			uci set "campusauth.netkeeper.orig_proto=${cur_proto}"
 			uci commit campusauth
 		fi
-		uci set "network.${iface}.proto=netkeeper"
-		uci set "network.${iface}.username=${username}"
-		uci set "network.${iface}.password=${password}"
-		uci set "network.${iface}.nk_province=${province}"
-		uci set "network.${iface}.auth_proto=${auth_proto}"
-		uci set "network.${iface}.wait_8021x=${wait_8021x}"
-		if [ -n "$custom_radius" ]; then
-			uci set "network.${iface}.nk_radius=${custom_radius}"
-		else
-			uci -q delete "network.${iface}.nk_radius" || true
-		fi
-		if [ -n "$custom_prefix" ]; then
-			uci set "network.${iface}.nk_prefix=${custom_prefix}"
-		else
-			uci -q delete "network.${iface}.nk_prefix" || true
-		fi
-		uci commit network
+		{
+			printf "set network.%s.proto='netkeeper'\n" "$iface"
+			printf "set network.%s.username=%s\n" "$iface" "$(ca_uci_sq "$username")"
+			printf "set network.%s.password=%s\n" "$iface" "$(ca_uci_sq "$password")"
+			printf "set network.%s.nk_province=%s\n" "$iface" "$(ca_uci_sq "$province")"
+			printf "set network.%s.auth_proto=%s\n" "$iface" "$(ca_uci_sq "$auth_proto")"
+			printf "set network.%s.wait_8021x=%s\n" "$iface" "$(ca_uci_sq "$wait_8021x")"
+			if [ -n "$custom_radius" ]; then
+				printf "set network.%s.nk_radius=%s\n" "$iface" "$(ca_uci_sq "$custom_radius")"
+			else
+				printf "delete network.%s.nk_radius\n" "$iface"
+			fi
+			if [ -n "$custom_prefix" ]; then
+				printf "set network.%s.nk_prefix=%s\n" "$iface" "$(ca_uci_sq "$custom_prefix")"
+			else
+				printf "delete network.%s.nk_prefix\n" "$iface"
+			fi
+			printf "commit network\n"
+		} | uci -q batch
 		chmod 600 /etc/config/network 2>/dev/null || true
 		ifup "$iface" >/dev/null 2>&1 &
 		echo '{"ok":true,"proto":"netkeeper"}'

@@ -51,9 +51,18 @@ case "$iface" in
 esac
 # Strip dangerous shell/exec/file-override options from extra_args
 safe_extra=""
+skip_next=0
 for tok in $extra_args; do
+	if [ "$skip_next" = "1" ]; then
+		skip_next=0
+		continue
+	fi
 	case "$tok" in
-		--dhcp-script*|--conf-file*|-c|--log*|--pid*|-d|--background|*\;*|*\|*|*\`*|*\$*)
+		-s|--dhcp-script|-c|--conf-file|-f|--pidfile|--log|--log-file|--run-on-fail)
+			log_msg "WARN: ignoring unsafe extra_args option '${tok}'"
+			skip_next=1
+			;;
+		-s*|--dhcp-script*|-c*|--conf-file*|-f*|--pid*|--log*|--run-on-fail*|-d|--background|-k|--kill|*[!A-Za-z0-9._:=+/@-]*)
 			log_msg "WARN: ignoring unsafe extra_args token '${tok}'"
 			;;
 		*)

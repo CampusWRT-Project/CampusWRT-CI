@@ -15,16 +15,21 @@ log_msg() {
 	ca_trim_log "$LOG"
 }
 
-escape_py_str() {
-	printf '%s\n' "$1" | tr -d '\r\n' | sed -e 's/\\/\\\\/g' -e "s/'/\\\\'/g"
+format_dogcom_kv() {
+	local k="$1" v
+	v="$(printf '%s' "$2" | tr -d '\r\n')"
+	case "$v" in
+		*"'"*) printf '%s="%s"\n' "$k" "$(printf '%s' "$v" | tr -d '"')" ;;
+		*)     printf "%s='%s'\n" "$k" "$v" ;;
+	esac
 }
 
 write_dogcom_conf() {
 	(
 		umask 077
 		{
-			[ -n "$username" ] && printf "username='%s'\n" "$(escape_py_str "$username")"
-			[ -n "$password" ] && printf "password='%s'\n" "$(escape_py_str "$password")"
+			[ -n "$username" ] && format_dogcom_kv "username" "$username"
+			[ -n "$password" ] && format_dogcom_kv "password" "$password"
 			if [ -f "$conf_file" ]; then
 				if [ -n "$username" ] && [ -n "$password" ]; then
 					grep -vE "^[[:space:]]*(username|password)[[:space:]]*=" "$conf_file" || true

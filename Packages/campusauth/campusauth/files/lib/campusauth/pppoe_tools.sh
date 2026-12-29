@@ -35,11 +35,13 @@ sync_pppoe_server_conf() {
 	local dns1="$1" dns2="$2" user="$3" pass="$4"
 	ca_valid_ipv4 "$dns1" || dns1="223.5.5.5"
 	ca_valid_ipv4 "$dns2" || dns2="119.29.29.29"
+	local auth_opt="noauth"
+	[ -n "$user" ] && auth_opt="require-pap"
 	local opts="/etc/ppp/pppoe-server-options"
 	(
 		umask 077
 		cat > "$opts" <<EOF
-require-pap
+${auth_opt}
 lcp-echo-interval 10
 lcp-echo-failure 2
 ms-dns ${dns1}
@@ -112,6 +114,8 @@ case "$MODE" in
 		config_get cli_iface pppoe_relay client_iface "lan"
 		config_get max_sess pppoe_relay max_sessions "64"
 		config_get timeout pppoe_relay timeout "60"
+		case "$max_sess" in ''|*[!0-9]*) max_sess=64 ;; esac
+		case "$timeout" in ''|*[!0-9]*) timeout=60 ;; esac
 
 		srv_dev="$(resolve_ifname "$srv_iface")"
 		cli_dev="$(resolve_ifname "$cli_iface")"

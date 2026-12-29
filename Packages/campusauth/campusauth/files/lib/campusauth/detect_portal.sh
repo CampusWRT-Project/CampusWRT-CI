@@ -34,12 +34,16 @@ BODY2="${TMPDIR}/detect_body2.$$"
 trap 'rm -f "$HDR" "$BODY" "$BODY2"' EXIT INT TERM
 
 UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+: > "$HDR"
+: > "$BODY"
 CODE="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -D "$HDR" -o "$BODY" -w '%{http_code}' -A "$UA" --connect-timeout 3 --max-time 4 "http://connect.rom.miui.com/generate_204" 2>/dev/null || true)"
 [ -n "$CODE" ] || CODE="000"
 
 # Zero-DNS fallback: before campus login, local DoH (https-dns-proxy) is often blocked by the portal,
 # causing domain probes to return 000. Probing a raw public IPv4 triggers HTTP portal hijacking without DNS.
 if [ "$CODE" = "000" ]; then
+	: > "$HDR"
+	: > "$BODY"
 	CODE="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -D "$HDR" -o "$BODY" -w '%{http_code}' -A "$UA" --connect-timeout 2 --max-time 3 "http://1.1.1.1/" 2>/dev/null || true)"
 	[ -n "$CODE" ] || CODE="000"
 	case "$CODE" in

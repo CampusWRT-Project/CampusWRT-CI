@@ -211,6 +211,7 @@ start_service() {
 				fi
 				printf '%s\n' "$ecm_tok" > /tmp/campusguard/ecm_guard.token
 				(
+					exec 1000>&-
 					for _delay in 20 25 30; do
 						sleep "$_delay"
 						[ "$(cat /tmp/campusguard/ecm_guard.token 2>/dev/null || true)" = "$ecm_tok" ] || exit 0
@@ -301,7 +302,7 @@ start_service() {
 			done
 		done
 		if command -v tc >/dev/null 2>&1; then
-			tc filter show dev "$dev" ingress 2>/dev/null | grep -qiE 'uarf_tc_fastpath|uarf-ebpf|bpf' && return 0
+			tc filter show dev "$dev" ingress 2>/dev/null | grep -Eq '(^|[^A-Za-z0-9_-])(uarf_tc_fastpath|uarf-ebpf)([^A-Za-z0-9_-]|$)' && return 0
 		fi
 		return 1
 	}
@@ -364,8 +365,10 @@ start_service() {
 			local rec_tok="$$.$(date +%s)"
 			printf '%s\n' "$rec_tok" > /tmp/campusguard/ebpf_verify.token
 			(
+				exec 1000>&-
 				sleep 3
 				[ "$(cat /tmp/campusguard/ebpf_verify.token 2>/dev/null || true)" = "$rec_tok" ] || exit 0
+				[ "$(uci -q get campusguard.main.enabled 2>/dev/null || echo 0)" = "1" ] && [ -f /tmp/campusguard/active_mode ] || exit 0
 				local target_l3="$ipid_enabled"
 				local lan_ifidx="" upid fdinfo
 				[ -r "/sys/class/net/${lan_dev}/ifindex" ] && lan_ifidx="$(cat "/sys/class/net/${lan_dev}/ifindex" 2>/dev/null || true)"
@@ -381,7 +384,7 @@ start_service() {
 					done
 				done
 				if [ "$target_l3" != "0" ] && command -v tc >/dev/null 2>&1; then
-					tc filter show dev "$lan_dev" ingress 2>/dev/null | grep -qiE 'uarf_tc_fastpath|uarf-ebpf|bpf' && target_l3="0"
+					tc filter show dev "$lan_dev" ingress 2>/dev/null | grep -Eq '(^|[^A-Za-z0-9_-])(uarf_tc_fastpath|uarf-ebpf)([^A-Za-z0-9_-]|$)' && target_l3="0"
 				fi
 				if [ "$target_l3" != "$per_packet_l3" ]; then
 					cg_apply_nft_rules \
@@ -478,7 +481,7 @@ stop_service() {
 		fi
 		sysctl -qw net.ipv4.tcp_timestamps=1 2>/dev/null || true
 	fi
-	rm -f /tmp/campusguard/active_mode /tmp/campusguard/global.sig /tmp/campusguard/clients.sig /tmp/campusguard/ecm_guard.token
+	rm -f /tmp/campusguard/active_mode /tmp/campusguard/global.sig /tmp/campusguard/clients.sig /tmp/campusguard/ecm_guard.token /tmp/campusguard/ebpf_verify.token
 }
 
 reload_service() {

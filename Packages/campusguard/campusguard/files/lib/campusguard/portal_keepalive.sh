@@ -13,7 +13,24 @@ config_get interval portal check_interval "60"
 config_get login_url portal login_url ""
 config_get login_method portal login_method "GET"
 config_get login_data portal login_data ""
+config_get_bool use_custom_script portal use_custom_script 0
 config_get custom_script portal custom_script ""
+FIXED_CUSTOM_SCRIPT="/etc/campusguard/portal-custom.sh"
+mkdir -m 0700 -p /tmp/campusguard
+chmod 700 /tmp/campusguard 2>/dev/null || true
+PORTAL_LOG="/tmp/campusguard/portal.log"
+
+valid_http_url() {
+	case "$1" in
+		http://*|https://*) ;;
+		*) return 1 ;;
+	esac
+	case "$1" in
+		*' '*|*'	'*|*'
+'*|*$(printf '\r')*|*'"'*|*"'"*|*'\\'*|*'<'*|*'>'*) return 1 ;;
+	esac
+	return 0
+}
 
 if [ "$cg_mode" = "single_mb" ]; then
 	probe_ua="$mb_ua"
@@ -34,16 +51,18 @@ fi
 logger -t campusguard-portal "Portal keepalive started (interval=${interval}s, check=${check_url})"
 
 while true; do
-	code="$(curl -s -A "$probe_ua" -o /dev/null -w '%{http_code}' --max-time 5 "$check_url" 2>/dev/null || echo 000)"
+	valid_http_url "$check_url" || check_url="http://connect.rom.miui.com/generate_204"
+	code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -A "$probe_ua" -o /dev/null -w '%{http_code}' --max-time 5 -- "$check_url" 2>/dev/null || true)"
+	[ -n "$code" ] || code="000"
 	if [ "$code" != "204" ] && [ "$code" != "200" ]; then
 		logger -t campusguard-portal "Connectivity check returned HTTP ${code}; attempting portal login"
-		if [ -n "$custom_script" ] && [ -x "$custom_script" ]; then
-			"$custom_script" >/tmp/campusguard-portal.log 2>&1 || true
-		elif [ -n "$login_url" ]; then
+		if { [ "$use_custom_script" = "1" ] || [ "$custom_script" = "$FIXED_CUSTOM_SCRIPT" ]; } && [ -f "$FIXED_CUSTOM_SCRIPT" ] && [ -x "$FIXED_CUSTOM_SCRIPT" ]; then
+			( umask 077 && "$FIXED_CUSTOM_SCRIPT" >"$PORTAL_LOG" 2>&1 ) || true
+		elif valid_http_url "$login_url"; then
 			if [ "$login_method" = "POST" ]; then
-				curl -s -A "$login_ua" -m 10 -X POST -d "$login_data" "$login_url" >/tmp/campusguard-portal.log 2>&1 || true
+				( umask 077 && printf '%s' "$login_data" | curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -A "$login_ua" -m 10 -X POST --data-binary @- -- "$login_url" >"$PORTAL_LOG" 2>&1 ) || true
 			else
-				curl -s -A "$login_ua" -m 10 "$login_url" >/tmp/campusguard-portal.log 2>&1 || true
+				( umask 077 && curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -A "$login_ua" -m 10 -- "$login_url" >"$PORTAL_LOG" 2>&1 ) || true
 			fi
 		fi
 	fi

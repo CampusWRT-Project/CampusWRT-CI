@@ -120,13 +120,18 @@ return view.extend({
 		};
 
 		var overviewHost = E('div', {}, [renderOverview(st)]);
-		poll.add(function() {
+		var pollFn = function() {
+			if (!document.body.contains(overviewHost)) {
+				poll.remove(pollFn);
+				return Promise.resolve();
+			}
 			if (document.hidden) return Promise.resolve();
 			return callStatus().then(function(cur) {
 				overviewHost.innerHTML = '';
 				overviewHost.appendChild(renderOverview(cur || {}));
 			}).catch(function() {});
-		}, 5);
+		};
+		poll.add(pollFn, 5);
 
 		var segBtns = {};
 		var secNodes = {};
@@ -371,7 +376,9 @@ return view.extend({
 		o = s.option(form.Button, '_test_es', _('立即测试登录'));
 		o.inputstyle = 'apply';
 		o.onclick = function() {
-			return callTestES().then(function(res) {
+			return m.save().then(function() {
+				return callTestES();
+			}).then(function(res) {
 				ui.addNotification(null, E('p', res.ok ? _('天翼/飞Young 登录测试成功，详见日志页。') : _('登录未返回成功状态，请检查日志页。')), res.ok ? 'info' : 'warning');
 			});
 		};
@@ -417,7 +424,9 @@ return view.extend({
 		o = s.option(form.Button, '_apply_nk', _('保存后一键应用到 WAN 接口'));
 		o.inputstyle = 'apply';
 		o.onclick = function() {
-			return callApplyNK().then(function() {
+			return m.save().then(function() {
+				return callApplyNK();
+			}).then(function() {
 				ui.addNotification(null, E('p', _('已将 NetKeeper 拨号配置写入 network 并触发重拨。')), 'info');
 			});
 		};
@@ -432,7 +441,9 @@ return view.extend({
 		o = s.option(form.Button, '_pr_start', _('立即开启限时认证窗口'));
 		o.inputstyle = 'action';
 		o.onclick = function() {
-			return callPortalRelay('start').then(function() {
+			return m.save().then(function() {
+				return callPortalRelay('start');
+			}).then(function() {
 				ui.addNotification(null, E('p', _('PortalRelay 限时放行窗口已开启，到期自动恢复 CampusGuard 防检测。')), 'info');
 			});
 		};

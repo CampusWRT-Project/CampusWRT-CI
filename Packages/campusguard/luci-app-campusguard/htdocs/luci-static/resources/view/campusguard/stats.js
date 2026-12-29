@@ -543,6 +543,11 @@ return view.extend({
 		if (this._pollFn)
 			poll.remove(this._pollFn);
 		this._pollFn = function() {
+			if (self._els && self._els.status_pill && !document.body.contains(self._els.status_pill)) {
+				poll.remove(self._pollFn);
+				self._pollFn = null;
+				return Promise.resolve();
+			}
 			if (self._paused || document.hidden)
 				return Promise.resolve();
 			var t0 = performance.now();

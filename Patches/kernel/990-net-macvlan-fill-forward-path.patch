@@ -90,7 +90,7 @@ Signed-off-by: CampusWRT <campuswrt@local>
 +	 * packets preserve the macvlan's own MAC address instead of lowerdev's.
 +	 */
 +	if (info->xmit_type == FLOW_OFFLOAD_XMIT_NEIGH &&
-+	    info->num_uppers > 0 && netif_is_macvlan(stack->path[0].dev))
++	    stack->num_paths > 0 && netif_is_macvlan(stack->path[0].dev))
 +		info->outdev = stack->path[0].dev;
  
  	return 0;

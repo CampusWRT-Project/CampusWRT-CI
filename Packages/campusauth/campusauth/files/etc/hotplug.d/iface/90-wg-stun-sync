@@ -8,6 +8,23 @@
 wg_iface="$(uci -q get wg_stun.main.iface || echo wg_admin)"
 case "$INTERFACE" in
 	"$wg_iface"|wan|wan_*|md_*)
-		/usr/bin/wg-stun-sync >/dev/null 2>&1 &
+		mkdir -p /var/lock
+		stamp="/tmp/wg-stun-sync.want"
+		printf '%s.%s\n' "$(date +%s)" "$$" > "$stamp"
+		(
+			exec 1000>&-
+			hlock="/var/lock/wg-stun-hotplug.lock"
+			if command -v lock >/dev/null 2>&1; then
+				lock -n "$hlock" || exit 0
+				trap 'lock -u "$hlock" 2>/dev/null || true' EXIT
+			fi
+			sleep 3
+			prev="$(cat "$stamp" 2>/dev/null || true)"
+			/usr/bin/wg-stun-sync >/dev/null 2>&1 || true
+			cur="$(cat "$stamp" 2>/dev/null || true)"
+			if [ -n "$cur" ] && [ "$cur" != "$prev" ]; then
+				/usr/bin/wg-stun-sync >/dev/null 2>&1 || true
+			fi
+		) </dev/null >/dev/null 2>&1 &
 		;;
 esac

@@ -18,8 +18,9 @@ start_service() {
 	# Sync cron schedules first (intentionally NOT cleared in stop_service so auto-ifdown keeps morning auto-ifup)
 	ca_apply_schedules
 
-	# Restore single-line multi-dial virtual interfaces on boot if enabled (close rc.common flock fd 1000)
-	if [ "$(uci -q get multidial.main.enabled 2>/dev/null)" = "1" ] && [ -x /usr/bin/multidial-ctl ]; then
+	# Restore single-line multi-dial virtual interfaces once per boot/ifup cycle (avoid rebuild storm on reload)
+	if [ "$(uci -q get multidial.main.enabled 2>/dev/null)" = "1" ] && [ -x /usr/bin/multidial-ctl ] && [ ! -f /tmp/campusauth/multidial.booted ]; then
+		: > /tmp/campusauth/multidial.booted
 		/usr/bin/multidial-ctl boot </dev/null >/dev/null 2>&1 1000>&- &
 	fi
 

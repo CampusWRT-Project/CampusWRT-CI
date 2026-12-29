@@ -223,6 +223,13 @@ function empty_uarf() {
 	};
 }
 
+function is_fresh_stats(inst, now) {
+	if (!inst)
+		return false;
+	const age = now - (+(inst.ts ?? 0));
+	return (age >= -5 && age < 15);
+}
+
 function merge_uarf(list, leases) {
 	const acc = empty_uarf();
 	const sample_map = {};
@@ -230,10 +237,7 @@ function merge_uarf(list, leases) {
 
 	for (let entry in list) {
 		const inst = entry.data;
-		if (!inst)
-			continue;
-		const age = now - (+(inst.ts ?? 0));
-		if (age < -5 || age >= 15)
+		if (!is_fresh_stats(inst, now))
 			continue;
 		acc.running = true;
 		if ((inst.ts ?? 0) > acc.ts) acc.ts = inst.ts;
@@ -313,7 +317,10 @@ const methods = {
 				if (single) push(instances, { role: mode == 'single_mb' ? 'MB' : 'PC', data: single });
 			}
 
+			const now = time();
 			const uarf = merge_uarf(instances, leases);
+			const fresh_pc = is_fresh_stats(uarf_pc, now) ? uarf_pc : null;
+			const fresh_mb = is_fresh_stats(uarf_mb, now) ? uarf_mb : null;
 			const nft = read_nft_stats();
 			const ct_count = read_int_file('/proc/sys/net/netfilter/nf_conntrack_count');
 			const ct_max = read_int_file('/proc/sys/net/netfilter/nf_conntrack_max');
@@ -321,7 +328,7 @@ const methods = {
 			const sys_uptime = int(+(split(trim(up_raw), /\s+/)[0] ?? 0));
 
 			return {
-				ts: time(),
+				ts: now,
 				enabled,
 				mode,
 				ttl_target,
@@ -339,19 +346,19 @@ const methods = {
 				},
 				uarf,
 				dual: mode == 'dual_split' ? {
-					pc: uarf_pc ? {
-						pid: uarf_pc.pid ?? 0,
-						active_sessions: uarf_pc.active_sessions ?? 0,
-						ua_rewritten: uarf_pc.totals?.ua_rewritten ?? 0,
-						nfq_packets: uarf_pc.nfq?.packets_seen ?? 0,
-						ebpf_packets: uarf_pc.ebpf?.packets_seen ?? 0
+					pc: fresh_pc ? {
+						pid: fresh_pc.pid ?? 0,
+						active_sessions: fresh_pc.active_sessions ?? 0,
+						ua_rewritten: fresh_pc.totals?.ua_rewritten ?? 0,
+						nfq_packets: fresh_pc.nfq?.packets_seen ?? 0,
+						ebpf_packets: fresh_pc.ebpf?.packets_seen ?? 0
 					} : null,
-					mb: uarf_mb ? {
-						pid: uarf_mb.pid ?? 0,
-						active_sessions: uarf_mb.active_sessions ?? 0,
-						ua_rewritten: uarf_mb.totals?.ua_rewritten ?? 0,
-						nfq_packets: uarf_mb.nfq?.packets_seen ?? 0,
-						ebpf_packets: uarf_mb.ebpf?.packets_seen ?? 0
+					mb: fresh_mb ? {
+						pid: fresh_mb.pid ?? 0,
+						active_sessions: fresh_mb.active_sessions ?? 0,
+						ua_rewritten: fresh_mb.totals?.ua_rewritten ?? 0,
+						nfq_packets: fresh_mb.nfq?.packets_seen ?? 0,
+						ebpf_packets: fresh_mb.ebpf?.packets_seen ?? 0
 					} : null
 				} : null,
 				nft

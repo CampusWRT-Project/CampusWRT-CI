@@ -47,19 +47,19 @@ esac
 query_txt() {
 	local srv="$1" out=""
 	case "$srv" in
-		-*) return 0 ;;
+		-*|*[!0-9A-Fa-f.:]*) return 0 ;;
 	esac
 	if command -v timeout >/dev/null 2>&1; then
 		if [ -n "$srv" ]; then
-			out="$(timeout 4 nslookup -type=TXT -- "$DOMAIN" "$srv" 2>/dev/null || true)"
+			out="$(timeout 4 nslookup -type=TXT "$DOMAIN" "$srv" 2>/dev/null || true)"
 		else
-			out="$(timeout 4 nslookup -type=TXT -- "$DOMAIN" 2>/dev/null || true)"
+			out="$(timeout 4 nslookup -type=TXT "$DOMAIN" 2>/dev/null || true)"
 		fi
 	else
 		if [ -n "$srv" ]; then
-			out="$( nslookup -type=TXT -- "$DOMAIN" "$srv" 2>/dev/null & p=$!; (sleep 4; kill "$p" 2>/dev/null || true) & wp=$!; wait "$p" 2>/dev/null || true; kill "$wp" 2>/dev/null || true )"
+			out="$( nslookup -type=TXT "$DOMAIN" "$srv" 2>/dev/null & p=$!; (sleep 4; kill "$p" 2>/dev/null || true) & wp=$!; wait "$p" 2>/dev/null || true; kill "$wp" 2>/dev/null || true )"
 		else
-			out="$( nslookup -type=TXT -- "$DOMAIN" 2>/dev/null & p=$!; (sleep 4; kill "$p" 2>/dev/null || true) & wp=$!; wait "$p" 2>/dev/null || true; kill "$wp" 2>/dev/null || true )"
+			out="$( nslookup -type=TXT "$DOMAIN" 2>/dev/null & p=$!; (sleep 4; kill "$p" 2>/dev/null || true) & wp=$!; wait "$p" 2>/dev/null || true; kill "$wp" 2>/dev/null || true )"
 		fi
 	fi
 	printf '%s\n' "$out" | sed -n -E 's/.*text[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' | head -n1

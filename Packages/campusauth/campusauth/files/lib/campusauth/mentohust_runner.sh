@@ -20,6 +20,7 @@ MH_PID=""
 cleanup() {
 	[ -n "${MH_PID:-}" ] && kill "$MH_PID" 2>/dev/null || true
 	[ -n "${CA_TRIM_PID:-}" ] && kill "$CA_TRIM_PID" 2>/dev/null || true
+	rm -f "$CONF"
 	[ "$ROLE" = "primary" ] && rm -f /tmp/campusauth/8021x_ok
 }
 ca_start_log_trimmer "$LOG"

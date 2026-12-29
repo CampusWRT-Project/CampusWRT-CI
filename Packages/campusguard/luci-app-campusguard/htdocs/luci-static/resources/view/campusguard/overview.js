@@ -111,7 +111,11 @@ return view.extend({
 			renderStatusCards(st, tel)
 		]);
 
-		poll.add(function() {
+		var pollFn = function() {
+			if (!document.body.contains(statusHost)) {
+				poll.remove(pollFn);
+				return Promise.resolve();
+			}
 			if (document.hidden) return Promise.resolve();
 			return Promise.all([
 				callStatus().catch(function() { return {}; }),
@@ -120,7 +124,8 @@ return view.extend({
 				statusHost.innerHTML = '';
 				statusHost.appendChild(renderStatusCards(res[0] || {}, res[1] || {}));
 			});
-		}, 5);
+		};
+		poll.add(pollFn, 5);
 
 		m = new form.Map('campusguard');
 
@@ -418,7 +423,8 @@ return view.extend({
 		o.depends('enabled', '1');
 		o = s.option(form.Value, 'login_data', _('POST 表单数据'));
 		o.depends({ enabled: '1', login_method: 'POST' });
-		o = s.option(form.Value, 'custom_script', _('自定义脚本路径（可选）'));
+		o = s.option(form.Flag, 'use_custom_script', _('启用固定路径自定义脚本 (/etc/campusguard/portal-custom.sh)'));
+		o.rmempty = false;
 		o.depends('enabled', '1');
 
 		return m.render();

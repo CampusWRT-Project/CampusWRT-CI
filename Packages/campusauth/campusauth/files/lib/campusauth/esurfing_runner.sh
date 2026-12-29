@@ -25,7 +25,7 @@ log_msg() {
 	printf '%s [esurfing] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG"
 	# Cap log size to protect tmpfs on low-RAM ARM routers
 	if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 65536 ]; then
-		tail -n 200 "$LOG" > "${LOG}.tmp" && mv -f "${LOG}.tmp" "$LOG"
+		tail -n 200 "$LOG" > "${LOG}.tmp.$$" && mv -f "${LOG}.tmp.$$" "$LOG"
 	fi
 }
 
@@ -54,6 +54,10 @@ config_get iface esurfing iface "wan"
 config_get username esurfing username ""
 config_get password esurfing password ""
 config_get probe_url esurfing probe_url "http://www.baidu.com/"
+[ -n "${ESURFING_OVERRIDE_PROFILE:-}" ] && profile="$ESURFING_OVERRIDE_PROFILE"
+[ -n "${ESURFING_OVERRIDE_USER:-}" ] && username="$ESURFING_OVERRIDE_USER"
+[ -n "${ESURFING_OVERRIDE_PASS:-}" ] && password="$ESURFING_OVERRIDE_PASS"
+[ -n "${ESURFING_OVERRIDE_PROBE_URL:-}" ] && probe_url="$ESURFING_OVERRIDE_PROBE_URL"
 config_get interval esurfing check_interval "60"
 config_get_bool auto_reconnect esurfing auto_reconnect 1
 
@@ -73,7 +77,7 @@ do_wispr_login() {
 			post_user="!^Adcm0${username}"
 			;;
 		generic_wispr)
-			ua="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+			ua="${ESURFING_OVERRIDE_UA:-Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36}"
 			post_user="${username}"
 			;;
 		hubei_mac|*)
@@ -85,19 +89,19 @@ do_wispr_login() {
 	local hdr="/tmp/campusauth/esurfing_hdr.$$"
 	local body="/tmp/campusauth/esurfing_body.$$"
 	local resp="/tmp/campusauth/esurfing_resp.$$"
-	local wan_dev="" iface_opt=""
+	local wan_dev=""
 	network_flush_cache
 	network_get_device wan_dev "$iface"
+	if [ -z "$wan_dev" ]; then
+		log_msg "Interface ${iface} has no active L3 device yet; skipping cycle"
+		return 1
+	fi
 	ca_valid_http_url "$probe_url" || { log_msg "ERROR: invalid probe_url"; return 1; }
 	local code
 	: > "$hdr"
 	: > "$body"
 	: > "$resp"
-	if [ -n "$wan_dev" ]; then
-		code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -D "$hdr" -o "$body" -w '%{http_code}' -A "$ua" --max-time 8 -- "$probe_url" 2>/dev/null || true)"
-	else
-		code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -D "$hdr" -o "$body" -w '%{http_code}' -A "$ua" --max-time 8 -- "$probe_url" 2>/dev/null || true)"
-	fi
+	code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -D "$hdr" -o "$body" -w '%{http_code}' -A "$ua" --max-time 8 -- "$probe_url" 2>/dev/null || true)"
 	[ -n "$code" ] || code="000"
 
 	if [ "$code" = "204" ]; then
@@ -175,11 +179,20 @@ do_wispr_login() {
 	[ -n "$logoff_url" ] && ca_valid_http_url "$logoff_url" && printf '%s\n' "$logoff_url" > /tmp/campusauth/esurfing_logoff_url
 	log_msg "WISPr login result: ResponseCode=${rcode:-unknown} ReplyMessage=${rmsg:-none}"
 
-	if [ "$rcode" = "50" ] || [ "$rcode" = "0" ] || grep -qi "success\|ok" "$resp"; then
+	if [ "$rcode" = "50" ] || { [ -z "$rcode" ] && printf '%s' "$rmsg" | grep -qiE 'success|login.*ok|已登录'; }; then
 		ok=0
 	fi
 	rm -f "$hdr" "$body" "$resp"
 	return "$ok"
+}
+
+park_procd_daemon() {
+	[ "$ONCE" = "1" ] && exit 0
+	trap 'exit 0' INT TERM
+	while true; do
+		sleep 3600 &
+		wait $! || true
+	done
 }
 
 # Handle Yunnan PPPoE prefix mode (adial_yn_pppoe equivalent)
@@ -190,7 +203,7 @@ if [ "$profile" = "yunnan_pppoe" ]; then
 		ESURFING_PASS="$password" /usr/bin/campus-switch-pppoe "$iface" "$prefixed_user" "" "pppoe" 20 || true
 		log_msg "Applied Yunnan ESurfing PPPoE prefix (!^B6EA) to ${iface}"
 	fi
-	exit 0
+	park_procd_daemon
 fi
 
 # Handle Yunnan DHCP -> WISPr Auth -> PPPoE switch flow (switch_dhcp + switch_pppoe equivalent)
@@ -201,7 +214,7 @@ if [ "$profile" = "yunnan_dhcp_pppoe" ]; then
 	do_wispr_login || true
 	prefixed_user="!^B6EA${username}"
 	ESURFING_PASS="$password" /usr/bin/campus-switch-pppoe "$iface" "$prefixed_user" "" "pppoe" 25 || true
-	exit 0
+	park_procd_daemon
 fi
 
 if [ "$ONCE" = "1" ]; then

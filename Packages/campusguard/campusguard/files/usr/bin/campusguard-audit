@@ -21,6 +21,14 @@ function read_sysctl(path) {
 	return trim(readfile(path) || '');
 }
 
+function valid_ifname(s) {
+	return type(s) == 'string' && s != '.' && s != '..' && match(s, /^[A-Za-z0-9._@-]{1,15}$/) != null;
+}
+
+function valid_ipv4(s) {
+	return type(s) == 'string' && match(s, /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/) != null;
+}
+
 function get_netifd_info(iface) {
 	const ub = connect();
 	if (!ub) return {};
@@ -69,10 +77,13 @@ const dns_upstream = u.get('campusguard', 'main', 'dns_upstream_mode') || 'doh';
 const wan_pc_iface = u.get('campusguard', 'dual', 'wan_pc_iface') || 'wan';
 
 const lan_info = get_netifd_info('lan');
-const lan_dev = lan_info?.l3_device || lan_info?.device || 'br-lan';
-const wan_info = get_netifd_info(wan_pc_iface);
-const wan_dev = wan_info?.l3_device || wan_info?.device || u.get('network', wan_pc_iface, 'device') || '';
-const wan_ip = wan_info?.['ipv4-address']?.[0]?.address || '';
+const raw_lan_dev = lan_info?.l3_device || lan_info?.device || 'br-lan';
+const lan_dev = valid_ifname(raw_lan_dev) ? raw_lan_dev : 'br-lan';
+const wan_info = valid_ifname(wan_pc_iface) ? get_netifd_info(wan_pc_iface) : {};
+const raw_wan_dev = wan_info?.l3_device || wan_info?.device || (valid_ifname(wan_pc_iface) ? u.get('network', wan_pc_iface, 'device') : '') || '';
+const wan_dev = valid_ifname(raw_wan_dev) ? raw_wan_dev : '';
+const raw_wan_ip = wan_info?.['ipv4-address']?.[0]?.address || '';
+const wan_ip = valid_ipv4(raw_wan_ip) ? raw_wan_ip : '';
 const wan_ip6 = wan_info?.['ipv6-address']?.[0]?.address || '';
 
 let score = 100;

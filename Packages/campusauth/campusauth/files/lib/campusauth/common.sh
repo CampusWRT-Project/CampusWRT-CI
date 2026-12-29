@@ -14,6 +14,10 @@ ca_sanitize_line() {
 	printf '%s' "$1" | tr -d '\r\n'
 }
 
+ca_uci_sq() {
+	printf "'%s'" "$(printf '%s' "$1" | tr -d '\r\n' | sed "s/'/'\\\\''/g")"
+}
+
 ca_valid_ipv4() {
 	local ip="$1" o1 o2 o3 o4
 	case "$ip" in

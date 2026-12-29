@@ -40,7 +40,7 @@ fi
 log_msg() {
 	printf '%s [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$TAG" "$1" >> "$LOG"
 	if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 65536 ]; then
-		tail -n 200 "$LOG" > "${LOG}.tmp" && mv -f "${LOG}.tmp" "$LOG"
+		tail -n 200 "$LOG" > "${LOG}.tmp.$$" && mv -f "${LOG}.tmp.$$" "$LOG"
 	fi
 }
 
@@ -194,11 +194,9 @@ build_drcom_url() {
 		# adapt default R6=0 and missing terminal_type to match the line's terminal role.
 		case "$tpl" in
 			*/drcom/login\?*)
-				if [ "$r6" = "1" ]; then
-					tpl="$(printf '%s' "$tpl" | sed -E 's/([?&])R6=0(&|$)/\1R6=1\2/')"
-				fi
+				tpl="$(printf '%s' "$tpl" | sed -E "s/([?&])R6=[01](&|\$)/\1R6=${r6}\2/")"
 				case "$tpl" in
-					*terminal_type=*) ;;
+					*terminal_type=*) tpl="$(printf '%s' "$tpl" | sed -E "s/([?&])terminal_type=[0-9]+(&|\$)/\1terminal_type=${ttype}\2/")" ;;
 					*) tpl="${tpl}&terminal_type=${ttype}" ;;
 				esac
 				;;
@@ -307,6 +305,21 @@ do_login() {
 		code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -D "$hdr" -o "$pbody" -w '%{http_code}' -A "$ua" --max-time 5 -- "$check_url" 2>/dev/null || true)"
 		[ -n "$code" ] || code="000"
 	fi
+	if [ "$code" = "000" ]; then
+		# Zero-DNS fallback: before campus login, local DoH (https-dns-proxy) is often blocked by the portal.
+		: > "$hdr"
+		: > "$pbody"
+		code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -D "$hdr" -o "$pbody" -w '%{http_code}' -A "$ua" --connect-timeout 2 --max-time 3 "http://1.1.1.1/" 2>/dev/null || true)"
+		[ -n "$code" ] || code="000"
+		case "$code" in
+			301|302|303|307|308)
+				_fb_loc="$(grep -i '^Location:' "$hdr" | head -n 1 | sed 's/^[Ll]ocation:[[:space:]]*//; s/\r$//')"
+				case "$_fb_loc" in
+					https://1.1.1.1*|https://one.one.one.one*) code="000" ;;
+				esac
+				;;
+		esac
+	fi
 	if [ "$code" = "204" ] && [ "$ONCE" != "1" ]; then
 		return 0
 	fi
@@ -348,7 +361,7 @@ do_login() {
 			[ -n "$lcode" ] || lcode="000"
 			log_msg "Dr.COM Web response (HTTP ${lcode}): $(head -c 160 "$resp" | tr '\r\n' ' ')"
 			case "$lcode" in 2??|3??) ;; *) return 1 ;; esac
-			if grep -qiE '"result"[[:space:]]*:[[:space:]]*0|"ret_code"[[:space:]]*:[[:space:]]*[^0]|Dr\.COMWebLoginID_[02]\.htm|password error|认证失败|密码错误|账号不存在|余额不足|在线数.*上限|超过.*终端' "$resp" 2>/dev/null; then
+			if grep -qiE '"result"[[:space:]]*:[[:space:]]*0|"ret_code"[[:space:]]*:[[:space:]]*"?[1-9-]|Dr\.COMWebLoginID_[02]\.htm|password error|认证失败|密码错误|账号不存在|余额不足|在线数.*上限|超过.*终端' "$resp" 2>/dev/null; then
 				return 1
 			fi
 			if grep -qiE '<form[^>]*' "$resp" 2>/dev/null && grep -qiE 'name=["'\'']?(DDDDD|upass)["'\'']?' "$resp" 2>/dev/null; then
@@ -392,12 +405,17 @@ do_login() {
 			[ -n "$lcode" ] || lcode="000"
 			log_msg "Srun Portal response (HTTP ${lcode}): $(head -c 160 "$resp" | tr '\r\n' ' ')"
 			case "$lcode" in 2??|3??) ;; *) return 1 ;; esac
-			if grep -qiE '"error"[[:space:]]*:[[:space:]]*"[^o]|password error|认证失败|密码错误' "$resp" 2>/dev/null; then
+			if grep -qiE '"error"[[:space:]]*:[[:space:]]*"([^o"]|o[^k]|ok[^"])|password error|认证失败|密码错误' "$resp" 2>/dev/null; then
 				return 1
 			fi
 			;;
 		wispr)
-			/lib/campusauth/esurfing_runner.sh --once --iface "$iface"
+			ESURFING_OVERRIDE_PROFILE="generic_wispr" \
+			ESURFING_OVERRIDE_USER="$username" \
+			ESURFING_OVERRIDE_PASS="$password" \
+			ESURFING_OVERRIDE_PROBE_URL="$check_url" \
+			ESURFING_OVERRIDE_UA="$ua" \
+				/lib/campusauth/esurfing_runner.sh --once --iface "$iface"
 			return $?
 			;;
 		generic_post)

@@ -59,7 +59,9 @@ return view.extend({
 					E('button', {
 						'class': 'cbi-button cbi-button-apply',
 						'click': function() {
-							callApplySched().then(function() {
+							return m.save().then(function() {
+								return callApplySched();
+							}).then(function() {
 								ui.addNotification(null, E('p', _('定时任务已同步写入 /etc/crontabs/root 并重载 cron。')), 'info');
 							});
 						}

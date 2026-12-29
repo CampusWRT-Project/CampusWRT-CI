@@ -98,7 +98,7 @@ if [ -f /etc/config/router-tool ]; then
 	uci -q commit router-tool
 fi
 
-if [ -f /etc/config/wireless ]; then
+if [ -f /etc/config/wireless ] && [ ! -f /etc/campuswrt_wifi_initialized ]; then
 	changed=0
 	idx=0
 	while uci -q get "wireless.@wifi-iface[\$idx]" >/dev/null 2>&1; do
@@ -137,6 +137,7 @@ if [ -f /etc/config/wireless ]; then
 		idx=\$((idx + 1))
 	done
 	[ "\$changed" -eq 1 ] && uci -q commit wireless
+	touch /etc/campuswrt_wifi_initialized
 fi
 exit 0
 EOF

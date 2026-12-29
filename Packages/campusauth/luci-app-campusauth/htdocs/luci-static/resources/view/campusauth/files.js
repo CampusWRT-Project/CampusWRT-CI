@@ -68,10 +68,15 @@ return view.extend({
 			}
 		}, '开启 3s 自动跟踪');
 
-		poll.add(function() {
+		var pollFn = function() {
+			if (!document.body.contains(logPre)) {
+				poll.remove(pollFn);
+				return Promise.resolve();
+			}
 			if (!self._autoRefresh || document.hidden) return Promise.resolve();
 			return refreshLog();
-		}, 3);
+		};
+		poll.add(pollFn, 3);
 
 		var paneLog = E('div', { 'class': 'cw-card' }, [
 			E('div', { 'class': 'cw-toolbar' }, [

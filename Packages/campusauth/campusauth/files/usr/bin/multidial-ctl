@@ -31,6 +31,13 @@ const MOBILE_OUIS = [
 
 const WIN_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
 const AND_UA = 'Mozilla/5.0 (Linux; Android 15; 24129PN74C) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36';
+const WIN_REQOPTS = '1 3 6 15 31 33 43 44 46 47 119 121 249 252';
+const AND_REQOPTS = '1 3 6 15 26 28 33 51 58 59 43 114 108 121';
+const MOBILE_HOSTNAMES = [
+	'Xiaomi-15', 'Redmi-K80', 'OPPO-Find-X8', 'vivo-X200',
+	'OnePlus-13', 'HUAWEI-Mate-70', 'Honor-Magic7', 'iQOO-13',
+	'Galaxy-S25', 'Realme-GT7', 'Xiaomi-14-Pro', 'OPPO-Reno13'
+];
 
 function run_quiet(argv) {
 	return system(['/bin/sh', '-c', '"$@" >/dev/null 2>&1', '_', ...argv]);
@@ -107,7 +114,11 @@ function stop_weblogin_workers() {
 	for (let f in entries) {
 		if (match(f, /\.pid$/)) {
 			const pid = int(trim(readfile(`${MD_WL_DIR}/${f}`) || '0'));
-			if (pid > 1) run_quiet(['kill', `${pid}`]);
+			if (pid > 1) {
+				const cmdline = readfile(`/proc/${pid}/cmdline`) || '';
+				if (index(cmdline, 'weblogin_runner.sh') >= 0)
+					run_quiet(['kill', `${pid}`]);
+			}
 		}
 		unlink(`${MD_WL_DIR}/${f}`);
 	}
@@ -138,7 +149,7 @@ function start_weblogin_workers(cfg, lines) {
 		writefile(env_path, content);
 		run_quiet(['chmod', '600', env_path]);
 		system(['/bin/sh', '-c',
-			`/lib/campusauth/weblogin_runner.sh --md-env ${sh_sq(env_path)} >/dev/null 2>&1 &`
+			`/lib/campusauth/weblogin_runner.sh --md-env ${sh_sq(env_path)} </dev/null >/dev/null 2>&1 1000>&- &`
 		]);
 	}
 }
@@ -236,6 +247,26 @@ function derive_mac(parent_dev, role, role_byte, idx, oui_mode) {
 		return sprintf('%s:%02x:%02x:%02x', oui, n1, n2, n3);
 	}
 	return sprintf('02:%02x:%02x:%02x:%02x:%02x', b1 & 0xff, b2 & 0xff, b3 & 0xff, role_byte & 0xff, idx & 0xff);
+}
+
+function derive_hostname(mac, role, idx) {
+	const parts = split(mac || '00:11:22:33:44:55', ':');
+	let h = (idx * 2654435761) & 0x7fffffff;
+	for (let p in parts) {
+		h = ((h * 33) ^ hex(p)) & 0x7fffffff;
+	}
+	if (role == 'wireless') {
+		const base = length(parts) >= 4 ? hex(parts[3]) : 0;
+		return MOBILE_HOSTNAMES[(base + idx - 1) % length(MOBILE_HOSTNAMES)];
+	}
+	const chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+	let s = '';
+	let v = h;
+	for (let i = 0; i < 7; i++) {
+		s += substr(chars, v % length(chars), 1);
+		v = ((v * 1103515245 + 12345) >> 8) & 0x7fffffff;
+	}
+	return 'DESKTOP-' + s;
 }
 
 function load_multidial_config() {
@@ -552,15 +583,25 @@ function wait_for_ifaces_ipv4(ifaces, max_secs) {
 
 function save_prev_parent_state(u_net, used_parents) {
 	const state_path = '/etc/campusauth/multidial.prev_state';
-	if (stat(state_path)) return;
-	const state = {};
+	let state = {};
+	const existing = readfile(state_path);
+	if (existing) {
+		try {
+			const parsed = json(existing);
+			if (type(parsed) == 'object') state = parsed;
+		} catch (e) {}
+	}
+	let changed = !existing;
 	for (let p_if in used_parents) {
+		if (exists(state, p_if)) continue;
 		if (!u_net.get('network', p_if)) continue;
 		state[p_if] = {
 			metric: u_net.get('network', p_if, 'metric') ?? '',
 			peerdns: u_net.get('network', p_if, 'peerdns') ?? ''
 		};
+		changed = true;
 	}
+	if (!changed) return;
 	run_quiet(['mkdir', '-p', '/etc/campusauth']);
 	writefile(state_path, sprintf('%J\n', state));
 	run_quiet(['chmod', '600', state_path]);
@@ -631,12 +672,20 @@ function apply_multidial_inner() {
 			u_net.set('network', dev_sid, 'mode', 'private');
 			u_net.set('network', dev_sid, 'macaddr', mac);
 
+			const dhcp_host = derive_hostname(mac, l.role, l.line_no);
+			const dhcp_reqopts = (l.role == 'wireless') ? AND_REQOPTS : WIN_REQOPTS;
+
 			u_net.set('network', l.iface, 'interface');
 			u_net.set('network', l.iface, 'proto', 'dhcp');
 			u_net.set('network', l.iface, 'device', l.dev);
 			u_net.set('network', l.iface, 'metric', `${l.metric}`);
 			u_net.set('network', l.iface, 'peerdns', '1');
+			u_net.set('network', l.iface, 'hostname', dhcp_host);
 			u_net.set('network', l.iface, 'vendorid', l.vendorid);
+			u_net.set('network', l.iface, 'sendclientid', 'hardware');
+			u_net.set('network', l.iface, 'defaultreqopts', '0');
+			u_net.set('network', l.iface, 'classlessroute', '0');
+			u_net.set('network', l.iface, 'reqopts', dhcp_reqopts);
 
 			push(active_ifaces, l.iface);
 		}
@@ -662,7 +711,6 @@ function apply_multidial_inner() {
 		}
 	}
 	u_net.commit('network');
-	run_quiet(['chmod', '600', '/etc/config/network']);
 
 	// 2. Sync firewall wan zone
 	sync_firewall_wan_zone(active_ifaces);
@@ -835,9 +883,23 @@ function get_status() {
 }
 
 function stop_multidial() {
-	stop_weblogin_workers();
-	update_esurfing_json(false, []);
-	if (stat('/etc/init.d/esurfingclient')) run_quiet(['/etc/init.d/esurfingclient', 'stop']);
+	run_quiet(['mkdir', '-p', '/var/lock']);
+	const locked = (system(['lock', '-n', '/var/lock/multidial.lock']) == 0);
+	try {
+		stop_weblogin_workers();
+		update_esurfing_json(false, []);
+		if (stat('/etc/init.d/esurfingclient')) run_quiet(['/etc/init.d/esurfingclient', 'stop']);
+		if (stat('/etc/init.d/campusmwan')) run_quiet(['/etc/init.d/campusmwan', 'stop']);
+		const u_net = cursor();
+		u_net.load('network');
+		u_net.foreach('network', 'interface', (s) => {
+			if (match(s['.name'], /^md_[wm]\d+$/)) run_quiet(['ifdown', s['.name']]);
+		});
+	} catch (e) {
+		if (locked) run_quiet(['lock', '-u', '/var/lock/multidial.lock']);
+		return { ok: false, error: `${e}` };
+	}
+	if (locked) run_quiet(['lock', '-u', '/var/lock/multidial.lock']);
 	return { ok: true };
 }
 

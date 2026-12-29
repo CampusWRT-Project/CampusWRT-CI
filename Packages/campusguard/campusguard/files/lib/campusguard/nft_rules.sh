@@ -582,7 +582,7 @@ cg_apply_nft_rules() {
 			[ -n "$rate_limited_elems" ] && ft_rl="ip saddr != @rate_limited_ips ip daddr != @rate_limited_ips "
 			[ "$flow_offload_min_bytes" -gt 0 ] && ft_bytes="ct bytes > ${flow_offload_min_bytes} "
 			if [ "$uarf_active" = "1" ] && { [ "$ua_enabled" = "1" ] || [ "$desync_reorder" = "1" ] || [ "$desync_inject" = "1" ]; }; then
-				ft_tcp_cond="ct mark & 0x03ffffff == 43 "
+				ft_tcp_cond="ct mark & 0x000fffff == 43 "
 			fi
 			local ft_base="iifname \"$lan_dev\" oifname != ${non_wan_out} ip daddr != { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 255.255.255.255 } ${ft_rl}ct state established"
 			if [ "$eff_dual" = "1" ] && [ "$ttl_enabled" = "1" ]; then
@@ -720,7 +720,7 @@ cg_apply_nft_rules() {
 				echo "        iifname != ${lan_in_expr} return"
 			fi
 			# Heat-sorted hot exits BEFORE large private CIDR sets (saves 9-CIDR + 4-CIDR interval lookups on 95%+ TCP):
-			[ "$per_packet_l3" = "0" ] && echo "        iifname \"$lan_dev\" meta l4proto tcp ct direction original ct mark & 0x03ffffff == 43 counter return comment \"cg_non_http\""
+			[ "$per_packet_l3" = "0" ] && echo "        iifname \"$lan_dev\" meta l4proto tcp ct direction original ct mark & 0x000fffff == 43 counter return comment \"cg_non_http\""
 			if [ "$per_packet_l3" = "0" ] && [ "$desync_reorder" = "0" ]; then
 				echo "        iifname \"$lan_dev\" meta l4proto tcp tcp dport { 443, 2099, 5222, 5223, 8393-8400 } tcp flags & (syn | ack) != syn counter return comment \"cg_enc_bypass\""
 			fi

@@ -114,7 +114,7 @@ case "$1" in
 				if [ -n "$path" ]; then
 					mkdir -p "$(dirname "$path")"
 					tmp="${path}.tmp.$$"
-					if ( umask 077 && printf '%s' "$input" | jsonfilter -e '@.content' > "$tmp" 2>/dev/null ); then
+					if ( umask 077 && printf '%s' "$input" | jsonfilter -e '@.content' | tr -d '\r' > "$tmp" 2>/dev/null ); then
 						[ "$tgt" = "dogcom" ] && chmod 600 "$tmp"
 						[ "$tgt" = "weblogin" ] && chmod 700 "$tmp"
 						mv -f "$tmp" "$path"

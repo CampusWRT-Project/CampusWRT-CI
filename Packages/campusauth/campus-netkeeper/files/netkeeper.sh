@@ -42,8 +42,11 @@ proto_netkeeper_setup() {
 
 	local lcp_failure="${keepalive%%[, ]*}"
 	local lcp_interval="${keepalive##*[, ]}"
-	[ "${lcp_failure:-0}" -lt 1 ] && lcp_failure="5"
+	case "$lcp_failure" in ''|*[!0-9]*) lcp_failure="5" ;; esac
+	[ "$lcp_failure" -lt 1 ] && lcp_failure="5"
 	[ "$lcp_interval" != "$keepalive" ] || lcp_interval="30"
+	case "$lcp_interval" in ''|*[!0-9]*) lcp_interval="30" ;; esac
+	case "$mtu" in ''|*[!0-9]*) mtu="1492" ;; esac
 
 	local extra_auth=""
 	case "$auth_proto" in
@@ -75,11 +78,11 @@ proto_netkeeper_setup() {
 			continue
 		fi
 		case "$opt" in
-			pty|connect|disconnect|init|welcome|plugin|ip-up-script|ip-down-script|ipv6-up-script|ipv6-down-script|auth-up-script|auth-down-script|file)
+			pty|connect|disconnect|init|welcome|plugin|call|file|logfile|record|nk_passfile|ip-pre-up-script|ip-up-script|ip-down-script|ipv6-pre-up-script|ipv6-up-script|ipv6-down-script|auth-up-script|auth-down-script|auth-fail-script)
 				skip_next=1
 				continue
 				;;
-			*[!A-Za-z0-9._:=+-]*)
+			*=*|*[!A-Za-z0-9._:+-]*)
 				continue
 				;;
 		esac

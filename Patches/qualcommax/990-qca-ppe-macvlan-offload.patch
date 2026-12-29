@@ -43,11 +43,12 @@ Signed-off-by: CampusWRT <campuswrt@local>
  	int session;
  	u64 xdev;
  	struct ppe_flow_binding *binding;
-@@ -1741,6 +1744,24 @@ static int ppe_flow_alloc_ingress(struct
+@@ -1741,6 +1744,25 @@ static int ppe_flow_alloc_ingress(struct
  		entry->in_uplink = ret;
  		entry->src_if = priv->uplink[ret].l3_if;
  		entry->ivid = vid;
 +		if (ingress_mac && !service_vid) {
++			memset(words, 0, sizeof(words));
 +			ppe_entry_set(words, PPE_MY_MAC_ADDR_OFF,
 +				      PPE_MY_MAC_ADDR_LEN,
 +				      ether_addr_to_u64(ingress_mac));
@@ -68,7 +69,7 @@ Signed-off-by: CampusWRT <campuswrt@local>
  		return 0;
  	}
  
-@@ -1770,7 +1791,7 @@ static int ppe_flow_alloc_ingress(struct
+@@ -1770,7 +1792,7 @@ static int ppe_flow_alloc_ingress(struct
  		l3dev = dp->user;
  
  	ppe_entry_set(words, PPE_MY_MAC_ADDR_OFF, PPE_MY_MAC_ADDR_LEN,
@@ -77,7 +78,7 @@ Signed-off-by: CampusWRT <campuswrt@local>
  					 ingress_mac : l3dev->dev_addr));
  	ppe_entry_set(words, PPE_MY_MAC_VALID_OFF, PPE_MY_MAC_VALID_LEN, 1);
  
-@@ -2409,6 +2430,9 @@ static int ppe_flow_netdev_event(struct
+@@ -2409,6 +2431,9 @@ static int ppe_flow_netdev_event(struct
  	list_for_each_entry_safe(entry, tmp, &priv->flow_list, list)
  		if ((entry->steer && entry->fw_ifindex == dev->ifindex) ||
  		    (entry->xdev && (entry->xdev & PPE_XDEV_IFINDEX) == dev->ifindex) ||
@@ -87,7 +88,7 @@ Signed-off-by: CampusWRT <campuswrt@local>
  		    (event == NETDEV_CHANGEMTU && net_eq(dev_net(dev), &init_net) &&
  		     ppe_flow_mtu_ifindex(priv, entry) == dev->ifindex))
  			ppe_flow_drop(priv, entry);
-@@ -2466,11 +2490,11 @@ static void ppe_flow_free_ingress(struct
+@@ -2466,11 +2491,11 @@ static void ppe_flow_free_ingress(struct
  	} else {
  		if (entry->l3_if >= 0)
  			ppe_l3_if_put(priv, entry->l3_if);
@@ -101,7 +102,7 @@ Signed-off-by: CampusWRT <campuswrt@local>
  	if (entry->vsi_ref && !--priv->vsi_flow_refs[entry->ingress_vsi] &&
  	    test_bit(entry->ingress_vsi, priv->vsi_retired))
  		ppe_vsi_free(priv, entry->ingress_vsi);
-@@ -3723,6 +3747,19 @@ static void ppe_flow_dev_add(struct net_
+@@ -3723,6 +3748,19 @@ static void ppe_flow_dev_add(struct net_
  		u64_stats_add(rx ? &s->rx_packets : &s->tx_packets, pkts);
  		u64_stats_add(rx ? &s->rx_bytes : &s->tx_bytes, bytes);
  		u64_stats_update_end(&s->syncp);
@@ -121,7 +122,7 @@ Signed-off-by: CampusWRT <campuswrt@local>
  	}
  	local_bh_enable();
  }
-@@ -3795,8 +3832,22 @@ static void ppe_flow_account(struct qca_
+@@ -3795,8 +3833,22 @@ static void ppe_flow_account(struct qca_
  	ppe_flow_account_side(priv, entry->iport, entry->qca_ivid ?: entry->ivid,
  			      entry->icasc,
  			      true, pkts, bytes);
@@ -144,7 +145,7 @@ Signed-off-by: CampusWRT <campuswrt@local>
  	rcu_read_unlock();
  }
  
-@@ -4268,6 +4319,29 @@ static bool ppe_flow_bridge_key_conflict
+@@ -4268,6 +4320,29 @@ static bool ppe_flow_bridge_key_conflict
  	return false;
  }
  
@@ -174,7 +175,7 @@ Signed-off-by: CampusWRT <campuswrt@local>
  static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
  				    struct flow_cls_offload *f)
  {
-@@ -4291,6 +4365,7 @@ static int ppe_flow_offload_replace(stru
+@@ -4291,6 +4366,7 @@ static int ppe_flow_offload_replace(stru
  	int i, ret, nfw, nhw, iport, ingress_ifindex, bridge_ifindex = 0;
  	int redirects = 0;
  	int qca_icasc = 0;
@@ -182,7 +183,7 @@ Signed-off-by: CampusWRT <campuswrt@local>
  	int acl_port = -1;
  	u16 flow_vid = 0;
  	u16 acl_tx_vid = 0;
-@@ -4422,6 +4497,15 @@ static int ppe_flow_offload_replace(stru
+@@ -4422,6 +4498,15 @@ static int ppe_flow_offload_replace(stru
  			return ppe_flow_reject(priv, rule, PPE_REJECT_INGRESS_VLAN);
  		data.ingress_mac_valid = data.ingress_svid_valid &&
  					 is_valid_ether_addr(data.ingress_mac);
@@ -198,7 +199,7 @@ Signed-off-by: CampusWRT <campuswrt@local>
  	}
  
  	/* An ingress tag is matched by the VSI it is classified into - the
-@@ -4686,6 +4770,8 @@ static int ppe_flow_offload_replace(stru
+@@ -4686,6 +4771,8 @@ static int ppe_flow_offload_replace(stru
  	entry->dsa_egress_port = -1;
  	entry->iport = iport;
  	entry->icasc = qca_icasc ?: (data.ingress_svid_valid ? ingress_ifindex : 0);

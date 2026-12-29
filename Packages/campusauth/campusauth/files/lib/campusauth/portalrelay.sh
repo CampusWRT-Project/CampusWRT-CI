@@ -121,9 +121,10 @@ EOF
 	printf '%s\n' "$tok" > "$TOKEN_FILE"
 	# Background auto-revert watchdog bound to generation token so stale timers never kill newer windows
 	(
+		exec 1000>&-
 		sleep "$duration"
 		/lib/campusauth/portalrelay.sh stop-token "$tok" >/dev/null 2>&1
-	) &
+	) </dev/null >/dev/null 2>&1 &
 	echo "$!" > "$TIMER_PID_FILE"
 	lock -u "$LOCK_FILE"
 }

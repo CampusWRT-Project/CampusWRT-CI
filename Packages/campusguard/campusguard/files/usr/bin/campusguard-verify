@@ -13,6 +13,15 @@ json_esc() {
 	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\r//g' -e 's/\t/ /g' | tr '\n' ' '
 }
 
+_json_int() {
+	local v="$1" def="${2:-0}"
+	case "$v" in
+		''|'-'|*[!0-9-]*) printf '%s' "$def" ;;
+		-*-*|*-) printf '%s' "$def" ;;
+		*) printf '%s' "$v" ;;
+	esac
+}
+
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--json) JSON_OUT=1 ;;
@@ -129,7 +138,7 @@ for pid in $UARF_PID; do
 	done
 done
 if [ "$EBPF_TC_ACTIVE" = "0" ] && command -v tc >/dev/null 2>&1; then
-	if tc filter show dev "$LAN_DEV" ingress 2>/dev/null | grep -qiE 'uarf_tc_fastpath|uarf-ebpf|bpf'; then
+	if tc filter show dev "$LAN_DEV" ingress 2>/dev/null | grep -Eq '(^|[^A-Za-z0-9_-])(uarf_tc_fastpath|uarf-ebpf)([^A-Za-z0-9_-]|$)'; then
 		EBPF_TC_ACTIVE=1
 	fi
 fi
@@ -142,7 +151,8 @@ if [ "$CAP_SECS" -gt 0 ] && [ -n "$WAN_PC_DEV" ] && command -v tcpdump >/dev/nul
 	timeout "$CAP_SECS" tcpdump -i "$WAN_PC_DEV" -nn -v -c 50 "ip and src host ${WAN_PC_IP:-0.0.0.0}" > "$CAP_TMP" 2>/dev/null || true
 	TTLS="$(grep -oE 'ttl [0-9]+' "$CAP_TMP" | sort -u | tr '\n' ',' | sed 's/,$//')"
 	IDS="$(grep -oE 'id [0-9]+' "$CAP_TMP" | head -n 8 | tr '\n' ',' | sed 's/,$//')"
-	PKTS="$(grep -c 'ttl ' "$CAP_TMP" 2>/dev/null || echo 0)"
+	PKTS="$(grep -c 'ttl ' "$CAP_TMP" 2>/dev/null || true)"
+	case "$PKTS" in ''|*[!0-9]*) PKTS=0 ;; esac
 	CAP_SUMMARY="pkts=${PKTS};ttls=${TTLS:-none};sample_ids=${IDS:-none}"
 	if [ "$PKTS" = "0" ] && [ "$CG_FLOWTABLE" = "2" ]; then
 		CAP_SUMMARY="${CAP_SUMMARY};note=hw_offload_bypasses_tcpdump"
@@ -153,27 +163,27 @@ fi
 if [ "$JSON_OUT" -eq 1 ]; then
 	cat <<EOF
 {
-  "arch": "$ARCH",
-  "kernel": "$KVER",
-  "enabled": $ENABLED,
-  "mode": "$MODE",
-  "ebpf_jit": $BPF_JIT,
-  "ebpf_tc_active": $EBPF_TC_ACTIVE,
-  "uarf_running": $UARF_RUNNING,
-  "nfq_bound": ${NFQ_BOUND:-0},
-  "nft_campusguard": $NFT_CG,
-  "nft_uarf": $NFT_UARF,
-  "flow_offload_mode": "$FLOW_MODE",
-  "cg_flowtable_state": ${CG_FLOWTABLE:-0},
-  "flow_offloading_sw": ${FLOW_SW:-0},
-  "flow_offloading_hw": ${FLOW_HW:-0},
-  "firewall_forward": "$FW_FWD",
-  "firewall_syn_flood": ${FW_SYN:-0},
-  "sysctl_tcp_timestamps": $TCP_TS,
-  "sysctl_tcp_ecn": $TCP_ECN,
-  "sysctl_port_range": "$PORT_RANGE",
-  "sysctl_syn_retries": $SYN_RET,
-  "sysctl_cc": "$CC_ALGO",
+  "arch": "$(json_esc "$ARCH")",
+  "kernel": "$(json_esc "$KVER")",
+  "enabled": $(_json_int "$ENABLED" 0),
+  "mode": "$(json_esc "$MODE")",
+  "ebpf_jit": $(_json_int "$BPF_JIT" 0),
+  "ebpf_tc_active": $(_json_int "$EBPF_TC_ACTIVE" 0),
+  "uarf_running": $(_json_int "$UARF_RUNNING" 0),
+  "nfq_bound": $(_json_int "${NFQ_BOUND:-0}" 0),
+  "nft_campusguard": $(_json_int "$NFT_CG" 0),
+  "nft_uarf": $(_json_int "$NFT_UARF" 0),
+  "flow_offload_mode": "$(json_esc "$FLOW_MODE")",
+  "cg_flowtable_state": $(_json_int "${CG_FLOWTABLE:-0}" 0),
+  "flow_offloading_sw": $(_json_int "${FLOW_SW:-0}" 0),
+  "flow_offloading_hw": $(_json_int "${FLOW_HW:-0}" 0),
+  "firewall_forward": "$(json_esc "$FW_FWD")",
+  "firewall_syn_flood": $(_json_int "${FW_SYN:-0}" 0),
+  "sysctl_tcp_timestamps": $(_json_int "$TCP_TS" -1),
+  "sysctl_tcp_ecn": $(_json_int "$TCP_ECN" -1),
+  "sysctl_port_range": "$(json_esc "$PORT_RANGE")",
+  "sysctl_syn_retries": $(_json_int "$SYN_RET" -1),
+  "sysctl_cc": "$(json_esc "$CC_ALGO")",
   "wan_pc_dev": "$(json_esc "${WAN_PC_DEV:-none}")",
   "wan_pc_ip": "$(json_esc "${WAN_PC_IP:-none}")",
   "wan_mb_dev": "$(json_esc "${WAN_MB_DEV:-none}")",
@@ -181,30 +191,30 @@ if [ "$JSON_OUT" -eq 1 ]; then
   "dhcp_vendorid": "$(json_esc "${WAN_VID:-none}")",
   "dhcp_hostname": "$(json_esc "${WAN_HOST:-none}")",
   "dhcp_reqopts": "$(json_esc "${WAN_REQ:-none}")",
-  "dns_blocklist": $DNS_CONF,
+  "dns_blocklist": $(_json_int "$DNS_CONF" 0),
   "dns_upstream_mode": "$(json_esc "$DNS_UPSTREAM_MODE")",
-  "doh_running": ${DOH_RUNNING:-0},
+  "doh_running": $(_json_int "${DOH_RUNNING:-0}" 0),
   "doh_preset": "$(json_esc "$DOH_PRESET")",
   "doh_endpoints": "$(json_esc "$DOH_ENDPOINTS")",
-  "dns_block_httpdns": ${DNS_BLOCK_HTTPDNS_NUM:-1},
-  "dns_block_httpdns_mode": "${DNS_BLOCK_HTTPDNS_MODE:-smart}",
-  "dns_filter_aaaa": ${FILTER_AAAA:-0},
-  "dns_filter_https": ${FILTER_HTTPS:-0},
-  "ntp_server": ${NTP_SRV:-0},
-  "icmp_drop_low_ttl": ${ICMP_LOW_TTL:-0},
-  "ipv6_guard": ${IPV6_GUARD:-1},
-  "ipv6_nat66": ${IPV6_NAT66:-0},
-  "block_stun": ${BLOCK_STUN:-0},
-  "block_pcdn": ${BLOCK_PCDN:-1},
-  "dpi_split": ${DPI_SPLIT:-1},
-  "dpi_game_ips": ${DPI_GAME_IPS:-0},
-  "dpi_live_ips": ${DPI_LIVE_IPS:-0},
-  "dpi_pc_ips": ${DPI_PC_IPS:-0},
-  "dpi_mb_ips": ${DPI_MB_IPS:-0},
-  "dpi_drop_ips": ${DPI_DROP_IPS:-0},
-  "packet_steering": ${PKT_STEER:-0},
-  "table_1000_default": ${T1000_DEF:-0},
-  "table_1001_default": ${T1001_DEF:-0},
+  "dns_block_httpdns": $(_json_int "${DNS_BLOCK_HTTPDNS_NUM:-1}" 1),
+  "dns_block_httpdns_mode": "$(json_esc "${DNS_BLOCK_HTTPDNS_MODE:-smart}")",
+  "dns_filter_aaaa": $(_json_int "${FILTER_AAAA:-0}" 0),
+  "dns_filter_https": $(_json_int "${FILTER_HTTPS:-0}" 0),
+  "ntp_server": $(_json_int "${NTP_SRV:-0}" 0),
+  "icmp_drop_low_ttl": $(_json_int "${ICMP_LOW_TTL:-0}" 0),
+  "ipv6_guard": $(_json_int "${IPV6_GUARD:-1}" 1),
+  "ipv6_nat66": $(_json_int "${IPV6_NAT66:-0}" 0),
+  "block_stun": $(_json_int "${BLOCK_STUN:-0}" 0),
+  "block_pcdn": $(_json_int "${BLOCK_PCDN:-1}" 1),
+  "dpi_split": $(_json_int "${DPI_SPLIT:-1}" 1),
+  "dpi_game_ips": $(_json_int "${DPI_GAME_IPS:-0}" 0),
+  "dpi_live_ips": $(_json_int "${DPI_LIVE_IPS:-0}" 0),
+  "dpi_pc_ips": $(_json_int "${DPI_PC_IPS:-0}" 0),
+  "dpi_mb_ips": $(_json_int "${DPI_MB_IPS:-0}" 0),
+  "dpi_drop_ips": $(_json_int "${DPI_DROP_IPS:-0}" 0),
+  "packet_steering": $(_json_int "${PKT_STEER:-0}" 0),
+  "table_1000_default": $(_json_int "${T1000_DEF:-0}" 0),
+  "table_1001_default": $(_json_int "${T1001_DEF:-0}" 0),
   "capture": "$(json_esc "$CAP_SUMMARY")"
 }
 EOF

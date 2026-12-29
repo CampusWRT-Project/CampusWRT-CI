@@ -7,12 +7,19 @@
 
 IFACE="${1:-wan}"
 TIMEOUT="${2:-25}"
+case "$IFACE" in
+	''|.|..|*[!A-Za-z0-9._-]*) IFACE="wan" ;;
+esac
+case "$TIMEOUT" in
+	''|*[!0-9]*) TIMEOUT="25" ;;
+esac
 
 ca_init_runtime
 LOG="/tmp/campusauth/esurfing.log"
 
 log_msg() {
 	printf '%s [switch-dhcp] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG"
+	ca_trim_log "$LOG"
 }
 
 [ -x /lib/campusauth/portalrelay.sh ] && /lib/campusauth/portalrelay.sh stop >/dev/null 2>&1 || true

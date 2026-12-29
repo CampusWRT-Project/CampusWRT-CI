@@ -19,7 +19,10 @@ if [ -z "$pc_host" ]; then
 	uci commit campusguard
 fi
 
-if [ "$cg_enabled" = "1" ] && [ "$(uci -q get network.wan.proto)" = "dhcp" ]; then
+cg_mode="$(uci -q get campusguard.main.mode || echo single_pc)"
+cg_dhcp_fp="$(uci -q get campusguard.main.dhcp_fingerprint || echo windows)"
+[ "$cg_mode" = "single_mb" ] && [ "$cg_dhcp_fp" = "windows" ] && cg_dhcp_fp="android"
+if [ "$cg_enabled" = "1" ] && [ "$cg_dhcp_fp" = "windows" ] && [ "$(uci -q get network.wan.proto)" = "dhcp" ]; then
 	uci set network.wan.hostname="$pc_host"
 	uci set network.wan.vendorid='MSFT 5.0'
 	uci set network.wan.sendclientid='hardware'

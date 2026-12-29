@@ -20,6 +20,7 @@ done
 sleep 2
 if [ "$(uci -q get multidial.main.enabled 2>/dev/null)" = "1" ] && [ -x /usr/bin/multidial-ctl ]; then
 	/usr/bin/multidial-ctl apply >/dev/null 2>&1 || true
+	: > /tmp/campusauth/multidial.booted
 fi
 /etc/init.d/campusauth restart >/dev/null 2>&1 || true
 log_msg "Completed scheduled/manual WAN reconnect"

@@ -163,7 +163,10 @@ cg_restore_ipv6_policy() {
 	fi
 	if [ "$(uci -q get network.lan.ip6class || true)" != "$ORIG_IP6CLASS" ]; then
 		uci -q delete network.lan.ip6class 2>/dev/null || true
-		[ -n "$ORIG_IP6CLASS" ] && uci -q add_list "network.lan.ip6class=${ORIG_IP6CLASS}"
+		local cls
+		for cls in $ORIG_IP6CLASS; do
+			uci -q add_list "network.lan.ip6class=${cls}"
+		done
 		net_changed=1
 	fi
 

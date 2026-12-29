@@ -143,7 +143,8 @@ run_diag_json() {
 		probe_url="http://www.msftconnecttest.com/connecttest.txt"
 		probe_ua="Microsoft NCSI"
 	fi
-	http_code="$(curl -s -A "$probe_ua" -o /dev/null -w '%{http_code}' --max-time 2 "$probe_url" 2>/dev/null || echo 000)"
+	http_code="$(curl -4 -s -A "$probe_ua" -o /dev/null -w '%{http_code}' --max-time 2 "$probe_url" 2>/dev/null || true)"
+	[ -n "$http_code" ] || http_code="000"
 	if [ "$http_code" = "204" ] || [ "$http_code" = "200" ]; then
 		step5_st="pass"
 		step5_msg="网关连通=${gw_ping}, 外网 HTTP 探测=${http_code} (已通外网)"

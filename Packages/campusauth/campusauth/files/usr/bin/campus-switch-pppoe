@@ -20,10 +20,12 @@ log_msg() {
 
 [ -n "$USER" ] || { log_msg "ERROR: username required"; exit 1; }
 
-uci set "network.${IFACE}.proto=${PROTO}"
-uci set "network.${IFACE}.username=${USER}"
-uci set "network.${IFACE}.password=${PASS}"
-uci commit network
+{
+	printf "set network.%s.proto=%s\n" "$IFACE" "$(ca_uci_sq "$PROTO")"
+	printf "set network.%s.username=%s\n" "$IFACE" "$(ca_uci_sq "$USER")"
+	printf "set network.%s.password=%s\n" "$IFACE" "$(ca_uci_sq "$PASS")"
+	printf "commit network\n"
+} | uci -q batch
 chmod 600 /etc/config/network 2>/dev/null || true
 ifup "$IFACE" >/dev/null 2>&1 || true
 

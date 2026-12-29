@@ -20,7 +20,7 @@ LOG="/tmp/campusauth/notify.log"
 log_msg() {
 	printf '%s [notify] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG"
 	if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 65536 ]; then
-		tail -n 200 "$LOG" > "${LOG}.tmp" && mv -f "${LOG}.tmp" "$LOG"
+		tail -n 200 "$LOG" > "${LOG}.tmp.$$" && mv -f "${LOG}.tmp.$$" "$LOG"
 	fi
 }
 

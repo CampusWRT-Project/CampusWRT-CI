@@ -30,6 +30,7 @@ cg_apply_dns_rules() {
 	local changed_dhcp=0
 	local changed_sys=0
 
+	lock /tmp/campusguard-dns.lock
 	mkdir -p /tmp/dnsmasq.d
 
 	if [ "$(uci -q get dhcp.@dnsmasq[0].confdir)" != "/tmp/dnsmasq.d" ]; then
@@ -131,7 +132,7 @@ cg_apply_dns_rules() {
 					;;
 			esac
 
-			local doh_tmp="/tmp/campusguard-doh.uci.tmp"
+			local doh_tmp="/tmp/campusguard-doh.uci.tmp.$$"
 			cat > "$doh_tmp" <<EOF
 
 config main 'config'
@@ -207,7 +208,7 @@ EOF
 	fi
 
 	if [ "$telemetry" = "1" ] || [ "$block_httpdns" != "0" ] || [ "$block_pcdn" = "1" ] || [ "$dpi_split" = "1" ] || { [ "$dns_upstream_mode" = "doh" ] && [ "$campus_dns_pass" = "1" ]; }; then
-		local tmpf="/tmp/campusguard-dns.tmp"
+		local tmpf="/tmp/campusguard-dns.tmp.$$"
 		: > "$tmpf"
 		if [ "$telemetry" = "1" ]; then
 			cat >> "$tmpf" <<'EOF'
@@ -481,6 +482,7 @@ EOF
 		uci commit system
 		/etc/init.d/sysntpd restart >/dev/null 2>&1 || true
 	fi
+	lock -u /tmp/campusguard-dns.lock 2>/dev/null || true
 }
 
 cg_clear_dns_rules() {
@@ -488,6 +490,7 @@ cg_clear_dns_rules() {
 	local removed_doh=0
 	local was_managed=0
 
+	lock /tmp/campusguard-dns.lock
 	[ -f "$CG_DNS_MANAGED" ] && was_managed=1
 
 	if [ -f "$CG_DNS_CONF" ]; then
@@ -540,4 +543,5 @@ cg_clear_dns_rules() {
 		uci commit dhcp
 		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
 	fi
+	lock -u /tmp/campusguard-dns.lock 2>/dev/null || true
 }

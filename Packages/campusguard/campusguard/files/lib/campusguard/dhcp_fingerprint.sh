@@ -86,6 +86,6 @@ cg_apply_dhcp_profile() {
 
 	if [ "$changed" -eq 1 ]; then
 		uci commit network
-		ifup "$iface" >/dev/null 2>&1 &
+		( exec 1000>&-; ifup "$iface" ) </dev/null >/dev/null 2>&1 &
 	fi
 }
