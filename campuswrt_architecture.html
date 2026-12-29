@@ -60,6 +60,7 @@
 
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
+    overflow-wrap: anywhere;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     background: var(--bg);
     color: var(--text);
@@ -139,7 +140,7 @@
   /* KPI Strip */
   .kpi-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
     gap: 12px;
     margin-top: 22px;
   }
@@ -282,7 +283,7 @@
 
   .mod-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 175px), 1fr));
     gap: 10px;
   }
   .mod-card {
@@ -426,7 +427,7 @@
     filter: brightness(1.12);
   }
   .svg-node.active rect.node-box {
-    stroke: #38bdf8;
+    stroke: var(--blue);
     stroke-width: 2.8;
   }
 
@@ -466,13 +467,13 @@
   /* Two-column Cards */
   .grid-2 {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
     gap: 18px;
     margin-bottom: 20px;
   }
   .grid-3 {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
     gap: 16px;
     margin-bottom: 20px;
   }
@@ -484,6 +485,7 @@
     box-shadow: var(--shadow);
   }
   .card h3 {
+    flex-wrap: wrap;
     font-size: 16px;
     font-weight: 700;
     margin-bottom: 8px;
@@ -513,13 +515,13 @@
     text-align: center;
   }
   .bit-hi {
-    flex: 1.1;
+    flex: 3;
     background: var(--indigo-bg);
     border-right: 1px solid var(--border);
     color: var(--indigo);
   }
   .bit-lo {
-    flex: 2;
+    flex: 5;
     background: var(--emerald-bg);
     color: var(--emerald);
   }
@@ -559,6 +561,8 @@
   /* Mode Switcher (DNS) */
   .mode-switch {
     display: inline-flex;
+    flex-wrap: wrap;
+    max-width: 100%;
     background: var(--bg-card);
     border: 1px solid var(--border);
     border-radius: 10px;
@@ -579,13 +583,13 @@
   }
   .mode-btn.active {
     background: var(--blue);
-    color: #0b1120;
+    color: var(--bg);
   }
 
   /* CI Pipeline Steps */
   .ci-flow {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
     gap: 12px;
     margin-bottom: 20px;
   }
@@ -634,7 +638,7 @@
       <div>
         <div class="hero-badge">CampusWRT-CI · OpenWrt Linux 6.18 · 零外部 .ko 核外模块</div>
         <h1>CampusWRT 固件功能架构全景图</h1>
-        <p>面向高校校园网多终端防检测与多协议自动认证的现代 OpenWrt 固件架构。以 Rust 多核流式引擎 <code>uarf-core</code> + Aya eBPF TCX 核内加速 + 纯净 <code>nftables</code>/<code>dnsmasq nftset</code> 替代传统高危内核补丁，覆盖 5 大硬件平台并集成 KVM 38 项端到端自动化验证。</p>
+        <p>CampusWRT 使用 Rust <code>uarf-core</code>、Aya eBPF TCX、<code>nftables</code> 和 <code>dnsmasq nftset</code> 处理校园网流量与多协议认证，覆盖 5 大硬件平台。X86 构建通过 KVM 验证固件运行情况。</p>
       </div>
       <button class="theme-btn" id="themeToggle" type="button">☀️ 切换浅色主题</button>
     </div>
@@ -645,8 +649,8 @@
         <div class="kpi-label">原生 BPF_SYSCALL · 零外部 .ko 依赖</div>
       </div>
       <div class="kpi">
-        <div class="kpi-val emerald">7 条 nft 链</div>
-        <div class="kpi-label">table inet campusguard 全链路治理</div>
+        <div class="kpi-val emerald">5 条基础链 + 4 条条件链</div>
+        <div class="kpi-label">含 fw4 本机输入链</div>
       </div>
       <div class="kpi">
         <div class="kpi-val indigo">Rust + Aya eBPF</div>
@@ -654,26 +658,26 @@
       </div>
       <div class="kpi">
         <div class="kpi-val amber">8+ 认证协议</div>
-        <div class="kpi-label">含 15 省 NetKeeper 与 802.1X 级联</div>
+        <div class="kpi-label">NetKeeper 15 个区域配置与 802.1X 级联</div>
       </div>
       <div class="kpi">
         <div class="kpi-val purple">5 大硬件平台</div>
-        <div class="kpi-label">X86 / MTK (65 机型) / QCA / QCB / ARM</div>
+        <div class="kpi-label">X86 / MTK / QCA / QCB / Rockchip</div>
       </div>
       <div class="kpi">
-        <div class="kpi-val rose">38 项 E2E 测试</div>
-        <div class="kpi-label">KVM 自动化验真 · /tmp 零闪存磨损</div>
+        <div class="kpi-val rose">43 组 E2E 检查</div>
+        <div class="kpi-label">X86 · 78d697f 基线，加固分支扩展验证</div>
       </div>
     </div>
   </header>
 
   <!-- TABS -->
   <nav class="tabs" role="tablist">
-    <button class="tab-btn active" data-tab="overview">① 全景分层架构</button>
-    <button class="tab-btn" data-tab="pipeline">② 数据包全链路流水线</button>
-    <button class="tab-btn" data-tab="dualwan">③ 双终端分流 &amp; DNS/DoH</button>
-    <button class="tab-btn" data-tab="auth">④ CampusAuth 认证与运维生态</button>
-    <button class="tab-btn" data-tab="cicd">⑤ 硬件矩阵 &amp; CI/CD 流水线</button>
+    <button class="tab-btn active" role="tab" tabindex="0" data-tab="overview">① 全景分层架构</button>
+    <button class="tab-btn" role="tab" tabindex="0" data-tab="pipeline">② 数据包全链路流水线</button>
+    <button class="tab-btn" role="tab" tabindex="0" data-tab="dualwan">③ 双终端分流 &amp; DNS/DoH</button>
+    <button class="tab-btn" role="tab" tabindex="0" data-tab="auth">④ CampusAuth 认证与运维生态</button>
+    <button class="tab-btn" role="tab" tabindex="0" data-tab="cicd">⑤ 硬件矩阵 &amp; CI/CD 流水线</button>
   </nav>
 
   <!-- ==================== TAB 1: OVERVIEW ==================== -->
@@ -684,7 +688,7 @@
     </div>
 
     <div class="arch-layout">
-      <div class="layers-stack">
+      <div class="layers-stack" role="tablist" aria-label="功能模块">
         <!-- Layer 1 -->
         <div class="layer-box l-ui">
           <div class="layer-head">
@@ -706,7 +710,7 @@
             </div>
             <div class="mod-card" data-mod="luci-diag">
               <div class="mod-title">新手向导与诊断</div>
-              <div class="mod-desc">diag.js · 3步引导 / 7项诊断 / 5项修复</div>
+              <div class="mod-desc">diag.js · 3步引导 / 7项诊断 / 6项修复</div>
             </div>
             <div class="mod-card" data-mod="luci-auth">
               <div class="mod-title">校园认证管理台</div>
@@ -719,7 +723,7 @@
         <div class="layer-box l-ctrl">
           <div class="layer-head">
             <div class="layer-name">L4 · 策略编排与控制面</div>
-            <span class="layer-tag">procd · hotplug.d · /tmp 零闪存写入</span>
+            <span class="layer-tag">procd · hotplug.d · /tmp 临时状态</span>
           </div>
           <div class="mod-grid">
             <div class="mod-card" data-mod="cg-ctrl">
@@ -749,7 +753,7 @@
         <div class="layer-box l-data">
           <div class="layer-head">
             <div class="layer-name">L3 · 核心数据面引擎层</div>
-            <span class="layer-tag">零内核补丁 · 核内 TCX + 多核 NFQUEUE</span>
+            <span class="layer-tag">按平台应用内核及驱动补丁 · TCX + NFQUEUE</span>
           </div>
           <div class="mod-grid">
             <div class="mod-card" data-mod="ebpf-engine">
@@ -762,15 +766,15 @@
             </div>
             <div class="mod-card" data-mod="nft-engine">
               <div class="mod-title">nftables 防检测规则表</div>
-              <div class="mod-desc">table inet campusguard · 7条核心链</div>
+              <div class="mod-desc">CampusGuard 与 fw4 · 5 条基础链 + 4 条条件链</div>
             </div>
             <div class="mod-card" data-mod="nftset-engine">
               <div class="mod-title">dnsmasq-full nftset</div>
-              <div class="mod-desc">4组动态 IP 集合 · 重载持久化不丢失</div>
+              <div class="mod-desc">5 组动态 IP 集合 · 规则重载时保留</div>
             </div>
             <div class="mod-card" data-mod="conntrack-engine">
               <div class="mod-title">Conntrack &amp; 硬件卸载隔离</div>
-              <div class="mod-desc">重载清流 · 禁用 HWNAT/NSS 旁路防漏</div>
+              <div class="mod-desc">4 种卸载模式 · 按策略清理连接</div>
             </div>
           </div>
         </div>
@@ -782,13 +786,21 @@
             <span class="layer-tag">Config/GENERAL.txt 内置套件</span>
           </div>
           <div class="mod-grid">
-            <div class="mod-card" data-mod="eco-proxy">
-              <div class="mod-title">HomeProxy (sing-box)</div>
-              <div class="mod-desc">现代多协议代理内核与分流管理</div>
+            <div class="mod-card" data-mod="eco-mwan">
+              <div class="mod-title">CampusMWAN</div>
+              <div class="mod-desc">多出口负载均衡与故障切换</div>
             </div>
             <div class="mod-card" data-mod="eco-qos">
-              <div class="mod-title">SQM (CAKE) + eQoS</div>
-              <div class="mod-desc">队列抗缓冲膨胀 · clsact/eBPF 共存补丁</div>
+              <div class="mod-title">CampusQoS</div>
+              <div class="mod-desc">终端优先级、媒体分类与带宽整形</div>
+            </div>
+            <div class="mod-card" data-mod="eco-multidial">
+              <div class="mod-title">MultiDial</div>
+              <div class="mod-desc">单线多拨与虚拟接口管理</div>
+            </div>
+            <div class="mod-card" data-mod="eco-wg">
+              <div class="mod-title">WG-STUN</div>
+              <div class="mod-desc">同步 WireGuard 对端地址</div>
             </div>
             <div class="mod-card" data-mod="eco-travelmate">
               <div class="mod-title">Travelmate 无线中继</div>
@@ -818,14 +830,14 @@
             </div>
             <div class="mod-card" data-mod="hw-ci">
               <div class="mod-title">CI/CD &amp; KVM E2E 验证</div>
-              <div class="mod-desc">WRT-CORE.yml · 38 项端到端断言</div>
+              <div class="mod-desc">WRT-CORE.yml · X86 端到端检查</div>
             </div>
           </div>
         </div>
       </div>
 
       <!-- INSPECTOR SIDEBAR -->
-      <aside class="inspector" id="modInspector">
+      <aside class="inspector" id="modInspector" role="tabpanel" aria-live="polite">
         <!-- Populated by JS -->
       </aside>
     </div>
@@ -839,146 +851,159 @@
     </div>
 
     <div class="diagram-card">
-      <div class="diagram-hint">⚡ 信号流向：局域网终端 (br-lan) → Aya eBPF TCX 核内速通 → nftables (table inet campusguard) 7 条链 → Rust uarf-core (NFQUEUE) → 双 WAN 出口</div>
+      <div class="diagram-hint">5 条基础链（含 fw4 input）与 4 条条件链。虚线框表示条件链；本机收发与转发走不同路径。</div>
       <svg class="arch-svg" viewBox="0 0 1220 430" xmlns="http://www.w3.org/2000/svg">
         <defs>
           <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-            <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-dim)"/>
           </marker>
           <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-            <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--blue)"/>
           </marker>
           <marker id="arrow-emerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-            <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--emerald)"/>
           </marker>
           <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-            <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/>
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--amber)"/>
           </marker>
         </defs>
 
         <!-- Row 1 Main Path -->
         <!-- Node 0: Client -->
         <g class="svg-node" data-stage="client">
-          <rect class="node-box" x="15" y="40" width="125" height="86" rx="10" fill="#16213a" stroke="#475569" stroke-width="1.5"/>
-          <text x="77" y="68" text-anchor="middle" fill="#e6edf8" font-size="13" font-weight="700">LAN 终端流量</text>
-          <text x="77" y="88" text-anchor="middle" fill="#94a3b8" font-size="11">br-lan / ppp*</text>
-          <text x="77" y="106" text-anchor="middle" fill="#38bdf8" font-size="10.5">PC / 手机 / 主机</text>
+          <rect class="node-box" x="15" y="40" width="125" height="86" rx="10" fill="var(--bg-card)" stroke="var(--border-bright)" stroke-width="1.5"/>
+          <text x="77" y="68" text-anchor="middle" fill="var(--text)" font-size="13" font-weight="700">LAN 终端流量</text>
+          <text x="77" y="88" text-anchor="middle" fill="var(--text-muted)" font-size="11">br-lan / ppp*</text>
+          <text x="77" y="106" text-anchor="middle" fill="var(--blue)" font-size="10.5">PC / 手机 / 主机</text>
         </g>
 
-        <line x1="140" y1="83" x2="174" y2="83" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)"/>
+        <line x1="140" y1="83" x2="174" y2="83" stroke="var(--blue)" stroke-width="2" marker-end="url(#arrow-blue)"/>
 
         <!-- Node 1: eBPF TCX -->
         <g class="svg-node active" data-stage="ebpf">
-          <rect class="node-box" x="178" y="34" width="165" height="98" rx="10" fill="#132a2e" stroke="#34d399" stroke-width="2"/>
-          <text x="260" y="57" text-anchor="middle" fill="#34d399" font-size="11" font-weight="700">KERNEL TCX INGRESS</text>
-          <text x="260" y="77" text-anchor="middle" fill="#e6edf8" font-size="13.5" font-weight="700">Aya eBPF (uarf-ebpf)</text>
-          <text x="260" y="96" text-anchor="middle" fill="#94a3b8" font-size="11">IPID=0 (DF=1) · 去TCP-TS</text>
-          <text x="260" y="114" text-anchor="middle" fill="#94a3b8" font-size="11">SYN Win=65535 归一化</text>
+          <rect class="node-box" x="178" y="34" width="165" height="98" rx="10" fill="var(--emerald-bg)" stroke="var(--emerald)" stroke-width="2"/>
+          <text x="260" y="57" text-anchor="middle" fill="var(--emerald)" font-size="11" font-weight="700">KERNEL TCX INGRESS</text>
+          <text x="260" y="77" text-anchor="middle" fill="var(--text)" font-size="13.5" font-weight="700">Aya eBPF (uarf-ebpf)</text>
+          <text x="260" y="96" text-anchor="middle" fill="var(--text-muted)" font-size="11">IPID=0 (DF=1) · 去TCP-TS</text>
+          <text x="260" y="114" text-anchor="middle" fill="var(--text-muted)" font-size="11">SYN Win=65535 归一化</text>
         </g>
 
-        <line x1="343" y1="83" x2="377" y2="83" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)"/>
+        <line x1="343" y1="83" x2="377" y2="83" stroke="var(--blue)" stroke-width="2" marker-end="url(#arrow-blue)"/>
 
         <!-- Node 2: prerouting_classify -->
         <g class="svg-node" data-stage="classify">
-          <rect class="node-box" x="381" y="34" width="170" height="98" rx="10" fill="#1a1f3c" stroke="#818cf8" stroke-width="1.8"/>
-          <text x="466" y="57" text-anchor="middle" fill="#818cf8" font-size="11" font-weight="700">mangle - 10</text>
-          <text x="466" y="77" text-anchor="middle" fill="#e6edf8" font-size="13.5" font-weight="700">prerouting_classify</text>
-          <text x="466" y="96" text-anchor="middle" fill="#94a3b8" font-size="11">4 级 OS 识别打高4位标</text>
-          <text x="466" y="114" text-anchor="middle" fill="#94a3b8" font-size="11">禁网集合丢弃 · 策略路由</text>
+          <rect class="node-box" x="381" y="34" width="170" height="98" rx="10" fill="var(--indigo-bg)" stroke="var(--indigo)" stroke-width="1.8" stroke-dasharray="5,3"/>
+          <text x="466" y="57" text-anchor="middle" fill="var(--indigo)" font-size="11" font-weight="700">mangle - 10</text>
+          <text x="466" y="77" text-anchor="middle" fill="var(--text)" font-size="13.5" font-weight="700">prerouting_classify</text>
+          <text x="466" y="96" text-anchor="middle" fill="var(--text-muted)" font-size="11">4 级 OS 识别打高4位标</text>
+          <text x="466" y="114" text-anchor="middle" fill="var(--text-muted)" font-size="11">禁网集合丢弃 · 策略路由</text>
         </g>
 
-        <line x1="551" y1="83" x2="585" y2="83" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)"/>
+        <line x1="551" y1="83" x2="585" y2="83" stroke="var(--blue)" stroke-width="2" marker-end="url(#arrow-blue)"/>
 
         <!-- Node 3: prerouting_nat -->
         <g class="svg-node" data-stage="nat">
-          <rect class="node-box" x="589" y="34" width="165" height="98" rx="10" fill="#1e2438" stroke="#fbbf24" stroke-width="1.8"/>
-          <text x="671" y="57" text-anchor="middle" fill="#fbbf24" font-size="11" font-weight="700">dstnat - 30</text>
-          <text x="671" y="77" text-anchor="middle" fill="#e6edf8" font-size="13.5" font-weight="700">prerouting_nat</text>
-          <text x="671" y="96" text-anchor="middle" fill="#94a3b8" font-size="11">UDP/TCP 53 · DoT 853</text>
-          <text x="671" y="114" text-anchor="middle" fill="#94a3b8" font-size="11">UDP 123 NTP (br-lan/ppp*)</text>
+          <rect class="node-box" x="589" y="34" width="165" height="98" rx="10" fill="var(--amber-bg)" stroke="var(--amber)" stroke-width="1.8"/>
+          <text x="671" y="57" text-anchor="middle" fill="var(--amber)" font-size="11" font-weight="700">dstnat - 30</text>
+          <text x="671" y="77" text-anchor="middle" fill="var(--text)" font-size="13.5" font-weight="700">prerouting_nat</text>
+          <text x="671" y="96" text-anchor="middle" fill="var(--text-muted)" font-size="11">UDP/53 → dnsmasq</text>
+          <text x="671" y="114" text-anchor="middle" fill="var(--text-muted)" font-size="11">UDP/123 → sysntpd</text>
         </g>
 
-        <line x1="754" y1="83" x2="788" y2="83" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)"/>
+        <line x1="754" y1="83" x2="788" y2="83" stroke="var(--blue)" stroke-width="2" marker-end="url(#arrow-blue)"/>
 
         <!-- Node 4: forward_guard -->
         <g class="svg-node" data-stage="forward">
-          <rect class="node-box" x="792" y="34" width="180" height="98" rx="10" fill="#2a1a28" stroke="#fb7185" stroke-width="1.8"/>
-          <text x="882" y="57" text-anchor="middle" fill="#fb7185" font-size="11" font-weight="700">filter - 5</text>
-          <text x="882" y="77" text-anchor="middle" fill="#e6edf8" font-size="13.5" font-weight="700">forward_guard</text>
-          <text x="882" y="96" text-anchor="middle" fill="#94a3b8" font-size="11">限速 · @dpi_drop_udp_ips</text>
-          <text x="882" y="114" text-anchor="middle" fill="#94a3b8" font-size="11">IPv6 拒绝 · PMTUD 放行</text>
+          <rect class="node-box" x="792" y="34" width="180" height="98" rx="10" fill="var(--rose-bg)" stroke="var(--rose)" stroke-width="1.8"/>
+          <text x="882" y="57" text-anchor="middle" fill="var(--rose)" font-size="11" font-weight="700">filter - 5</text>
+          <text x="882" y="77" text-anchor="middle" fill="var(--text)" font-size="13.5" font-weight="700">forward_guard</text>
+          <text x="882" y="96" text-anchor="middle" fill="var(--text-muted)" font-size="11">限速 · 拒绝外部 TCP/53</text>
+          <text x="882" y="114" text-anchor="middle" fill="var(--text-muted)" font-size="11">IPv6 拒绝 · PMTUD 放行</text>
         </g>
 
         <!-- Downward turn from forward_guard to Row 2 -->
-        <path d="M 882 132 L 882 182 L 260 182 L 260 220" fill="none" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)"/>
-
-        <!-- Side Branch: input_guard / output_guard -->
-        <g class="svg-node" data-stage="inout">
-          <rect class="node-box" x="1010" y="34" width="190" height="98" rx="10" fill="#16213a" stroke="#64748b" stroke-width="1.5" stroke-dasharray="5,3"/>
-          <text x="1105" y="57" text-anchor="middle" fill="#94a3b8" font-size="11" font-weight="700">filter - 5 (本机链路)</text>
-          <text x="1105" y="77" text-anchor="middle" fill="#e6edf8" font-size="13" font-weight="700">input / output_guard</text>
-          <text x="1105" y="96" text-anchor="middle" fill="#94a3b8" font-size="11">TCP/53 RST · 路由器 ICMP</text>
-          <text x="1105" y="114" text-anchor="middle" fill="#94a3b8" font-size="11">保留 frag-needed 放行</text>
+        <path d="M882 132 V166 H696" fill="none" stroke="var(--blue)" stroke-width="2" marker-end="url(#arrow-blue)"/>
+        <text x="783" y="159" text-anchor="middle" fill="var(--text-muted)" font-size="11">fw4 forward</text>
+        <g class="svg-node" data-stage="offload">
+          <rect class="node-box" x="449" y="145" width="243" height="42" rx="8" fill="var(--blue-bg)" stroke="var(--blue)" stroke-dasharray="5,3"/>
+          <text x="570" y="171" text-anchor="middle" fill="var(--text)" font-size="13">forward_offload · filter + 5</text>
         </g>
-        <line x1="972" y1="83" x2="1006" y2="83" stroke="#64748b" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+        <path d="M449 166 H260 V220" fill="none" stroke="var(--blue)" stroke-width="2" marker-end="url(#arrow-blue)"/>
+
+        <!-- Router-local traffic -->
+        <g class="svg-node" data-stage="inout">
+          <rect class="node-box" x="1010" y="34" width="190" height="98" rx="10" fill="var(--bg-card)" stroke="var(--text-dim)" stroke-width="1.5"/>
+          <text x="1105" y="57" text-anchor="middle" fill="var(--text-muted)" font-size="11" font-weight="700">路由器本机收发</text>
+          <text x="1105" y="77" text-anchor="middle" fill="var(--text)" font-size="13" font-weight="700">fw4 input / output_guard</text>
+          <text x="1105" y="96" text-anchor="middle" fill="var(--text-muted)" font-size="11">本地 TCP/53 可用</text>
+          <text x="1105" y="114" text-anchor="middle" fill="var(--text-muted)" font-size="11">保留 frag-needed 放行</text>
+        </g>
+        <path d="M671 34 V15 H1105 V30" fill="none" stroke="var(--text-dim)" stroke-width="1.5" marker-end="url(#arrow)"/>
 
         <!-- Row 2 -->
         <!-- Node 5: postrouting_uarf -->
         <g class="svg-node" data-stage="uarf">
-          <rect class="node-box" x="145" y="224" width="230" height="106" rx="10" fill="#16263d" stroke="#38bdf8" stroke-width="2"/>
-          <text x="260" y="247" text-anchor="middle" fill="#38bdf8" font-size="11" font-weight="700">mangle - 5 (NFQUEUE 调度)</text>
-          <text x="260" y="267" text-anchor="middle" fill="#e6edf8" font-size="13.5" font-weight="700">postrouting_uarf</text>
-          <text x="260" y="287" text-anchor="middle" fill="#94a3b8" font-size="11">@game_cdn_ips 直通 · 非HTTP跳过</text>
-          <text x="260" y="305" text-anchor="middle" fill="#94a3b8" font-size="11">PortalRelay 豁免 · 双池 queue bypass</text>
+          <rect class="node-box" x="145" y="224" width="230" height="106" rx="10" fill="var(--blue-bg)" stroke="var(--blue)" stroke-width="2" stroke-dasharray="5,3"/>
+          <text x="260" y="247" text-anchor="middle" fill="var(--blue)" font-size="11" font-weight="700">mangle - 5 (NFQUEUE 调度)</text>
+          <text x="260" y="267" text-anchor="middle" fill="var(--text)" font-size="13.5" font-weight="700">postrouting_uarf</text>
+          <text x="260" y="287" text-anchor="middle" fill="var(--text-muted)" font-size="11">@game_cdn_ips 直通 · 非HTTP跳过</text>
+          <text x="260" y="305" text-anchor="middle" fill="var(--text-muted)" font-size="11">PortalRelay 豁免 · 双池 queue bypass</text>
         </g>
 
         <!-- Downward to uarf-core -->
-        <line x1="260" y1="330" x2="260" y2="362" stroke="#34d399" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+        <line x1="260" y1="330" x2="260" y2="362" stroke="var(--emerald)" stroke-width="2" marker-end="url(#arrow-emerald)"/>
         <g class="svg-node" data-stage="uarf-core">
-          <rect class="node-box" x="125" y="366" width="270" height="52" rx="8" fill="#132a2e" stroke="#34d399" stroke-width="1.6"/>
-          <text x="260" y="388" text-anchor="middle" fill="#34d399" font-size="12.5" font-weight="700">Rust uarf-core (NFQUEUE 10010-10021)</text>
-          <text x="260" y="406" text-anchor="middle" fill="#94a3b8" font-size="11">流式 DFA 抹除/替换 UA · DPI Desync 乱序/低TTL</text>
+          <rect class="node-box" x="125" y="366" width="270" height="52" rx="8" fill="var(--emerald-bg)" stroke="var(--emerald)" stroke-width="1.6"/>
+          <text x="260" y="388" text-anchor="middle" fill="var(--emerald)" font-size="12.5" font-weight="700">Rust uarf-core (NFQUEUE)</text>
+          <text x="260" y="406" text-anchor="middle" fill="var(--text-muted)" font-size="11">流式 DFA 抹除/替换 UA · DPI Desync 乱序/低TTL</text>
         </g>
 
-        <line x1="375" y1="277" x2="435" y2="277" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)"/>
+        <line x1="375" y1="277" x2="435" y2="277" stroke="var(--blue)" stroke-width="2" marker-end="url(#arrow-blue)"/>
 
         <!-- Node 6: postrouting_mangle -->
         <g class="svg-node" data-stage="mangle">
-          <rect class="node-box" x="439" y="224" width="225" height="106" rx="10" fill="#231c3a" stroke="#c084fc" stroke-width="1.8"/>
-          <text x="551" y="247" text-anchor="middle" fill="#c084fc" font-size="11" font-weight="700">mangle (出口归一化)</text>
-          <text x="551" y="267" text-anchor="middle" fill="#e6edf8" font-size="13.5" font-weight="700">postrouting_mangle</text>
-          <text x="551" y="287" text-anchor="middle" fill="#94a3b8" font-size="11">DSCP 统一归零 (cs0)</text>
-          <text x="551" y="305" text-anchor="middle" fill="#94a3b8" font-size="11">TTL 128/64 (32&lt;TTL&lt;250 保护)</text>
+          <rect class="node-box" x="439" y="224" width="225" height="106" rx="10" fill="var(--purple-bg)" stroke="var(--purple)" stroke-width="1.8"/>
+          <text x="551" y="247" text-anchor="middle" fill="var(--purple)" font-size="11" font-weight="700">mangle (出口归一化)</text>
+          <text x="551" y="267" text-anchor="middle" fill="var(--text)" font-size="13.5" font-weight="700">postrouting_mangle</text>
+          <text x="551" y="287" text-anchor="middle" fill="var(--text-muted)" font-size="11">DSCP 统一归零 (cs0)</text>
+          <text x="551" y="305" text-anchor="middle" fill="var(--text-muted)" font-size="11">TTL 128/64 (32&lt;TTL&lt;250 保护)</text>
         </g>
 
         <!-- Fork to WAN1 & WAN2 -->
-        <path d="M 664 260 L 740 260 L 740 232 L 795 232" fill="none" stroke="#818cf8" stroke-width="2" marker-end="url(#arrow-blue)"/>
-        <path d="M 664 295 L 740 295 L 740 326 L 795 326" fill="none" stroke="#fbbf24" stroke-width="2" marker-end="url(#arrow-amber)"/>
+        <path d="M664 277 H680" fill="none" stroke="var(--blue)" stroke-width="2" marker-end="url(#arrow-blue)"/>
+        <g class="svg-node" data-stage="nat66">
+          <rect class="node-box" x="684" y="239" width="133" height="76" rx="8" fill="var(--purple-bg)" stroke="var(--purple)" stroke-dasharray="5,3"/>
+          <text x="750" y="264" text-anchor="middle" fill="var(--purple)" font-size="11">srcnat · IPv6</text>
+          <text x="750" y="286" text-anchor="middle" fill="var(--text)" font-size="12">postrouting_nat66</text>
+          <text x="750" y="303" text-anchor="middle" fill="var(--text-muted)" font-size="11">masquerade</text>
+        </g>
+        <path d="M750 239 V217 H821" fill="none" stroke="var(--blue)" stroke-width="2" marker-end="url(#arrow-blue)"/>
+        <path d="M750 315 V340 H821" fill="none" stroke="var(--amber)" stroke-width="2" marker-end="url(#arrow-amber)"/>
 
         <!-- WAN 1 -->
         <g class="svg-node" data-stage="egress">
-          <rect class="node-box" x="799" y="196" width="220" height="72" rx="10" fill="#1a1f3c" stroke="#818cf8" stroke-width="1.8"/>
-          <text x="909" y="221" text-anchor="middle" fill="#818cf8" font-size="12" font-weight="700">WAN1 · PC 主出口 (表 1000)</text>
-          <text x="909" y="241" text-anchor="middle" fill="#e6edf8" font-size="12">TTL=128 · MSFT 5.0 指纹</text>
-          <text x="909" y="257" text-anchor="middle" fill="#94a3b8" font-size="10.5">ct mark 0x10000000</text>
+          <rect class="node-box" x="825" y="196" width="194" height="72" rx="10" fill="var(--indigo-bg)" stroke="var(--indigo)" stroke-width="1.8"/>
+          <text x="922" y="221" text-anchor="middle" fill="var(--indigo)" font-size="12" font-weight="700">WAN1 · PC 主出口 (表 1000)</text>
+          <text x="922" y="241" text-anchor="middle" fill="var(--text)" font-size="12">TTL=128 · MSFT 5.0 指纹</text>
+          <text x="922" y="257" text-anchor="middle" fill="var(--text-muted)" font-size="10.5">路由位 0x10000000</text>
         </g>
 
         <!-- WAN 2 -->
         <g class="svg-node" data-stage="egress">
-          <rect class="node-box" x="799" y="290" width="220" height="72" rx="10" fill="#2a2216" stroke="#fbbf24" stroke-width="1.8"/>
-          <text x="909" y="315" text-anchor="middle" fill="#fbbf24" font-size="12" font-weight="700">WAN2 · Mobile 出口 (表 1001)</text>
-          <text x="909" y="335" text-anchor="middle" fill="#e6edf8" font-size="12">TTL=64 · android-dhcp-16</text>
-          <text x="909" y="351" text-anchor="middle" fill="#94a3b8" font-size="10.5">ct mark 0x20000000</text>
+          <rect class="node-box" x="825" y="290" width="194" height="72" rx="10" fill="var(--amber-bg)" stroke="var(--amber)" stroke-width="1.8"/>
+          <text x="922" y="315" text-anchor="middle" fill="var(--amber)" font-size="12" font-weight="700">WAN2 · Mobile 出口 (表 1001)</text>
+          <text x="922" y="335" text-anchor="middle" fill="var(--text)" font-size="12">TTL=64 · android-dhcp-16</text>
+          <text x="922" y="351" text-anchor="middle" fill="var(--text-muted)" font-size="10.5">路由位 0x20000000</text>
         </g>
 
         <!-- Campus Network -->
-        <line x1="1019" y1="232" x2="1065" y2="275" stroke="#64748b" stroke-width="1.8" marker-end="url(#arrow)"/>
-        <line x1="1019" y1="326" x2="1065" y2="285" stroke="#64748b" stroke-width="1.8" marker-end="url(#arrow)"/>
+        <line x1="1019" y1="232" x2="1065" y2="275" stroke="var(--text-dim)" stroke-width="1.8" marker-end="url(#arrow)"/>
+        <line x1="1019" y1="326" x2="1065" y2="285" stroke="var(--text-dim)" stroke-width="1.8" marker-end="url(#arrow)"/>
         <g class="svg-node" data-stage="egress">
-          <rect class="node-box" x="1070" y="238" width="130" height="84" rx="10" fill="#16213a" stroke="#34d399" stroke-width="1.6"/>
-          <text x="1135" y="267" text-anchor="middle" fill="#34d399" font-size="13" font-weight="700">校园网网关</text>
-          <text x="1135" y="287" text-anchor="middle" fill="#94a3b8" font-size="11">DPI / 深澜 / 锐捷</text>
-          <text x="1135" y="305" text-anchor="middle" fill="#94a3b8" font-size="10.5">单一终端画像</text>
+          <rect class="node-box" x="1070" y="238" width="130" height="84" rx="10" fill="var(--bg-card)" stroke="var(--emerald)" stroke-width="1.6"/>
+          <text x="1135" y="267" text-anchor="middle" fill="var(--emerald)" font-size="13" font-weight="700">校园网网关</text>
+          <text x="1135" y="287" text-anchor="middle" fill="var(--text-muted)" font-size="11">DPI / 深澜 / 锐捷</text>
+          <text x="1135" y="305" text-anchor="middle" fill="var(--text-muted)" font-size="10.5">单一终端画像</text>
         </g>
       </svg>
     </div>
@@ -998,21 +1023,22 @@
     <div class="grid-2">
       <!-- ct mark layout -->
       <div class="card">
-        <h3>32-bit <code>ct mark</code> 位域共存设计 <span class="pill indigo">零冲突</span></h3>
-        <p><code>Handles.sh</code> 在编译期对 <code>uarf-core/src/main.rs</code> 注入掩码补丁，确保双终端策略路由与 UARF 流缓存共享同一个 32 位 <code>ct mark</code> 而互不覆盖：</p>
+        <h3>32 位连接标记与报文标记</h3>
+        <p>CampusGuard 启动 UARF 时传入原生参数 <code>--preserve-mark-mask 0xfff00000</code>，在连接跟踪与原始套接字操作中保留高 12 位。</p>
         <div class="bitmask">
           <div class="bit-seg bit-hi">
-            <strong>高 4 位 (0xf0000000)</strong>
-            <span>双终端路由归属</span><br>
-            <span><code>0x10000000</code> = PC (表 1000)<br><code>0x20000000</code> = Mobile (表 1001)</span>
+            <strong>高 12 位 (0xfff00000)</strong>
+            <span>保留路由与 QoS 标记</span>
           </div>
           <div class="bit-seg bit-lo">
-            <strong>低 28 位 (0x0fffffff)</strong>
+            <strong>低 20 位 (0x000fffff)</strong>
             <span>UARF 流级卸载状态</span><br>
             <span><code>43</code> = NotHttp 跳过 · <code>44</code> = HttpKeepAlive · <code>45</code> = HttpCloseOffload</span>
           </div>
         </div>
         <ul class="inspector-list">
+          <li>CampusMWAN 使用 <code>0xfc000000</code>，与 CampusGuard 路由掩码 <code>0xf0000000</code> 重叠。双终端路由值为 PC <code>0x10000000</code>（表 1000）和 Mobile <code>0x20000000</code>（表 1001）。</li>
+          <li>CampusQoS 媒体位为 <code>0x01000000</code>。PortalRelay 使用报文标记 <code>meta mark 0x200cf</code>，按低 20 位匹配。</li>
           <li><strong>4 级终端判定优先级</strong>：① 手动指定 (<code>@manual_pc/mb_ips</code>) → ② 域名强制绑定 (<code>@pc/mobile_only_ips</code>) → ③ DHCP Option 60/Hostname 识别 (<code>50-campusguard-classify</code>) → ④ 首包 TTL 兜底 (<code>&le;64</code> 手机 / <code>&gt;64</code> 电脑)。</li>
           <li><strong>防泄露策略</strong>：<code>fallback</code>（副线断开回退主线保连通）或 <code>strict</code>（副线断开插入 <code>blackhole</code> 路由，杜绝手机流量串入 PC 口触发防共享检测）。</li>
         </ul>
@@ -1025,7 +1051,7 @@
         <ul class="inspector-list" style="gap: 10px;">
           <li><strong>模式 A · <code>wifi_sta</code>（无线副线）</strong>：有线 WAN 走 PC 账号，无线 STA (<code>wwan</code>/<code>trm_wwan</code> + <code>Travelmate</code>) 连接校园 Wi-Fi 走手机账号，天然物理隔离。</li>
           <li><strong>模式 B · <code>dual_nic</code>（双有线口）</strong>：X86 虚拟机或多口硬路由分别挂载主/副独立网卡，直接对应两个认证账号。</li>
-          <li><strong>模式 C · <code>macvlan</code>（单口虚拟副线）</strong>：单 WAN 口 ARM 路由通过 VEPA <code>macvlan</code> 虚拟出 <code>cg_wan_mb</code>，绑定持久化随机 MAC，实现单网线双拨分流。</li>
+          <li><strong>模式 C · <code>macvlan</code>（单口虚拟副线）</strong>：单 WAN 口 ARM 路由使用 <code>private</code> 模式创建 <code>cg_wan_mb</code>，绑定持久化随机 MAC。</li>
         </ul>
       </div>
     </div>
@@ -1039,16 +1065,18 @@
           <button class="mode-btn" data-dnsmode="campus_dhcp">模式 2：校园网 DHCP DNS 兼容直通</button>
         </div>
       </div>
+      <p>客户端策略独立于上游选择：默认 <code>smart</code> 允许标准 DoH/DoT；<code>strict</code> 另行拦截名单内直连 IP 的 DoH 及 853 端口的 DoT/DoQ。</p>
       <div id="dnsModeContent"></div>
     </div>
 
-    <!-- 4 Dynamic nftsets + NTP -->
+    <!-- 5 Dynamic nftsets + NTP -->
     <div class="grid-2">
       <div class="card">
-        <h3>4 组 <code>dnsmasq-full nftset</code> 动态集合 <span class="pill">热重载持久保留</span></h3>
+        <h3>5 组 <code>dnsmasq-full nftset</code> 动态集合 <span class="pill">热重载保留</span></h3>
         <p>由 <code>dns_rules.sh</code> 维护，WAN 口重拨或防火墙局部刷新时仅刷新规则链、不清空集合内已学习的 IP，防止正在下载的游戏/应用断流：</p>
         <ul class="inspector-list">
           <li><code>@game_cdn_ips</code>：腾讯/GCloud/WeGame/B站/蛮啾/Steam/米哈游/鹰角/库洛/网易 + 自定义游戏 CDN，在 <code>postrouting_uarf</code> 直接绕过 NFQUEUE，解决手游下载超时。</li>
+          <li><code>@live_cdn_ips</code>：启用整形时为匹配流量设置 CampusQoS 媒体位。</li>
           <li><code>@pc_only_ips</code> / <code>@mobile_only_ips</code>：按域名强制锁死 PC 或手机出口，防止 App 跨终端指纹暴露。</li>
           <li><code>@dpi_drop_udp_ips</code>：在 <code>forward_guard</code> 精准丢弃校园网防共享探测 UDP 目的 IP。</li>
         </ul>
@@ -1114,12 +1142,12 @@
           <tr>
             <td><strong>Campus-NetKeeper</strong></td>
             <td>闪讯 / 星空极速 / 翼讯</td>
-            <td>基于 <code>pppd 2.5+</code> 的 <code>campus_netkeeper.so</code> 插件，内置 <strong>15 省动态 PIN 算法</strong>，支持 802.1X + PPPoE 级联。</td>
+            <td>基于 <code>pppd 2.5+</code> 的 <code>campus_netkeeper.so</code> 插件，内置 <strong>15 个具名区域 PIN 配置</strong>（含海南十六进制模式及地区变体），支持 802.1X + PPPoE 级联。</td>
           </tr>
           <tr>
             <td><strong>PortalRelay</strong></td>
             <td>图形验证码 / 微信扫码认证</td>
-            <td>支持按单客户端或全 LAN 限时豁免防检测 (<code>ct mark 0x200cf</code>)，临时透传认证页完成手动放行。</td>
+            <td>单客户端限时豁免使用 <code>meta mark 0x200cf</code>；也可临时暂停全 LAN 防护，完成认证后恢复。</td>
           </tr>
         </tbody>
       </table>
@@ -1139,14 +1167,14 @@
         <ul class="inspector-list">
           <li><strong>3 步新手向导</strong> (<code>diag.js</code>)：引导完成接口确认、防检测预设与认证绑定。</li>
           <li><strong>7 项全链路诊断</strong> (<code>campus-diag</code>)：动态探测 WAN 口、eBPF 挂载、UARF 队列、DNS/DoH、nftset 与连通性。</li>
-          <li><strong>5 项一键修复</strong> + <strong>5 秒 WAN 抓包验真</strong> (<code>campusguard-verify</code>)：直观验证出口 TTL、IPID、UA 与 TCP Timestamp 抹除效果。</li>
+          <li><strong>6 项一键修复</strong>（含 <code>fix_offload</code>）与 <strong>5 秒 WAN 抓包验真</strong> (<code>campusguard-verify</code>)：验证出口 TTL、IPID、UA 与 TCP Timestamp。</li>
         </ul>
       </div>
       <div class="card">
         <h3>内置网络生态套件 <span class="pill amber">开箱即用</span></h3>
         <ul class="inspector-list">
-          <li><strong>代理与加速</strong>：<code>luci-app-homeproxy</code> (<code>sing-box</code>)、<code>luci-app-sqm</code> (CAKE 队列)。</li>
-          <li><strong>限速共存补丁</strong>：<code>Handles.sh</code> 修补 <code>luci-app-eqos</code>，使其与 <code>br-lan</code> 上的 <code>clsact</code>/eBPF 和谐共存。</li>
+          <li><strong>流量管理</strong>：CampusQoS 按终端整形，CampusMWAN 管理多出口策略。</li>
+          <li><strong>接入与隧道</strong>：MultiDial 管理单线多拨，WG-STUN 同步 WireGuard 对端地址。</li>
           <li><strong>局域网管理</strong>：<code>arpbind</code>、<code>nlbwmon</code> 流量统计、<code>upnp</code>、<code>autoreboot</code>、<code>openssh-sftp-server</code>。</li>
         </ul>
       </div>
@@ -1173,12 +1201,12 @@
           <tr>
             <td><strong>X86 (x86_64)</strong></td>
             <td><code>X86.txt</code> · <code>X86-BUILD.yml</code></td>
-            <td>同步产出 <code>.img.gz</code> / <code>.qcow2</code> / <code>.vmdk</code> 镜像；触发 <strong>KVM 38 项 E2E 自动化测试</strong> (<code>Scripts/test-x86-vm.sh</code>)。</td>
+            <td>产出 <code>.img.gz</code> / <code>.qcow2</code> / <code>.vmdk</code> 镜像；运行 <code>Scripts/test-x86-vm.sh</code>（78d697f 基线为 43 组 KVM E2E 检查）。</td>
           </tr>
           <tr>
             <td><strong>MediaTek (ARM64)</strong></td>
             <td><code>MEDIATEK-WIFI-YES/NO.txt</code> · <code>MTK-ALL.yml</code></td>
-            <td>覆盖 MT7981 / MT7986 / MT7987 / MT7988，共计 <strong>65 个设备 Profile</strong>（含 61 款带 Wi-Fi 机型）。</td>
+            <td>覆盖 MT7981 / MT7986 / MT7987 / MT7988，共 <strong>62 个不同的 MediaTek 设备 ID（65 个构建选项）</strong>。</td>
           </tr>
           <tr>
             <td><strong>Qualcomm AX</strong></td>
@@ -1192,14 +1220,15 @@
           </tr>
           <tr>
             <td><strong>Rockchip (ARM64)</strong></td>
-            <td><code>ROCKCHIP</code> · <code>ARM-ALL.yml</code></td>
-            <td>覆盖 RK3328 / RK3568 / RK3588 系列软路由与开发板。</td>
+            <td><code>ROCKCHIP.txt</code> · <code>ROCKCHIP-ALL.yml</code></td>
+            <td>覆盖 RK3328（R2S）、RK3399（R4S）、RK3568（R5C/R5S）、RK3588 系列（R6C/R6S）。</td>
           </tr>
         </tbody>
       </table>
     </div>
 
     <h3 style="font-size:16px; margin-bottom:12px;">WRT-CORE.yml 自动化构建与发布流水线</h3>
+    <p>PR-Checks.yml 在宿主机执行预检。WRT-CORE.yml 的 core 作业以只读仓库权限构建，release 作业单独获得发布权限。</p>
     <div class="ci-flow">
       <div class="ci-step">
         <div class="ci-step-num">STEP 01 · 初始化</div>
@@ -1214,12 +1243,12 @@
       <div class="ci-step">
         <div class="ci-step-num">STEP 03 · 源码修补</div>
         <h4>Settings.sh &amp; Handles.sh</h4>
-        <p>配置 <code>192.168.100.1</code> / <code>CST-8</code>，修补 <code>uarf-core</code> <code>ct_mark</code> 掩码与 <code>eqos</code> <code>clsact</code> 兼容。</p>
+        <p>配置 <code>192.168.100.1</code> / <code>CST-8</code>。<code>Patches/</code> 下有 3 个补丁，按目标与源码条件应用于内核 macvlan、高通 PPE 和 NSS Wi-Fi 驱动。</p>
       </div>
       <div class="ci-step">
         <div class="ci-step-num">STEP 04 · 编译与测试</div>
         <h4>固件编译 + KVM E2E</h4>
-        <p>多线程构建固件；X86 镜像自动启动 KVM 跑通 38 项防检测与策略路由断言。</p>
+        <p>多线程构建固件；X86 镜像启动 KVM 检查路由、指纹、认证、DNS、NTP 与 QoS。</p>
       </div>
       <div class="ci-step">
         <div class="ci-step-num">STEP 05 · 归档发布</div>
@@ -1227,9 +1256,9 @@
         <p>打包 <code>bootloaders-*.tar.gz</code>，采用节流 + 重试的 <code>gh release create/upload</code> 规避 GitHub 速率限制。</p>
       </div>
       <div class="ci-step">
-        <div class="ci-step-num">STEP 06 · 定时维护</div>
-        <h4>自动清理任务</h4>
-        <p><code>Auto-Clean.yml</code> (每日 04:00 CST) 清理旧产物，<code>Cache-Clean.yml</code> (每周一 03:30 CST) 清理构建缓存。</p>
+        <div class="ci-step-num">独立维护工作流</div>
+        <h4>定时与手动清理</h4>
+        <p><code>Auto-Clean.yml</code> 每日北京时间 04:00 运行。<code>Cache-Clean.yml</code> 手动触发，支持 <code>prefix</code> 前缀筛选和 <code>dry_run</code> 预演。</p>
       </div>
     </div>
   </section>
@@ -1272,7 +1301,7 @@ const MODULES = {
     summary: "内置端到端验证面板，直接从路由器内核态与 WAN 出口抓包验证防检测是否真实生效。",
     points: [
       "实时读取 Aya eBPF TCX 挂载状态与 Rust uarf-core NFQUEUE 队列计数",
-      "统计 4 组 nftset 动态集合命中数与规则链数据包计数",
+      "统计 5 组 nftset 动态集合的元素数与规则链数据包计数",
       "调用 campusguard-verify 在 WAN 口执行 5 秒抓包，检查出口 TTL、IPID、TCP TS 与 HTTP UA"
     ],
     files: ["Packages/campusguard/luci-app-campusguard/htdocs/luci-static/resources/view/campusguard/verify.js", "Packages/campusguard/campusguard/files/usr/bin/campusguard-verify"]
@@ -1280,11 +1309,11 @@ const MODULES = {
   "luci-diag": {
     layer: "L5 · LuCI 交互层",
     title: "新手向导与全链路诊断 (diag.js)",
-    summary: "面向高校新手的 3 步配置向导与 7 项自动化排障工具，支持 5 项常见问题一键修复。",
+    summary: "面向高校新手的 3 步配置向导与 7 项自动化排障工具，支持 6 项常见问题一键修复。",
     points: [
       "3 步新手向导：快速完成接口检测、防检测模板应用与校园认证引导",
       "7 项全链路诊断：动态扫描所有活跃 WAN 接口、eBPF/UARF、DNS/DoH、conntrack 与路由表",
-      "5 项一键修复：自动重载防火墙、重建 nftset、刷新 conntrack、恢复默认安全配置"
+      "6 项一键修复：renew_wan、restart_campusguard、restart_campusauth、auto_ifdown、auto_ifup、fix_offload"
     ],
     files: ["Packages/campusguard/luci-app-campusguard/htdocs/luci-static/resources/view/campusguard/diag.js", "Packages/campusguard/campusguard/files/usr/bin/campus-diag"]
   },
@@ -1304,9 +1333,9 @@ const MODULES = {
     title: "CampusGuard 编排与热插拔自愈",
     summary: "通过 procd 服务脚本与 netifd hotplug 事件钩子，确保每次 WAN 拨号或重连后规则与动态集合无缝衔接。",
     points: [
-      "所有运行态缓存与规则片段均生成在 /tmp，实现零闪存磨损",
+      "临时状态存放于 /tmp。保留配置升级时，keep.d 中的 campusguard、campusauth 和 campuswrt-defaults 清单保留配置与回滚元数据",
       "70-campusguard 监听 WAN ifup/ifupdate 事件，自动更新校内 DNS 直通与双终端路由",
-      "触发重载时执行 conntrack -F 清理旧连接状态，防止漏检旧流继续外泄"
+      "按策略变更范围清理连接跟踪状态，区分全局拓扑变化与单客户端调整"
     ],
     files: ["Packages/campusguard/campusguard/files/etc/init.d/campusguard", "Packages/campusguard/campusguard/files/etc/hotplug.d/iface/70-campusguard", "Packages/campusguard/campusguard/files/etc/config/campusguard"]
   },
@@ -1315,7 +1344,7 @@ const MODULES = {
     title: "双终端拓扑适配器 (dual_wan.sh)",
     summary: "自动适配三种物理/虚拟双 WAN 拓扑，独立维护 PC (表 1000) 与 Mobile (表 1001) 两张策略路由表。",
     points: [
-      "自动识别 wifi_sta (wwan/trm_wwan)、dual_nic (双物理口) 或 macvlan (cg_wan_mb VEPA 持久化 MAC)",
+      "自动识别 wifi_sta (wwan/trm_wwan)、dual_nic (双物理口) 或 macvlan (cg_wan_mb private 模式、持久化 MAC)",
       "联动 DHCP 分类钩子 50-campusguard-classify 实时写入 @dhcp_pc_ips / @dhcp_mb_ips",
       "支持 fallback 容灾回退与 strict (blackhole) 严格防泄露两种策略"
     ],
@@ -1324,7 +1353,7 @@ const MODULES = {
   "dns-ctrl": {
     layer: "L4 · 策略编排层",
     title: "DNS / DoH / NTP 编排 (dns_rules.sh)",
-    summary: "统一管理 dnsmasq-full 配置、国内双 DoH 上游、校内域名直通、4 组动态 nftset 以及 NTP 防指纹同步。",
+    summary: "统一管理 dnsmasq-full 配置、国内双 DoH 上游、校内域名直通、5 组动态 nftset 以及 NTP 防指纹同步。",
     points: [
       "支持 doh（AliDNS 5053 + DNSPod 5054 + 校内直通）与 campus_dhcp 两种上游模式",
       "自动解析 WAN 口 DHCP Option 15 search 域名，无需手工填表即可直通校内教务/内网域名",
@@ -1373,29 +1402,30 @@ const MODULES = {
     points: [
       "多核流式 DFA 状态机解析 HTTP Header，支持等长 'F' 填充 (f_fill) 或自定义 UA 替换",
       "支持 DPI Desync（desync_reorder 乱序分片 + desync_inject TTL 1–8 假包注入）",
-      "编译期注入 ct_mark 高4位保留补丁，与双终端策略路由完全兼容",
+      "启动参数 --preserve-mark-mask 0xfff00000 保留高 12 位，UARF 内部使用低 20 位",
       "利用 ct_mark 状态码 43/44/45 将非 HTTP 流与长连接卸载回内核，大幅降低 CPU 占用"
     ],
-    files: ["CampusWRT-Project/ua2f-rs (uarf-core)", "Scripts/Handles.sh"]
+    files: ["CampusWRT-Project/ua2f-rs (uarf-core)", "Packages/campusguard/campusguard/files/etc/init.d/campusguard"]
   },
   "nft-engine": {
     layer: "L3 · 核心数据面引擎",
     title: "纯净 nftables 规则表 (table inet campusguard)",
-    summary: "完全摒弃已淘汰的 iptables 与核外 .ko 模块，用 7 条优先级严密的 nftables 链贯通整个转发路径。",
+    summary: "图中 5 条基础链包括 fw4 input 和 CampusGuard 的 4 条常驻链。另有 4 条 CampusGuard 条件链。",
     points: [
-      "7 条核心链：prerouting_classify / prerouting_nat / input_guard / forward_guard / output_guard / postrouting_uarf / postrouting_mangle",
+      "常驻链：prerouting_nat / forward_guard / output_guard / postrouting_mangle",
+      "条件链：prerouting_classify / postrouting_nat66 / forward_offload / postrouting_uarf",
       "NFQUEUE 规则带 bypass 标志：即使 uarf-core 短暂重启也不会导致全网断流",
       "ICMP 严格放行 frag-needed (PMTUD 路径 MTU 发现)，仅丢弃 unreachable/redirect",
       "postrouting_mangle 统一 DSCP=cs0，并对 32 < TTL < 250 区间设置 128/64，保护 tracert 与控制报文"
     ],
-    files: ["Packages/campusguard/campusguard/files/etc/init.d/campusguard"]
+    files: ["Packages/campusguard/campusguard/files/lib/campusguard/nft_rules.sh"]
   },
   "nftset-engine": {
     layer: "L3 · 核心数据面引擎",
     title: "dnsmasq-full 动态 nftset",
     summary: "通过 dnsmasq-full 原生 nftset 指令，将域名解析结果毫秒级写入内核集合供 nftables 精确匹配。",
     points: [
-      "维护 @game_cdn_ips、@pc_only_ips、@mobile_only_ips、@dpi_drop_udp_ips 四大集合",
+      "维护 @game_cdn_ips、@live_cdn_ips、@pc_only_ips、@mobile_only_ips、@dpi_drop_udp_ips 五组集合",
       "彻底解决手游大包/游戏 CDN 走 NFQUEUE 导致下载慢或超时的问题",
       "重载规则时保留既有集合元素，避免业务连接瞬间中断"
     ],
@@ -1403,34 +1433,42 @@ const MODULES = {
   },
   "conntrack-engine": {
     layer: "L3 · 核心数据面引擎",
-    title: "Conntrack 隔离与硬件卸载防旁路",
-    summary: "防止硬件加速引擎绕过内核防检测流水线，同时保证规则切换后旧连接不残留。",
+    title: "连接跟踪与流卸载",
+    summary: "flow_offload_mode 提供 4 种模式，默认 strict。",
     points: [
-      "自动关闭 HWNAT / Software Flow Offloading 及高通 NSS ECM，杜绝数据包绕过 nftables/eBPF",
-      "Makefile 与 GENERAL.txt 强制集成 conntrack 工具，重载策略自动清理历史连接跟踪表",
-      "搭配 OS 级 sysctl 优化 UDP conntrack 超时与 TCP 缓冲区"
+      "strict 关闭全局 fw4 流卸载和传统 ECM；passthrough 保留系统卸载设置",
+      "selective_hw 与 selective_sw 分别选择硬件或软件卸载",
+      "使用选择性 flowtable 时，forward_offload 在 fw4 之后（filter + 5）执行准入检查"
     ],
-    files: ["Packages/campusguard/campusguard/Makefile", "Config/GENERAL.txt"]
+    files: ["Packages/campusguard/campusguard/files/lib/campusguard/nft_rules.sh"]
   },
-  "eco-proxy": {
+  "eco-mwan": {
     layer: "L2 · 生态与运维层",
-    title: "HomeProxy (sing-box)",
-    summary: "内置新一代 sing-box 内核的 LuCI 代理插件，与 CampusGuard 规则链协同工作。",
-    points: [
-      "支持主流加密代理协议与灵活分流规则",
-      "通过清晰的 nftables 优先级设计，避免与防检测打标链产生冲突"
-    ],
+    title: "CampusMWAN",
+    summary: "基于 Rust 与 Aya eBPF 的多 WAN 策略管理。",
+    points: ["管理多个出口的负载均衡与故障切换", "路由掩码为 0xfc000000"],
     files: ["Config/GENERAL.txt", "Scripts/Packages.sh"]
   },
   "eco-qos": {
     layer: "L2 · 生态与运维层",
-    title: "SQM (CAKE) + eQoS 带宽管理",
-    summary: "兼顾多人宿舍抢带宽治理与低延迟游戏体验，专门修补了与 eBPF 的底层冲突。",
-    points: [
-      "内置 luci-app-sqm (CAKE) 有效抑制校园网高峰期 Bufferbloat 延迟抖动",
-      "Handles.sh 修补 luci-app-eqos，避免其粗暴清空 br-lan 的 clsact 队列导致 eBPF 失效"
-    ],
-    files: ["Config/GENERAL.txt", "Scripts/Handles.sh"]
+    title: "CampusQoS",
+    summary: "使用 clsact 与 eBPF 分类流量，管理终端优先级和带宽。",
+    points: ["支持游戏优先级与媒体分类", "整形时使用 @live_cdn_ips 与媒体标记 0x01000000"],
+    files: ["Config/GENERAL.txt", "Scripts/Packages.sh"]
+  },
+  "eco-multidial": {
+    layer: "L2 · 生态与运维层",
+    title: "MultiDial",
+    summary: "通过 macvlan 在同一线路管理多个拨号接口。",
+    points: ["支持厂商 OUI 或本地 MAC", "通过 netifd 配置虚拟接口并联动多 WAN 策略"],
+    files: ["Packages/campusauth/campusauth/files/usr/bin/multidial-ctl"]
+  },
+  "eco-wg": {
+    layer: "L2 · 生态与运维层",
+    title: "WG-STUN",
+    summary: "根据 DNS TXT 记录同步 WireGuard 对端地址和端口。",
+    points: ["由定时任务与接口事件触发", "检查握手状态，按需更新对端"],
+    files: ["Packages/campusauth/campusauth/files/usr/bin/wg-stun-sync"]
   },
   "eco-travelmate": {
     layer: "L2 · 生态与运维层",
@@ -1467,7 +1505,7 @@ const MODULES = {
     title: "五大跨架构硬件矩阵",
     summary: "一套代码与策略框架，跨架构编译覆盖 X86 与主流 ARM64 路由器平台。",
     points: [
-      "X86 (x86_64)、MediaTek (65 Profiles)、Qualcomm AX (IPQ60XX/807X)、Qualcomm BE (IPQ53XX/95XX)、Rockchip",
+      "X86 (x86_64)、MediaTek (62 个设备 ID，65 个构建选项)、Qualcomm AX (IPQ60XX/807X)、Qualcomm BE (IPQ53XX/95XX)、Rockchip（含 RK3399/R4S）",
       "Qualcomm AX WIFI-NO 分支自动打补丁切换 nowifi.dtsi 释放 Q6 射频内存"
     ],
     files: ["Config/", "Scripts/Handles.sh"]
@@ -1475,12 +1513,12 @@ const MODULES = {
   "hw-ci": {
     layer: "L1 · 内核与硬件底座",
     title: "GitHub Actions CI/CD 与 KVM E2E",
-    summary: "全自动化编译、端到端功能回归与防限速发布体系，保障每次提交可用。",
+    summary: "PR-Checks.yml 在宿主机预检；WRT-CORE.yml 分离只读 core 构建与 release 发布作业。",
     points: [
-      "X86 编译产物自动拉起 KVM 虚拟机执行 38 项端到端断言 (Scripts/test-x86-vm.sh)",
+      "X86 编译产物自动拉起 KVM 虚拟机执行端到端检查 (Scripts/test-x86-vm.sh)",
       "WRT-CORE.yml 自动归档 Bootloader 压缩包，并使用节流重试逻辑上传 GitHub Release"
     ],
-    files: [".github/workflows/WRT-CORE.yml", "Scripts/test-x86-vm.sh"]
+    files: [".github/workflows/PR-Checks.yml", ".github/workflows/WRT-CORE.yml", "Scripts/test-x86-vm.sh"]
   }
 };
 
@@ -1507,14 +1545,41 @@ function renderInspector(modKey) {
   `;
 }
 
-document.querySelectorAll(".mod-card").forEach(card => {
-  card.addEventListener("click", () => {
-    document.querySelectorAll(".mod-card").forEach(c => c.classList.remove("selected"));
-    card.classList.add("selected");
-    renderInspector(card.dataset.mod);
+function bindTabs(selector, selectedClass, panelFor, render) {
+  const tabs = Array.from(document.querySelectorAll(selector));
+  tabs.forEach((tab, index) => {
+    const panel = panelFor(tab);
+    tab.id = `control-${panel.id}-${index}`;
+    tab.setAttribute("role", "tab");
+    tab.tabIndex = 0;
+    tab.setAttribute("aria-controls", panel.id);
+    panel.setAttribute("role", "tabpanel");
+    tab.addEventListener("click", () => {
+      tabs.forEach(item => {
+        item.classList.toggle(selectedClass, item === tab);
+        item.setAttribute("aria-selected", String(item === tab));
+      });
+      panel.setAttribute("aria-labelledby", tab.id);
+      render(tab, panel);
+    });
+    tab.addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        tab.click();
+      } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        event.preventDefault();
+        const step = event.key === "ArrowRight" ? 1 : -1;
+        const next = tabs[(index + step + tabs.length) % tabs.length];
+        next.focus();
+        next.click();
+      }
+    });
   });
-});
-renderInspector("luci-overview");
+  tabs.find(tab => tab.classList.contains(selectedClass)).click();
+}
+
+bindTabs(".mod-card", "selected", () => document.getElementById("modInspector"),
+  card => renderInspector(card.dataset.mod));
 
 // ==================== PACKET PIPELINE STAGES (TAB 2) ====================
 const STAGES = {
@@ -1545,16 +1610,16 @@ const STAGES = {
     rules: [
       "优先丢弃命中 @banned_ips 与 @banned_macs 的违规/禁用终端流量",
       "4 级优先级判定：① @manual_pc/mb_ips → ② @pc/mobile_only_ips → ③ @dhcp_pc/mb_ips → ④ TTL 兜底 (≤64 手机 / >64 PC)",
-      "标记写入高 4 位 (0x10000000 / 0x20000000)，与低 28 位 UARF 卸载码互不干扰"
+      "CampusGuard 路由掩码为 0xf0000000，UARF 流状态位于低 20 位 (0x000fffff)"
     ]
   },
   nat: {
-    title: "prerouting_nat — DNS / DoT / NTP 透明劫持",
+    title: "prerouting_nat — DNS / NTP 重定向",
     pills: [{text: "Hook: prerouting", cls: "amber"}, {text: "Priority: dstnat - 30", cls: ""}],
     desc: "强制收拢局域网私自配置的公共 DNS 与外部 NTP 请求，防止应用硬编码 DNS 绕过 nftset 分流或暴露时钟偏差。",
     rules: [
       "UDP/53 重定向至路由器本地 dnsmasq-full 监听端口",
-      "TCP/53 与 DoT/853 重定向/拦截，防止绕过域名分类与 DoH 上游",
+      "TCP/53 不重定向；forward_guard 默认拒绝转发至外部的 TCP/53",
       "UDP/123 (br-lan + ppp*) 全部劫持至本地 sysntpd，统一全网时钟基线"
     ]
   },
@@ -1565,16 +1630,28 @@ const STAGES = {
     rules: [
       "单 IP KB/s 级 limit rate over 限速与禁网二次兜底",
       "精准丢弃命中 @dpi_drop_udp_ips 的校园网防共享探测 UDP 流量；block_quic 默认为 0 保障现代应用",
-      "ipv6_guard 使用 reject with icmpv6 admin-prohibited 令终端毫秒级回退 IPv4（避免静默丢包卡顿）",
+      "ipv6_guard 使用 reject with icmpv6 type admin-prohibited，提示终端回退 IPv4",
       "ICMP 显式放行 frag-needed (保护路径 MTU 发现)，仅丢弃 destination-unreachable / redirect；可选丢弃低 TTL (<70) ICMP"
     ]
   },
+  offload: {
+    title: "forward_offload — 选择性流卸载",
+    pills: [{text: "Hook: forward", cls: ""}, {text: "Priority: filter + 5", cls: "indigo"}],
+    desc: "fw4 完成转发过滤后，CampusGuard 才检查连接是否满足 flowtable 准入条件。",
+    rules: ["仅在启用选择性 flowtable 时创建", "PortalRelay 豁免流量跳过准入检查"]
+  },
+  nat66: {
+    title: "postrouting_nat66 — IPv6 地址转换",
+    pills: [{text: "Hook: postrouting", cls: ""}, {text: "Priority: srcnat", cls: "purple"}],
+    desc: "关闭 ipv6_guard 并启用 ipv6_nat66 后创建此链。",
+    rules: ["对符合条件的 IPv6 出口流量执行 masquerade", "实机检查出口地址、Hop Limit 与 DSCP"]
+  },
   inout: {
-    title: "input_guard & output_guard — 路由器本机防护",
-    pills: [{text: "Hook: input / output", cls: ""}, {text: "Priority: filter - 5", cls: ""}],
+    title: "fw4 input 与 output_guard — 路由器本机防护",
+    pills: [{text: "Hook: input / output", cls: ""}, {text: "output_guard: filter - 5", cls: ""}],
     desc: "保护路由器自身控制面与出站探测面，避免路由自身发送的异常 ICMP 报文暴露NAT存在。",
     rules: [
-      "input_guard：对发往本机的非预期 TCP/53 响应 reject with tcp reset",
+      "LAN 客户端可通过本机 TCP/53 重试 DNS 查询（RFC 7766）",
       "output_guard：路由器自身出站 ICMP 同样放行 frag-needed，丢弃 unreachable 与 redirect"
     ]
   },
@@ -1583,9 +1660,9 @@ const STAGES = {
     pills: [{text: "Hook: postrouting", cls: ""}, {text: "Priority: mangle - 5", cls: "indigo"}],
     desc: "在数据包离开路由器前，智能筛选真正需要 L7 HTTP 检测的流量送入 Rust 引擎，其余大流量全部直通内核。",
     rules: [
-      "PortalRelay 豁免 (0x200cf) 与 eBPF 标记同步 (0x2002c/d/e)",
+      "PortalRelay 豁免 (meta mark 0x200cf) 与 eBPF 标记同步 (0x2002c/d/e)",
       "命中 @game_cdn_ips（腾讯/米哈游/Steam/B站/网易等）直接放行，彻底解决手游下载失败",
-      "非 HTTP 卸载流 (ct mark & 0x0fffffff == 43) 跳过队列；纯 eBPF L3 且关闭 UA/Desync 时跳过整条链",
+      "关闭逐包 L3 处理时，非 HTTP 流 (ct mark & 0x000fffff == 43) 跳过队列",
       "双 WAN 拆分独立队列池 (PC: 10010-10011 / Mobile: 10020-10021) 并开启 bypass 防故障断网"
     ]
   },
@@ -1596,7 +1673,7 @@ const STAGES = {
     rules: [
       "流式 DFA 状态机支持跨 TCP 分段匹配 User-Agent，提供等长 'F' 填充 (f_fill) 或自定义 UA",
       "支持 desync_reorder 乱序与 desync_inject (TTL 1–8) 混淆校园网旁路 DPI 重组",
-      "保留高 4 位 ct mark (0xf000_0000)，仅更新低位卸载状态码 (43/44/45)"
+      "保留高 12 位 (0xfff00000)，仅更新低 20 位 UARF 状态码 (43/44/45)"
     ]
   },
   mangle: {
@@ -1642,6 +1719,14 @@ function renderStage(key) {
 }
 
 document.querySelectorAll(".svg-node").forEach(node => {
+  node.setAttribute("role", "button");
+  node.setAttribute("tabindex", "0");
+  node.addEventListener("keydown", event => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      node.dispatchEvent(new MouseEvent("click"));
+    }
+  });
   node.addEventListener("click", () => {
     document.querySelectorAll(".svg-node").forEach(n => n.classList.remove("active"));
     node.classList.add("active");
@@ -1653,10 +1738,10 @@ renderStage("ebpf");
 // ==================== DNS MODE SWITCHER (TAB 3) ====================
 const DNS_MODES = {
   doh: `
-    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:14px;">
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap:14px;">
       <div style="background:var(--bg-card); border:1px solid var(--border); border-radius:10px; padding:14px;">
         <div style="font-weight:700; color:var(--blue); margin-bottom:6px;">公网域名 → 国内加密 DoH</div>
-        <p style="margin:0; font-size:13px;">通过 <code>https-dns-proxy</code> 走 <strong>AliDNS (223.5.5.5:5053)</strong> 与 <strong>DNSPod (1.12.12.12:5054)</strong>，彻底杜绝校园网明文 UDP/53 劫持与污染，同时保持国内 CDN 就近调度。</p>
+        <p style="margin:0; font-size:13px;"><code>https-dns-proxy</code> 默认本地监听与 HTTPS 上游：<br>AliDNS：<code>127.0.0.1:5053</code> → <code>https://223.5.5.5/dns-query</code><br>DNSPod：<code>127.0.0.1:5054</code> → <code>https://1.12.12.12/dns-query</code></p>
       </div>
       <div style="background:var(--bg-card); border:1px solid var(--border); border-radius:10px; padding:14px;">
         <div style="font-weight:700; color:var(--emerald); margin-bottom:6px;">校内域名 → WAN DHCP DNS 直通</div>
@@ -1664,12 +1749,12 @@ const DNS_MODES = {
       </div>
       <div style="background:var(--bg-card); border:1px solid var(--border); border-radius:10px; padding:14px;">
         <div style="font-weight:700; color:var(--amber); margin-bottom:6px;">过滤与 nftset 联动</div>
-        <p style="margin:0; font-size:13px;">同步执行 <code>filter_aaaa</code>（防 IPv6 解析超时）、<code>filter_https=0</code>、遥测域名拦截，并将解析结果实时注入 4 组 <code>nftset</code> 集合。</p>
+        <p style="margin:0; font-size:13px;">按配置执行 AAAA 过滤和遥测域名拦截，并将匹配的解析结果写入 5 组 <code>nftset</code> 集合。</p>
       </div>
     </div>
   `,
   campus_dhcp: `
-    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:14px;">
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap:14px;">
       <div style="background:var(--bg-card); border:1px solid var(--border); border-radius:10px; padding:14px;">
         <div style="font-weight:700; color:var(--amber); margin-bottom:6px;">全量直通校园网 DHCP DNS</div>
         <p style="margin:0; font-size:13px;">适用于封锁公网 DoH 端口、或内网存在大量非 <code>.edu.cn</code> 私有域名的极端校园网环境。所有解析由 <code>dnsmasq-full</code> 直接转发给学校 WAN 口下发的 DNS。</p>
@@ -1680,7 +1765,7 @@ const DNS_MODES = {
       </div>
       <div style="background:var(--bg-card); border:1px solid var(--border); border-radius:10px; padding:14px;">
         <div style="font-weight:700; color:var(--blue); margin-bottom:6px;">保留完整 nftset 分流能力</div>
-        <p style="margin:0; font-size:13px;">即使切到校园网直通模式，本地 <code>dnsmasq-full</code> 仍继续填充 <code>@game_cdn_ips</code> 等 4 组集合，手游直通与双终端域名绑定完全不受影响。</p>
+        <p style="margin:0; font-size:13px;">切到校园网直通模式后，本地 <code>dnsmasq-full</code> 仍可填充 <code>@game_cdn_ips</code> 等 5 组集合。</p>
       </div>
     </div>
   `
@@ -1699,14 +1784,10 @@ document.querySelectorAll(".mode-btn").forEach(btn => {
 renderDnsMode("doh");
 
 // ==================== MAIN TABS ====================
-document.querySelectorAll(".tab-btn").forEach(btn => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
-    document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
-    btn.classList.add("active");
-    document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+bindTabs(".tab-btn", "active", btn => document.getElementById("tab-" + btn.dataset.tab),
+  (btn, panel) => {
+    document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p === panel));
   });
-});
 
 // ==================== THEME TOGGLE ====================
 const themeBtn = document.getElementById("themeToggle");
