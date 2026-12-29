@@ -12,7 +12,11 @@ log_msg() {
 
 log_msg "Bringing up WAN interfaces and restarting campusauth"
 failed=0
-for iface in wan wan_mb wan2 wwan; do
+seen=""
+for iface in wan wan_mb wan2 wwan "$(uci -q get campusguard.dual.wan_pc_iface)" "$(uci -q get campusguard.dual.wan_mb_iface)"; do
+	case "$iface" in ''|*[!A-Za-z0-9_-]*) continue ;; esac
+	case " $seen " in *" $iface "*) continue ;; esac
+	seen="$seen $iface"
 	if uci -q get "network.${iface}" >/dev/null 2>&1; then
 		ifup "$iface" >/dev/null 2>&1 || failed=1
 	fi

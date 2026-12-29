@@ -10,7 +10,8 @@ cmd="${1:-status}"
 [ "$#" -eq 0 ] || shift
 
 apply_netkeeper() {
-	config_load campusauth
+	config_load campusauth || return 1
+	local key value orig_iface
 	local enabled iface province custom_radius custom_prefix username password auth_proto wait_8021x orig_proto cur_proto
 	config_get_bool enabled netkeeper enabled 0
 	config_get iface netkeeper iface "wan"
@@ -22,13 +23,24 @@ apply_netkeeper() {
 	config_get auth_proto netkeeper auth_proto "auto"
 	config_get_bool wait_8021x netkeeper wait_8021x 0
 	config_get orig_proto netkeeper orig_proto ""
+	config_get orig_iface netkeeper orig_iface ""
 
 	case "$iface" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
 	cur_proto="$(uci -q get "network.${iface}.proto" || echo dhcp)"
 
 	if [ "$enabled" = "1" ]; then
 		if [ -n "$cur_proto" ] && [ "$cur_proto" != "netkeeper" ]; then
-			uci set "campusauth.netkeeper.orig_proto=${cur_proto}" || return 1
+			{
+				printf 'set campusauth.netkeeper.orig_iface=%s\n' "$(ca_uci_sq "$iface")"
+				printf 'set campusauth.netkeeper.orig_proto=%s\n' "$(ca_uci_sq "$cur_proto")"
+				for key in username password; do
+					if value="$(uci -q get "network.${iface}.${key}")"; then
+						printf 'set campusauth.netkeeper.orig_%s=%s\n' "$key" "$(ca_uci_sq "$value")"
+					else
+						printf 'delete campusauth.netkeeper.orig_%s\n' "$key"
+					fi
+				done
+			} | uci -q batch || return 1
 			uci commit campusauth || return 1
 		fi
 		{
@@ -56,13 +68,30 @@ apply_netkeeper() {
 	elif [ "$cur_proto" = "netkeeper" ]; then
 		local restore_proto="${orig_proto:-dhcp}"
 		[ "$restore_proto" = "netkeeper" ] && restore_proto="dhcp"
-		uci set "network.${iface}.proto=${restore_proto}" || return 1
+		[ -z "$orig_iface" ] || [ "$orig_iface" = "$iface" ] || return 1
+		{
+			printf 'set network.%s.proto=%s\n' "$iface" "$(ca_uci_sq "$restore_proto")"
+			# Older installations saved only the protocol.
+			if [ "$orig_iface" = "$iface" ]; then
+				for key in username password; do
+					if value="$(uci -q get "campusauth.netkeeper.orig_${key}")"; then
+						printf 'set network.%s.%s=%s\n' "$iface" "$key" "$(ca_uci_sq "$value")"
+					else
+						printf 'delete network.%s.%s\n' "$iface" "$key"
+					fi
+				done
+			fi
+		} | uci -q batch || return 1
 		uci -q delete "network.${iface}.nk_province" || true
 		uci -q delete "network.${iface}.nk_radius" || true
 		uci -q delete "network.${iface}.nk_prefix" || true
 		uci -q delete "network.${iface}.auth_proto" || true
 		uci -q delete "network.${iface}.wait_8021x" || true
 		uci commit network || return 1
+		for key in iface proto username password; do
+			uci -q delete "campusauth.netkeeper.orig_${key}" || true
+		done
+		uci commit campusauth || return 1
 		chmod 600 /etc/config/network 2>/dev/null || true
 		ifup "$iface" >/dev/null 2>&1 &
 		printf '{"ok":true,"proto":"%s"}\n' "$(ca_json_esc "$restore_proto")"
@@ -178,7 +207,7 @@ case "$cmd" in
 		status_json
 		;;
 	apply-netkeeper)
-		apply_netkeeper || echo '{"ok":false}'
+		apply_netkeeper || { echo '{"ok":false}'; exit 1; }
 		;;
 	test-esurfing)
 		/lib/campusauth/esurfing_runner.sh --once
@@ -201,6 +230,7 @@ case "$cmd" in
 			echo '{"ok":true}'
 		else
 			echo '{"ok":false}'
+			exit 1
 		fi
 		;;
 	auto-ifdown)

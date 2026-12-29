@@ -17,6 +17,8 @@ const MAX_SLOTS = 10;
 const MAX_ACTIVE_LINES = 24;
 const MWAN_MARK_SHIFT = 26;
 const MD_WL_DIR = '/tmp/campusauth/md_wl';
+const STATE_PATH = '/etc/campusauth/multidial.prev_state';
+const CG_MODE = 'campusguard.main.mode';
 
 // Global-unicast real NIC vendor OUIs (bit 0 = 0 unicast, bit 1 = 0 globally administered)
 // avoids 02: locally-administered MAC filtering on strict campus switches.
@@ -140,17 +142,30 @@ function stop_weblogin_workers() {
 			die('Unsafe WebLogin state directory');
 	}
 	const entries = lsdir(MD_WL_DIR) ?? [];
+	let pending = [];
 	for (let f in entries) {
 		if (!match(f, /^md_[wm][0-9]+\.(pid|json|env)$/)) continue;
 		if (match(f, /\.pid$/)) {
 			const pid = int(trim(readfile(`${MD_WL_DIR}/${f}`) || '0'));
 			if (pid > 1) {
 				const cmdline = readfile(`/proc/${pid}/cmdline`) || '';
-				if (index(cmdline, 'weblogin_runner.sh') >= 0)
+				if (index(cmdline, 'weblogin_runner.sh') >= 0) {
 					run_quiet(['kill', `${pid}`]);
+					push(pending, pid);
+				}
 			}
 		}
-		unlink(`${MD_WL_DIR}/${f}`);
+	}
+	// Give all workers a shared three-second deadline.
+	for (let i = 0; length(pending); i++) {
+		pending = filter(pending, (pid) => !!stat(`/proc/${pid}`));
+		if (!length(pending)) break;
+		if (i == 3) die('Timed out stopping WebLogin workers');
+		run_quiet(['sleep', '1']);
+	}
+	for (let f in entries) {
+		if (match(f, /^md_[wm][0-9]+\.(pid|json|env)$/))
+			unlink(`${MD_WL_DIR}/${f}`);
 	}
 }
 
@@ -178,24 +193,21 @@ function start_weblogin_workers(cfg, lines) {
 	}
 }
 
-function resolve_parent_dev(u_net, net_dump, parent_iface, fallback_iface) {
-	let iface = parent_iface;
-	if (!iface || !u_net.get('network', iface)) {
-		if (fallback_iface && u_net.get('network', fallback_iface)) iface = fallback_iface;
-	}
+function resolve_parent_dev(u_net, net_dump, iface) {
+	if (!iface || !u_net.get('network', iface)) return '';
 	const proto = u_net.get('network', iface, 'proto') || '';
 	if (proto == 'pppoe') {
 		let pdev = u_net.get('network', iface, 'device') || u_net.get('network', iface, 'ifname') || '';
 		if (!pdev || match(pdev, /^(pppoe-|md[wm]\d+)/))
-			pdev = net_dump[iface]?.device || 'eth1';
-		if (match(pdev, /^md[wm]\d+$/)) pdev = 'eth1';
+			pdev = net_dump[iface]?.device || '';
+		if (match(pdev, /^(pppoe-|md[wm]\d+|@)/)) return '';
 		return pdev;
 	}
 	let dev = u_net.get('network', iface, 'device') || u_net.get('network', iface, 'ifname') || '';
 	if (!dev || match(dev, /^md[wm]\d+$/)) {
-		dev = net_dump[iface]?.l3_device || net_dump[iface]?.device || 'eth1';
+		dev = net_dump[iface]?.l3_device || net_dump[iface]?.device || '';
 	}
-	if (match(dev, /^md[wm]\d+$/)) dev = 'eth1';
+	if (match(dev, /^(@|md[wm]\d+$)/)) return '';
 	return dev;
 }
 
@@ -242,7 +254,8 @@ function discover_parent_ifaces(u_net, net_dump, default_parent) {
 
 	const out = [];
 	for (let nm in names) {
-		const dev = resolve_parent_dev(u_net, net_dump, nm, default_parent);
+		const dev = resolve_parent_dev(u_net, net_dump, nm);
+		if (!dev) continue;
 		const carrier = trim(readfile(`/sys/class/net/${dev}/carrier`) || '');
 		const oper = trim(readfile(`/sys/class/net/${dev}/operstate`) || '');
 		push(out, {
@@ -577,14 +590,21 @@ function apply_multiwan_arp_sysctls() {
 	}
 }
 
-function ensure_campusguard_compatible() {
+function sync_campusguard_mode(state, active) {
 	if (!stat('/etc/config/campusguard')) return false;
 	const u_cg = cursor();
 	u_cg.load('campusguard');
-	if (u_cg.get('campusguard', 'main', 'mode') != 'dual_split') return false;
+	const current = u_cg.get('campusguard', 'main', 'mode');
+	if (active) {
+		if (current != 'dual_split') return false;
+		state[CG_MODE] = current;
+		write_private_json(STATE_PATH, state);
+	} else if (state[CG_MODE] != 'dual_split' || current != 'single_pc') {
+		return false;
+	}
 	// CampusGuard dual_split overwrites skb->mark high bits and installs pref 100/101
 	// locking routing to 2 WANs; switch to single_pc so CampusMWAN owns N-WAN routing.
-	u_cg.set('campusguard', 'main', 'mode', 'single_pc');
+	u_cg.set('campusguard', 'main', 'mode', active ? 'single_pc' : state[CG_MODE]);
 	commit_required(u_cg, 'campusguard');
 	if (stat('/etc/init.d/campusguard')) {
 		run_required(['/etc/init.d/campusguard', 'reload']);
@@ -607,17 +627,8 @@ function wait_for_ifaces_ipv4(ifaces, max_secs) {
 	return ready;
 }
 
-function save_prev_parent_state(u_net, used_parents) {
-	const state_path = '/etc/campusauth/multidial.prev_state';
-	let state = {};
-	const existing = readfile(state_path);
-	if (existing) {
-		try {
-			const parsed = json(existing);
-			if (type(parsed) == 'object') state = parsed;
-		} catch (e) {}
-	}
-	let changed = !existing;
+function save_prev_parent_state(u_net, used_parents, state) {
+	let changed = false;
 	for (let p_if in used_parents) {
 		if (exists(state, p_if)) continue;
 		if (!u_net.get('network', p_if)) continue;
@@ -629,29 +640,30 @@ function save_prev_parent_state(u_net, used_parents) {
 	}
 	if (!changed) return;
 	run_required(['mkdir', '-p', '/etc/campusauth']);
-	write_private_json(state_path, state);
+	write_private_json(STATE_PATH, state);
 }
 
-function restore_prev_parent_state(u_net) {
-	const state_path = '/etc/campusauth/multidial.prev_state';
-	const raw = readfile(state_path);
-	if (!raw) return false;
-	let state = null;
-	try { state = json(raw); } catch (e) { return false; }
-	if (type(state) != 'object') return false;
+function restore_removed_parents(u_net, state, used_parents) {
+	const retained = {};
 	for (let p_if, vals in state) {
+		if (p_if == CG_MODE || p_if in used_parents) {
+			retained[p_if] = vals;
+			continue;
+		}
 		if (!u_net.get('network', p_if)) continue;
 		if (vals.metric != '') u_net.set('network', p_if, 'metric', `${vals.metric}`);
 		else u_net.delete('network', p_if, 'metric');
 		if (vals.peerdns != '') u_net.set('network', p_if, 'peerdns', `${vals.peerdns}`);
 		else u_net.delete('network', p_if, 'peerdns');
 	}
-	return true;
+	return retained;
 }
 
 function apply_multidial_inner() {
 	const cfg = load_multidial_config();
 	const lines = cfg.enabled ? build_active_lines(cfg, true) : [];
+	if (cfg.enabled && cfg.auth_proto != 'dhcp_only' && length(lines) == 0)
+		return { ok: false, state: 'invalid', error: 'No enabled account with username and password' };
 	const u_net = cursor();
 	u_net.load('network');
 	const net_dump = read_netifd_dump();
@@ -659,9 +671,21 @@ function apply_multidial_inner() {
 	const active_run = cfg.enabled && length(lines) > 0;
 	const zone = firewall_wan_zone();
 	let cg_mode_switched = false;
+	const used_parents = [];
+	const parent_devs = {};
+	const raw = readfile(STATE_PATH);
+	const state = raw ? json(raw) : {};
+	if (type(state) != 'object') die('Invalid saved multi-dial state');
 
 	if (active_run) {
-		if (!u_net.get('network', cfg.parent_iface)) die('Missing parent interface');
+		for (let l in lines) {
+			const name = l.parent_iface;
+			if (name in used_parents) continue;
+			const dev = resolve_parent_dev(u_net, net_dump, name);
+			if (!dev) die(`Cannot resolve parent device for ${name}`);
+			parent_devs[name] = dev;
+			push(used_parents, name);
+		}
 		if (!stat('/etc/init.d/campusmwan')) die('CampusMWAN is required for active multi-dial');
 		if (cfg.auth_proto == 'esurfing' && !stat('/etc/init.d/esurfingclient'))
 			die('ESurfingClient is not installed');
@@ -669,7 +693,8 @@ function apply_multidial_inner() {
 			die('WebLogin runner is not installed');
 		// Prevent same-subnet macvlan ARP flux before interfaces even request DHCP
 		apply_multiwan_arp_sysctls();
-		cg_mode_switched = ensure_campusguard_compatible();
+		save_prev_parent_state(u_net, used_parents, state);
+		cg_mode_switched = sync_campusguard_mode(state, true);
 	}
 
 	// 1. Clean old md_* network interfaces and dev_md_* macvlan devices
@@ -685,15 +710,10 @@ function apply_multidial_inner() {
 	for (let sid in stale_dev) u_net.delete('network', sid);
 
 	const active_ifaces = [];
-	const used_parents = [];
+	const retained = restore_removed_parents(u_net, state, used_parents);
 	if (active_run) {
-		push(used_parents, cfg.parent_iface);
 		for (let l in lines) {
-			const line_parent_if = (l.parent_iface && u_net.get('network', l.parent_iface))
-				? l.parent_iface
-				: cfg.parent_iface;
-			if (!(line_parent_if in used_parents)) push(used_parents, line_parent_if);
-			const line_parent_dev = resolve_parent_dev(u_net, net_dump, line_parent_if, cfg.parent_iface);
+			const line_parent_dev = parent_devs[l.parent_iface];
 			const dev_sid = `dev_${l.iface}`;
 			const mac = derive_mac(line_parent_dev, l.role, l.role_byte, l.line_no, cfg.mac_oui_mode);
 
@@ -721,8 +741,6 @@ function apply_multidial_inner() {
 
 			push(active_ifaces, l.iface);
 		}
-		// Persist pre-multidial parent WAN metric/peerdns once before overriding them.
-		save_prev_parent_state(u_net, used_parents);
 		// The 24 generated metrics span 100..330. Preserve higher custom fallbacks.
 		let p_idx = 0;
 		for (let p_if in used_parents) {
@@ -734,14 +752,15 @@ function apply_multidial_inner() {
 			u_net.set('network', p_if, 'peerdns', '0');
 			p_idx++;
 		}
-	} else if (!restore_prev_parent_state(u_net)) {
+	} else if (!raw) {
 		if (u_net.get('network', cfg.parent_iface, 'metric') == '200') {
 			u_net.set('network', cfg.parent_iface, 'metric', '10');
 			u_net.set('network', cfg.parent_iface, 'peerdns', '1');
 		}
 	}
 	commit_required(u_net, 'network');
-	if (!active_run) unlink('/etc/campusauth/multidial.prev_state');
+	if (active_run && length(retained) != length(state))
+		write_private_json(STATE_PATH, retained);
 
 	// 2. Sync firewall wan zone
 	sync_firewall_wan_zone(zone, active_ifaces);
@@ -754,6 +773,10 @@ function apply_multidial_inner() {
 
 	// 4. Sync CampusMWAN first (installs ip rule fwmark <mark>/0xfc000000 -> table 1000+slot)
 	sync_campusmwan(cfg, lines);
+	if (!active_run && raw) {
+		sync_campusguard_mode(state, false);
+		unlink(STATE_PATH);
+	}
 
 	// 5. Orchestrate selected authentication protocol
 	if (active_run && cfg.auth_proto == 'esurfing') {
@@ -859,10 +882,8 @@ function get_status() {
 		if (is_online) mwan_online++;
 
 		const mac = trim(readfile(`/sys/class/net/${l.dev}/address`) || '');
-		const line_parent_if = (l.parent_iface && u_net.get('network', l.parent_iface))
-			? l.parent_iface
-			: cfg.parent_iface;
-		const line_parent_dev = resolve_parent_dev(u_net, net_dump, line_parent_if, cfg.parent_iface);
+		const line_parent_if = l.parent_iface;
+		const line_parent_dev = resolve_parent_dev(u_net, net_dump, line_parent_if);
 		const item = {
 			role: l.role,
 			role_label: l.role_label,

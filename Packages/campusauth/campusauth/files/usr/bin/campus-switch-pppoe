@@ -19,22 +19,24 @@ log_msg() {
 }
 
 [ -n "$USER" ] || { log_msg "ERROR: username required"; exit 1; }
+case "$IFACE" in ''|*[!A-Za-z0-9_-]*) exit 1 ;; esac
+case "$PROTO" in pppoe|netkeeper) ;; *) exit 1 ;; esac
 
 {
 	printf "set network.%s.proto=%s\n" "$IFACE" "$(ca_uci_sq "$PROTO")"
 	printf "set network.%s.username=%s\n" "$IFACE" "$(ca_uci_sq "$USER")"
 	printf "set network.%s.password=%s\n" "$IFACE" "$(ca_uci_sq "$PASS")"
-	printf "commit network\n"
-} | uci -q batch
+} | uci -q batch || exit 1
+uci commit network || exit 1
 chmod 600 /etc/config/network 2>/dev/null || true
-ifup "$IFACE" >/dev/null 2>&1 || true
+ifup "$IFACE" >/dev/null 2>&1 || exit 1
 
 i=0
 while [ "$i" -lt "$TIMEOUT" ]; do
-	network_flush_cache
-	wanip=""
-	network_get_ipaddr wanip "$IFACE"
-	if [ -n "$wanip" ]; then
+	status="$(ubus call "network.interface.${IFACE}" status 2>/dev/null)" || status=''
+	proto="$(jsonfilter -s "$status" -e '@.proto')"
+	wanip="$(jsonfilter -s "$status" -e '@["ipv4-address"][0].address')"
+	if [ "$proto" = "$PROTO" ] && [ -n "$wanip" ]; then
 		printf '%s\n' "$wanip" > /tmp/campusauth/wanip
 		log_msg "Interface ${IFACE} switched to ${PROTO} and obtained IP ${wanip}"
 		exit 0

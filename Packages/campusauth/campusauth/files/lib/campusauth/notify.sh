@@ -51,7 +51,6 @@ if [ "$FORCE" != "1" ]; then
 			exit 0
 		fi
 	fi
-	printf '%s\n' "$NOW" > "$TS_FILE"
 fi
 
 HOST="$(uci -q get system.@system[0].hostname || echo CampusWRT)"
@@ -74,10 +73,10 @@ case "$channel" in
 		if [ -z "$token" ]; then
 			ERR_MSG="未填写 Server酱 SendKey"
 		else
-			HTTP_CODE="$(curl -s --proto '=http,https' --proto-redir '=http,https' -o /dev/null -w '%{http_code}' -m 8 \
+			HTTP_CODE="$(curl -s --proto '=https' --proto-redir '=https' -o /dev/null -w '%{http_code}' -m 8 \
 				--data-urlencode "title=${FULL_TITLE}" \
 				--data-urlencode "desp=${FULL_BODY}" \
-				-- "https://sctapi.ftqq.com/${token}.send" 2>/dev/null || true)"
+				-- "https://sctapi.ftqq.com/${token}.send" 2>/dev/null)" || HTTP_CODE=000
 		fi
 		;;
 	pushplus)
@@ -85,9 +84,9 @@ case "$channel" in
 			ERR_MSG="未填写 PushPlus Token"
 		else
 			PAYLOAD="{\"token\":\"$(ca_json_esc "$token")\",\"title\":\"${T_ESC}\",\"content\":\"${B_ESC}\",\"template\":\"txt\"}"
-			HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -s --proto '=http,https' --proto-redir '=http,https' -o /dev/null -w '%{http_code}' -m 8 \
+			HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -s --proto '=https' --proto-redir '=https' -o /dev/null -w '%{http_code}' -m 8 \
 				-H "Content-Type: application/json" --data-binary @- \
-				-- "https://www.pushplus.plus/send" 2>/dev/null || true)"
+				-- "https://www.pushplus.plus/send" 2>/dev/null)" || HTTP_CODE=000
 		fi
 		;;
 	feishu)
@@ -95,9 +94,9 @@ case "$channel" in
 			ERR_MSG="未填写或无效的飞书机器人 Webhook URL"
 		else
 			PAYLOAD="{\"msg_type\":\"text\",\"content\":{\"text\":\"${T_ESC}\\n${B_ESC}\"}}"
-			HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -s --proto '=http,https' --proto-redir '=http,https' -o /dev/null -w '%{http_code}' -m 8 \
+			HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -s --proto '=https' --proto-redir '=https' -o /dev/null -w '%{http_code}' -m 8 \
 				-H "Content-Type: application/json" --data-binary @- \
-				-- "$webhook_url" 2>/dev/null || true)"
+				-- "$webhook_url" 2>/dev/null)" || HTTP_CODE=000
 		fi
 		;;
 	dingtalk)
@@ -105,9 +104,9 @@ case "$channel" in
 			ERR_MSG="未填写或无效的钉钉机器人 Webhook URL"
 		else
 			PAYLOAD="{\"msgtype\":\"text\",\"text\":{\"content\":\"${T_ESC}\\n${B_ESC}\"}}"
-			HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -s --proto '=http,https' --proto-redir '=http,https' -o /dev/null -w '%{http_code}' -m 8 \
+			HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -s --proto '=https' --proto-redir '=https' -o /dev/null -w '%{http_code}' -m 8 \
 				-H "Content-Type: application/json" --data-binary @- \
-				-- "$webhook_url" 2>/dev/null || true)"
+				-- "$webhook_url" 2>/dev/null)" || HTTP_CODE=000
 		fi
 		;;
 	telegram)
@@ -115,9 +114,9 @@ case "$channel" in
 			ERR_MSG="未填写 Telegram Bot Token 或 Chat ID"
 		else
 			PAYLOAD="{\"chat_id\":\"$(ca_json_esc "$tg_chat_id")\",\"text\":\"${T_ESC}\\n${B_ESC}\"}"
-			HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -s --proto '=http,https' --proto-redir '=http,https' -o /dev/null -w '%{http_code}' -m 8 \
+			HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -s --proto '=https' --proto-redir '=https' -o /dev/null -w '%{http_code}' -m 8 \
 				-H "Content-Type: application/json" --data-binary @- \
-				-- "https://api.telegram.org/bot${token}/sendMessage" 2>/dev/null || true)"
+				-- "https://api.telegram.org/bot${token}/sendMessage" 2>/dev/null)" || HTTP_CODE=000
 		fi
 		;;
 	custom|*)
@@ -127,7 +126,7 @@ case "$channel" in
 			PAYLOAD="{\"event\":\"$(ca_json_esc "$EVENT")\",\"title\":\"${T_ESC}\",\"message\":\"${B_ESC}\"}"
 			HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -s --proto '=http,https' --proto-redir '=http,https' -o /dev/null -w '%{http_code}' -m 8 \
 				-H "Content-Type: application/json" --data-binary @- \
-				-- "$webhook_url" 2>/dev/null || true)"
+				-- "$webhook_url" 2>/dev/null)" || HTTP_CODE=000
 		fi
 		;;
 esac
@@ -141,6 +140,7 @@ fi
 
 case "$HTTP_CODE" in
 	2??)
+		[ "$FORCE" = 1 ] || date +%s > "$TS_FILE"
 		log_msg "SENT event=${EVENT} channel=${channel} HTTP=${HTTP_CODE} title=${FULL_TITLE}"
 		printf '{"ok":true,"channel":"%s","http_code":"%s"}\n' "$(ca_json_esc "$channel")" "$HTTP_CODE"
 		exit 0

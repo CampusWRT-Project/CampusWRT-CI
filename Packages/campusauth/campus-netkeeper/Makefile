@@ -32,14 +32,14 @@ define Build/Prepare
 endef
 
 define Build/Compile
-	$(TARGET_CC) $(TARGET_CFLAGS) -fPIC -shared \
+	$(TARGET_CC) $(TARGET_CFLAGS) -Wall -Wextra -fPIC -shared \
 		-I$(STAGING_DIR)/usr/include \
 		$(PKG_BUILD_DIR)/campus_netkeeper.c \
 		-o $(PKG_BUILD_DIR)/campus_netkeeper.so
-	$(TARGET_CC) $(TARGET_CFLAGS) -DSTANDALONE_CLI \
+	$(TARGET_CC) $(TARGET_CFLAGS) -Wall -Wextra -DSTANDALONE_CLI \
 		$(PKG_BUILD_DIR)/campus_netkeeper.c \
 		-o $(PKG_BUILD_DIR)/campus-nk-pin
-	$(TARGET_CC) $(TARGET_CFLAGS) \
+	$(TARGET_CC) $(TARGET_CFLAGS) -Wall -Wextra \
 		$(PKG_BUILD_DIR)/campus_srun.c \
 		-o $(PKG_BUILD_DIR)/campus-srun-sign
 endef

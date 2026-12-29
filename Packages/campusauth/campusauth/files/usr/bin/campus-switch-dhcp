@@ -8,7 +8,7 @@
 IFACE="${1:-wan}"
 TIMEOUT="${2:-25}"
 case "$IFACE" in
-	''|.|..|*[!A-Za-z0-9._-]*) IFACE="wan" ;;
+	''|*[!A-Za-z0-9_-]*) exit 1 ;;
 esac
 case "$TIMEOUT" in
 	''|*[!0-9]*) TIMEOUT="25" ;;
@@ -24,16 +24,16 @@ log_msg() {
 
 [ -x /lib/campusauth/portalrelay.sh ] && /lib/campusauth/portalrelay.sh stop >/dev/null 2>&1 || true
 
-uci set "network.${IFACE}.proto=dhcp"
-uci commit network
-ifup "$IFACE" >/dev/null 2>&1 || true
+uci set "network.${IFACE}.proto=dhcp" || exit 1
+uci commit network || exit 1
+ifup "$IFACE" >/dev/null 2>&1 || exit 1
 
 i=0
 while [ "$i" -lt "$TIMEOUT" ]; do
-	network_flush_cache
-	wanip=""
-	network_get_ipaddr wanip "$IFACE"
-	if [ -n "$wanip" ]; then
+	status="$(ubus call "network.interface.${IFACE}" status 2>/dev/null)" || status=''
+	proto="$(jsonfilter -s "$status" -e '@.proto')"
+	wanip="$(jsonfilter -s "$status" -e '@["ipv4-address"][0].address')"
+	if [ "$proto" = dhcp ] && [ -n "$wanip" ]; then
 		printf '%s\n' "$wanip" > /tmp/campusauth/wanip
 		log_msg "Interface ${IFACE} switched to DHCP and obtained IP ${wanip}"
 		exit 0

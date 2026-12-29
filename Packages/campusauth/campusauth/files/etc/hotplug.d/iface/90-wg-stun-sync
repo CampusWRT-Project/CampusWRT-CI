@@ -6,8 +6,11 @@
 [ "$(uci -q get wg_stun.main.enabled || echo 0)" = "1" ] || exit 0
 
 wg_iface="$(uci -q get wg_stun.main.iface || echo wg_admin)"
+pc_iface="$(uci -q get campusguard.dual.wan_pc_iface)"
+mb_iface="$(uci -q get campusguard.dual.wan_mb_iface)"
+[ -n "$INTERFACE" ] || exit 0
 case "$INTERFACE" in
-	"$wg_iface"|wan|wan_*|md_*)
+	"$wg_iface"|wan|wan_*|md_*|wan2|wwan|"$pc_iface"|"$mb_iface")
 		mkdir -p /var/lock
 		stamp="/tmp/wg-stun-sync.want"
 		printf '%s.%s\n' "$(date +%s)" "$$" > "$stamp"

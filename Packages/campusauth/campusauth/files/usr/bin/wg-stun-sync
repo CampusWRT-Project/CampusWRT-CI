@@ -125,33 +125,49 @@ CUR_EP="$(wg show "$IFACE" endpoints 2>/dev/null | awk -v p="$PUB" '$1==p {print
 # When we reach here, either --force was requested or the handshake is already stale (>= STALE_SECS).
 # Flush any stale UDP conntrack SNAT entry (e.g. pinned to an unauthenticated physical WAN during
 # network reload) and rebind ephemeral source port if listen_port is not explicitly pinned in UCI.
+CUR_LPORT="$(wg show "$IFACE" listen-port 2>/dev/null)" || CUR_LPORT=""
+STALE_EP="$CUR_EP"
+case "$STALE_EP" in ''|'(none)') STALE_EP="$NEW_EP" ;; esac
 ep_host=""
 ep_port=""
-case "$NEW_EP" in
+case "$STALE_EP" in
 	\[*\]:*)
-		ep_host="${NEW_EP#\[}"
+		ep_host="${STALE_EP#\[}"
 		ep_host="${ep_host%%\]:*}"
-		ep_port="${NEW_EP##*\]:}"
+		ep_port="${STALE_EP##*\]:}"
 		;;
 	*:*)
-		ep_host="${NEW_EP%%:*}"
-		ep_port="${NEW_EP##*:}"
+		ep_host="${STALE_EP%%:*}"
+		ep_port="${STALE_EP##*:}"
 		;;
 esac
 if command -v conntrack >/dev/null 2>&1 && [ -n "$ep_host" ] && [ -n "$ep_port" ]; then
-	case "$ep_host" in
-		*:*) conntrack -D -f ipv6 -p udp -d "$ep_host" --dport "$ep_port" >/dev/null 2>&1 || true ;;
-		*)   conntrack -D -p udp -d "$ep_host" --dport "$ep_port" >/dev/null 2>&1 || true ;;
+	set -- -D -p udp -d "$ep_host" --dport "$ep_port"
+	case "$ep_host" in *:*) set -- "$@" -f ipv6 ;; esac
+	case "$CUR_LPORT" in
+		''|0|*[!0-9]*) ;;
+		*) set -- "$@" --sport "$CUR_LPORT" ;;
 	esac
+	conntrack "$@" >/dev/null 2>&1 || true
 fi
 UCI_LPORT="$(uci -q get "network.${IFACE}.listen_port" || true)"
 if [ -z "$UCI_LPORT" ] || [ "$UCI_LPORT" = "0" ]; then
-	wg set "$IFACE" listen-port 0 2>/dev/null || true
+	allow_port_rebind="$(uci -q get wg_stun.main.allow_port_rebind || echo 0)"
+	peer_count=2
+	if peers="$(wg show "$IFACE" peers 2>/dev/null)"; then
+		peer_count="$(printf '%s\n' "$peers" | awk 'NF {n++} END {print n+0}')"
+	fi
+	if [ "$peer_count" -le 1 ] || [ "$allow_port_rebind" = 1 ]; then
+		wg set "$IFACE" listen-port 0 2>/dev/null || true
+	fi
 fi
 
-wg set "$IFACE" peer "$PUB" endpoint "$NEW_EP" persistent-keepalive "$KEEPALIVE"
+if ! wg set "$IFACE" peer "$PUB" endpoint "$NEW_EP" persistent-keepalive "$KEEPALIVE"; then
+	logger -t wg-stun-sync "ERROR: failed to update $IFACE peer endpoint to $NEW_EP"
+	exit 1
+fi
 if [ "$NEW_EP" != "$CUR_EP" ]; then
 	logger -t wg-stun-sync "updated $IFACE endpoint: ${CUR_EP:-none} -> $NEW_EP"
 else
-	logger -t wg-stun-sync "refreshed stale $IFACE path (conntrack/port reset) -> $NEW_EP"
+	logger -t wg-stun-sync "refreshed stale $IFACE path -> $NEW_EP"
 fi

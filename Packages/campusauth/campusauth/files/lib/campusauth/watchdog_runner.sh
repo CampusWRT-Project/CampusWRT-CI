@@ -10,6 +10,7 @@ ONCE=0
 
 ca_init_runtime
 LOG="/tmp/campusauth/watchdog.log"
+OUTAGE=/tmp/campusauth/watchdog.outage
 
 log_msg() {
 	printf '%s [watchdog] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG"
@@ -40,14 +41,18 @@ probe_online() {
 		else
 			probe_ua="$(uci -q get campusguard.main.pc_ua || echo 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36')"
 		fi
-		code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' -A "$probe_ua" -o /dev/null -w '%{http_code}' --max-time 4 -- "$check_url" 2>/dev/null || true)"
-		[ -n "$code" ] || code="000"
-		# Authoritative HTTP check: when check_url is configured, captive-portal 302 redirects
-		# or timeouts must NOT be masked by campus gateway ICMP ping permissiveness.
-		if [ "$code" = "204" ] || [ "$code" = "200" ]; then
-			return 0
-		fi
-		return 1
+		local body
+		body="$(mktemp /tmp/campusauth/probe.XXXXXX)" || return 1
+		code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' -A "$probe_ua" -o "$body" -w '%{http_code}' --max-filesize 4096 --max-time 4 -- "$check_url" 2>/dev/null)" || code=000
+		case "$check_url" in
+			*generate_204*) [ "$code" = 204 ] ;;
+			*msftconnecttest*) [ "$code" = 200 ] && [ "$(cat "$body")" = "Microsoft Connect Test" ] ;;
+			*msftncsi*) [ "$code" = 200 ] && [ "$(cat "$body")" = "Microsoft NCSI" ] ;;
+			*) [ "$code" = 204 ] ;;
+		esac
+		local rc=$?
+		rm -f "$body"
+		return "$rc"
 	fi
 	for host in $targets; do
 		if ping -c 1 -W 3 "$host" >/dev/null 2>&1; then
@@ -57,22 +62,33 @@ probe_online() {
 	return 1
 }
 
-trigger_recovery() {
+trigger_recovery() (
+	lock /tmp/campusauth/recovery.lock || exit 1
+	trap 'lock -u /tmp/campusauth/recovery.lock' EXIT
+	now="$(awk '{print int($1)}' /proc/uptime)" || exit 1
+	delay=30
+	if [ -s "$OUTAGE" ]; then
+		read -r next delay previous < "$OUTAGE" || exit 1
+		[ "$now" -ge "$next" ] || exit 0
+		delay=$((delay * 2))
+		[ "$delay" -le 600 ] || delay=600
+	fi
+	printf '%s %s %s\n' "$((now + delay))" "$delay" "$fail_cnt" > "$OUTAGE" || exit 1
 	log_msg "Connectivity lost (${fail_cnt}/${max_fail} failures) -> executing action=${action}"
 	[ -x /lib/campusauth/notify.sh ] && /lib/campusauth/notify.sh outage "校园网断线告警" "看门狗连续 ${fail_cnt} 次探测失败，已自动触发自愈动作：${action}" >/dev/null 2>&1 &
 	case "$action" in
 		reauth)
-			/etc/init.d/campusauth restart >/dev/null 2>&1 &
+			/etc/init.d/campusauth restart >/dev/null 2>&1
 			;;
 		ifup_reauth)
-			/usr/bin/campus-auto-ifup >/dev/null 2>&1 &
+			/usr/bin/campus-auto-ifup >/dev/null 2>&1
 			;;
 		reboot)
 			local up_s=9999
 			[ -r /proc/uptime ] && up_s="$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 9999)"
 			if [ "${up_s:-0}" -lt 600 ]; then
 				log_msg "Uptime ${up_s}s < 600s boot grace period; downgrading reboot to ifup_reauth to prevent reboot loop"
-				/usr/bin/campus-auto-ifup >/dev/null 2>&1 &
+				/usr/bin/campus-auto-ifup >/dev/null 2>&1
 			else
 				log_msg "Watchdog triggering scheduled reboot"
 				sleep 3
@@ -80,7 +96,7 @@ trigger_recovery() {
 			fi
 			;;
 	esac
-}
+)
 
 if [ "$ONCE" = "1" ]; then
 	if probe_online; then
@@ -96,6 +112,10 @@ log_msg "Watchdog started (targets='${targets}' check_url='${check_url}' interva
 fail_cnt=0
 while true; do
 	if probe_online; then
+		if [ -s "$OUTAGE" ]; then
+			read -r next delay previous < "$OUTAGE" && fail_cnt=$((fail_cnt + previous))
+			rm -f "$OUTAGE"
+		fi
 		if [ "$fail_cnt" -gt 0 ]; then
 			log_msg "Connectivity restored after ${fail_cnt} failed probes"
 			[ -x /lib/campusauth/notify.sh ] && /lib/campusauth/notify.sh recover "校园网已自动恢复" "看门狗在 ${fail_cnt} 次探测失败后确认外网已恢复连通。" >/dev/null 2>&1 &
@@ -105,7 +125,7 @@ while true; do
 		fail_cnt=$((fail_cnt + 1))
 		log_msg "Probe failed (${fail_cnt}/${max_fail})"
 		if [ "$fail_cnt" -ge "$max_fail" ]; then
-			trigger_recovery
+			trigger_recovery </dev/null >/dev/null 2>&1 &
 			fail_cnt=0
 			sleep 20
 		fi

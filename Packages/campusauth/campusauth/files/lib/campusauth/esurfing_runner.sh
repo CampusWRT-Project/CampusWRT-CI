@@ -41,13 +41,16 @@ ensure_guid() {
 extract_xml_tag() {
 	local tag="$1"
 	local file="$2"
-	sed -n "s:.*<${tag}>\([^<]*\)</${tag}>.*:\1:p" "$file" | head -n 1
+	tr -d '\r\n' < "$file" |
+		sed -n "s:.*<${tag}[[:space:]]*>[[:space:]]*\([^<]*\)</${tag}[[:space:]]*>.*:\1:p" |
+		sed "s/[[:space:]]*$//; s/&lt;/</g; s/&gt;/>/g; s/&quot;/\"/g; s/&apos;/'/g; s/&amp;/\\&/g"
 }
 
 config_load campusauth
 config_get profile esurfing profile "hubei_mac"
 config_get iface esurfing iface "wan"
 [ -n "$OVERRIDE_IFACE" ] && iface="$OVERRIDE_IFACE"
+case "$iface" in ''|*[!A-Za-z0-9_-]*) exit 1 ;; esac
 config_get username esurfing username ""
 config_get password esurfing password ""
 config_get probe_url esurfing probe_url "http://www.baidu.com/"
@@ -98,7 +101,10 @@ do_wispr_login() {
 	: > "$hdr"
 	: > "$body"
 	: > "$resp"
-	code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -D "$hdr" -o "$body" -w '%{http_code}' -A "$ua" --max-time 8 -- "$probe_url" 2>/dev/null || true)"
+	code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -D "$hdr" -o "$body" -w '%{http_code}' -A "$ua" --max-time 8 -- "$probe_url" 2>/dev/null)" || {
+		rm -f "$hdr" "$body" "$resp"
+		return 1
+	}
 	[ -n "$code" ] || code="000"
 
 	if [ "$code" = "204" ]; then
@@ -108,19 +114,20 @@ do_wispr_login() {
 	fi
 
 	local loc=""
-	if [ "$code" = "302" ] || [ "$code" = "301" ] || [ "$code" = "307" ]; then
-		loc="$(grep -i '^Location:' "$hdr" | head -n 1 | sed 's/^[Ll]ocation:[[:space:]]*//; s/\r$//')"
-	fi
+	case "$code" in
+		301|302|303|307|308)
+			loc="$(grep -i '^Location:' "$hdr" | head -n 1 | sed 's/^[^:]*:[[:space:]]*//; s/\r$//')"
+			;;
+	esac
 
 	# Fetch portal XML if redirected
 	if [ -n "$loc" ] && ca_valid_http_url "$loc"; then
 		log_msg "Portal redirect detected (${code})"
 		: > "$body"
-		if [ -n "$wan_dev" ]; then
-			curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -L --max-redirs 3 -o "$body" -A "$ua" --max-time 8 -- "$loc" 2>/dev/null || true
-		else
-			curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -L --max-redirs 3 -o "$body" -A "$ua" --max-time 8 -- "$loc" 2>/dev/null || true
-		fi
+		curl -4 -fs --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -L --max-redirs 3 -o "$body" -A "$ua" --max-time 8 -- "$loc" 2>/dev/null || {
+			rm -f "$hdr" "$body" "$resp"
+			return 1
+		}
 	fi
 
 	local login_url
@@ -160,13 +167,11 @@ do_wispr_login() {
 			enc(ENVIRON["_u"]), enc(ENVIRON["_p"]), enc(ENVIRON["_s"]), enc(ENVIRON["_g"])
 	}')"
 	: > "$resp"
-	if [ -n "$wan_dev" ]; then
-		printf '%s' "$post_body" | curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -o "$resp" -A "$ua" --max-time 10 \
-			--data-binary @- -- "$login_url" 2>/dev/null || true
-	else
-		printf '%s' "$post_body" | curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -o "$resp" -A "$ua" --max-time 10 \
-			--data-binary @- -- "$login_url" 2>/dev/null || true
-	fi
+	printf '%s' "$post_body" | curl -4 -fs --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -o "$resp" -A "$ua" --max-time 10 \
+		--data-binary @- -- "$login_url" 2>/dev/null || {
+		rm -f "$hdr" "$body" "$resp"
+		return 1
+	}
 	post_body=""
 
 	local rcode rmsg logoff_url ok=1
@@ -196,8 +201,9 @@ park_procd_daemon() {
 if [ "$profile" = "yunnan_pppoe" ]; then
 	prefixed_user="!^B6EA${username}"
 	if [ "$(uci -q get "network.${iface}.proto")" != "pppoe" ] || \
-	   [ "$(uci -q get "network.${iface}.username")" != "$prefixed_user" ]; then
-		ESURFING_PASS="$password" /usr/bin/campus-switch-pppoe "$iface" "$prefixed_user" "" "pppoe" 20 || true
+	   [ "$(uci -q get "network.${iface}.username")" != "$prefixed_user" ] || \
+	   [ "$(uci -q get "network.${iface}.password")" != "$password" ]; then
+		ESURFING_PASS="$password" /usr/bin/campus-switch-pppoe "$iface" "$prefixed_user" "" "pppoe" 20 || exit 1
 		log_msg "Applied Yunnan ESurfing PPPoE prefix (!^B6EA) to ${iface}"
 	fi
 	park_procd_daemon
@@ -206,11 +212,28 @@ fi
 # Handle Yunnan DHCP -> WISPr Auth -> PPPoE switch flow (switch_dhcp + switch_pppoe equivalent)
 if [ "$profile" = "yunnan_dhcp_pppoe" ]; then
 	log_msg "Starting Yunnan DHCP->Auth->PPPoE flow on ${iface}"
-	/usr/bin/campus-switch-dhcp "$iface" 20 || true
+	uci -q get "network.${iface}" >/dev/null || exit 1
+	restore_batch="$(
+		for key in proto username password; do
+			if value="$(uci -q get "network.${iface}.${key}")"; then
+				printf 'set network.%s.%s=%s\n' "$iface" "$key" "$(ca_uci_sq "$value")"
+			else
+				printf 'delete network.%s.%s\n' "$iface" "$key"
+			fi
+		done
+	)" || exit 1
 	profile="yunnan_web"
-	do_wispr_login || true
 	prefixed_user="!^B6EA${username}"
-	ESURFING_PASS="$password" /usr/bin/campus-switch-pppoe "$iface" "$prefixed_user" "" "pppoe" 25 || true
+	if /usr/bin/campus-switch-dhcp "$iface" 20 &&
+	   do_wispr_login &&
+	   ESURFING_PASS="$password" /usr/bin/campus-switch-pppoe "$iface" "$prefixed_user" "" "pppoe" 25; then
+		unset restore_batch
+	else
+		log_msg "Yunnan flow failed; restoring ${iface}"
+		printf '%s\n' "$restore_batch" | uci -q batch &&
+			uci commit network && ifup "$iface" || log_msg "ERROR: rollback failed for ${iface}"
+		exit 1
+	fi
 	park_procd_daemon
 fi
 

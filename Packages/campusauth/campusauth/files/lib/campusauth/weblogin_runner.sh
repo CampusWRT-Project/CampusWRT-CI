@@ -50,6 +50,14 @@ config_get srun_ac_id weblogin srun_ac_id "1"
 config_get post_data weblogin post_data ""
 config_get ua weblogin user_agent "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
 config_get extra_headers weblogin extra_headers ""
+case "$extra_headers" in
+	*"$(printf '\r')"*|*'
+'*) log_msg "ERROR: extra_headers contains a line break"; exit 1 ;;
+esac
+WL_TMP="$(mktemp -d /tmp/campusauth/wl.XXXXXX)" || exit 1
+trap 'rm -rf "$WL_TMP"' EXIT
+sleep_pid=""
+trap '[ -z "$sleep_pid" ] || kill "$sleep_pid" 2>/dev/null; exit 0' INT TERM
 config_get check_url weblogin check_url "http://connect.rom.miui.com/generate_204"
 config_get interval weblogin check_interval "60"
 config_get custom_script weblogin custom_script "/etc/campusauth/weblogin-custom.sh"
@@ -235,7 +243,7 @@ do_srun4k_login() {
 		return 1
 	fi
 
-	local ts u_enc chal_file="/tmp/campusauth/${TAG}_srun_chal.txt"
+	local ts u_enc chal_file="$WL_TMP/chal"
 	ts="$(date +%s)"
 	u_enc="$(url_encode "$username")"
 
@@ -288,9 +296,9 @@ do_login() {
 		return 1
 	fi
 
-	local hdr="/tmp/campusauth/${TAG}_hdr.txt"
-	local pbody="/tmp/campusauth/${TAG}_probe.txt"
-	local resp="/tmp/campusauth/${TAG}_resp.txt"
+	local hdr="$WL_TMP/hdr"
+	local pbody="$WL_TMP/pbody"
+	local resp="$WL_TMP/resp"
 
 	# Bind probe strictly to this WAN interface so dual-WAN (Wired + Campus Wi-Fi) checks each link independently
 	local code
@@ -327,10 +335,12 @@ do_login() {
 		return 0
 	fi
 
-	# Capture Captive Portal 302 Location or JS href redirect for {{REDIRECT_URL}} / {{QUERY}}
-	if [ "$code" = "301" ] || [ "$code" = "302" ] || [ "$code" = "303" ] || [ "$code" = "307" ]; then
-		REDIRECT_URL="$(grep -i '^Location:' "$hdr" | head -n 1 | sed 's/^[Ll]ocation:[[:space:]]*//; s/\r$//')"
-	fi
+	# Capture portal Location or JS redirect for {{REDIRECT_URL}} / {{QUERY}}
+	case "$code" in
+		301|302|303|307|308)
+			REDIRECT_URL="$(grep -i '^Location:' "$hdr" | head -n 1 | sed 's/^[^:]*:[[:space:]]*//; s/\r$//')"
+			;;
+	esac
 	if [ -z "$REDIRECT_URL" ] && [ -s "$pbody" ]; then
 		REDIRECT_URL="$(sed -n "s/.*location\.href[[:space:]]*=[[:space:]]*['\"]\([^'\"]*\)['\"].*/\1/p" "$pbody" | head -n 1)"
 	fi
@@ -453,5 +463,8 @@ while true; do
 	if ! do_login; then
 		[ -x /lib/campusauth/notify.sh ] && /lib/campusauth/notify.sh auth_fail "网页认证失败 (${iface})" "WebLogin (${preset}) 在接口 ${iface} 登录失败，请检查账号密码、校园网余额或日志。" >/dev/null 2>&1 &
 	fi
-	sleep "$interval"
+	sleep "$interval" &
+	sleep_pid=$!
+	wait "$sleep_pid"
+	sleep_pid=""
 done

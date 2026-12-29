@@ -31,16 +31,17 @@ escape_ppp_secret() {
 	printf '%s\n' "$1" | tr -d '\r\n' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
 }
 
-sync_pppoe_server_conf() {
+sync_pppoe_server_conf() (
+	umask 077
+	tmp="$(mktemp -d /tmp/campusauth/ppp.XXXXXX)" || exit 1
+	trap 'rm -rf "$tmp"' EXIT
 	local dns1="$1" dns2="$2" user="$3" pass="$4"
 	ca_valid_ipv4 "$dns1" || dns1="223.5.5.5"
 	ca_valid_ipv4 "$dns2" || dns2="119.29.29.29"
 	local auth_opt="noauth"
 	[ -n "$user" ] && auth_opt="require-pap"
 	local opts="/etc/ppp/pppoe-server-options"
-	(
-		umask 077
-		cat > "$opts" <<EOF
+	cat > "$tmp/options" <<EOF || exit 1
 ${auth_opt}
 lcp-echo-interval 10
 lcp-echo-failure 2
@@ -54,24 +55,22 @@ noktune
 netmask 255.255.255.255
 logfile /tmp/campusauth/pppoe-server.log
 EOF
-	)
+	cmp -s "$tmp/options" "$opts" || mv -f "$tmp/options" "$opts" || exit 1
 
 	for sec in /etc/ppp/pap-secrets /etc/ppp/chap-secrets; do
-		(
-			umask 077
-			[ -f "$sec" ] || : > "$sec"
-			grep -v '# campusauth-pppoesrv' "$sec" > "${sec}.tmp" 2>/dev/null || : > "${sec}.tmp"
-			if [ -n "$user" ]; then
-				local u_esc p_esc
-				u_esc="$(escape_ppp_secret "$user")"
-				p_esc="$(escape_ppp_secret "$pass")"
-				printf '"%s" * "%s" * # campusauth-pppoesrv\n' "$u_esc" "$p_esc" >> "${sec}.tmp"
-			fi
-			chmod 600 "${sec}.tmp"
-			mv -f "${sec}.tmp" "$sec"
-		)
+		: > "$tmp/secrets" || exit 1
+		if [ -f "$sec" ]; then
+			sed '/# campusauth-pppoesrv/d' "$sec" > "$tmp/secrets" || exit 1
+		fi
+		if [ -n "$user" ]; then
+			local u_esc p_esc
+			u_esc="$(escape_ppp_secret "$user")"
+			p_esc="$(escape_ppp_secret "$pass")"
+			printf '"%s" * "%s" * # campusauth-pppoesrv\n' "$u_esc" "$p_esc" >> "$tmp/secrets" || exit 1
+		fi
+		cmp -s "$tmp/secrets" "$sec" || mv -f "$tmp/secrets" "$sec" || exit 1
 	done
-}
+)
 
 resolve_ifname() {
 	local val="$1" dev=""
@@ -100,7 +99,7 @@ case "$MODE" in
 		ca_valid_ipv4 "$dns1" || dns1="223.5.5.5"
 		ca_valid_ipv4 "$dns2" || dns2="119.29.29.29"
 		case "$max_sess" in ''|*[!0-9]*) max_sess=32 ;; esac
-		sync_pppoe_server_conf "$dns1" "$dns2" "$pap_user" "$pap_pass"
+		sync_pppoe_server_conf "$dns1" "$dns2" "$pap_user" "$pap_pass" || exit 1
 		ensure_ppp_in_lan_zone
 		[ -x /etc/init.d/campusguard ] && /etc/init.d/campusguard reload >/dev/null 2>&1 &
 		ca_start_log_trimmer "/tmp/campusauth/pppoe-server.log"

@@ -40,6 +40,8 @@ endef
 define Package/campusauth/install
 	$(INSTALL_DIR) $(1)/etc/config $(1)/etc/init.d $(1)/etc/uci-defaults $(1)/etc/hotplug.d/iface $(1)/etc/campusauth $(1)/etc/mentohust
 	$(INSTALL_DIR) $(1)/lib/campusauth $(1)/usr/bin
+	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
+	$(INSTALL_DATA) ./files/lib/upgrade/keep.d/campusauth $(1)/lib/upgrade/keep.d/campusauth
 
 	$(INSTALL_CONF) ./files/etc/config/campusauth $(1)/etc/config/campusauth
 	$(INSTALL_CONF) ./files/etc/config/multidial $(1)/etc/config/multidial

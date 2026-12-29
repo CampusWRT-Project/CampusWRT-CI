@@ -253,6 +253,7 @@ int main(int argc, char **argv) {
 	char info[3072];
 	memcpy(info, "{SRBX1}", 7);
 	srun_base64(xbuf, xlen, info + 7);
+	secure_zero(xbuf, sizeof(xbuf));
 
 	char hmd5[33];
 	/* Srun JS md5(password, token) => RFC 2104 HMAC-MD5(key=token, msg=password) */

@@ -11,17 +11,23 @@ log_msg() {
 }
 
 log_msg "Stopping campusauth dialers and bringing down WAN interfaces"
-/etc/init.d/campusauth stop >/dev/null 2>&1 || true
+failed=0
+/etc/init.d/campusauth stop >/dev/null 2>&1 || failed=1
 
-for iface in wan_mb wan2 wwan wan; do
+seen=""
+for iface in wan_mb wan2 wwan wan "$(uci -q get campusguard.dual.wan_pc_iface)" "$(uci -q get campusguard.dual.wan_mb_iface)"; do
+	case "$iface" in ''|*[!A-Za-z0-9_-]*) continue ;; esac
+	case " $seen " in *" $iface "*) continue ;; esac
+	seen="$seen $iface"
 	if uci -q get "network.${iface}" >/dev/null 2>&1; then
-		ifdown "$iface" >/dev/null 2>&1 || true
+		ifdown "$iface" >/dev/null 2>&1 || failed=1
 	fi
 done
-if [ "$(uci -q get multidial.main.enabled 2>/dev/null)" = "1" ] && [ -x /usr/bin/multidial-ctl ]; then
-	/usr/bin/multidial-ctl stop >/dev/null 2>&1 || true
+if [ "$(uci -q get multidial.main.enabled 2>/dev/null)" = "1" ]; then
+	/usr/bin/multidial-ctl stop >/dev/null 2>&1 || failed=1
 fi
-rm -f /tmp/campusauth/multidial.booted
+rm -f /tmp/campusauth/multidial.booted || failed=1
+[ "$failed" = 0 ] || { log_msg "WAN disconnect failed"; exit 1; }
 
 log_msg "Completed scheduled/manual WAN disconnect"
 exit 0

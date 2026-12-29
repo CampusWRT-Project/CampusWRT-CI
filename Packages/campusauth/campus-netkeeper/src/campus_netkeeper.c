@@ -246,29 +246,25 @@ static int nk_read_passfile(char *out, size_t out_sz) {
 
 static int nk_fill_credentials(char *u, char *p, const char *proto_tag) {
 	const char *base_user = (opt_rawuser[0] != '\0') ? opt_rawuser : (u && u[0] ? u : user);
-	const char *radius = opt_radius;
-	char prefix1 = '\n';
-	int mode = 0;
-
-	if (!radius[0]) {
-		const nk_profile_t *prof = nk_find_profile(opt_province);
-		if (prof) {
-			radius = prof->radius;
-			prefix1 = prof->prefix1;
-			mode = prof->mode;
-		} else {
-			error("campus_netkeeper: unknown province");
-			return -1;
-		}
+	const nk_profile_t *prof = nk_find_profile(opt_province);
+	if (!prof && !opt_radius[0]) {
+		error("campus_netkeeper: unknown province");
+		return -1;
 	}
+	const char *radius = prof ? prof->radius : "";
+	char prefix1 = prof ? prof->prefix1 : '\n';
+	int mode = prof ? prof->mode : 0;
+	if (opt_radius[0])
+		radius = opt_radius;
 	if (opt_prefix[0] != '\0')
 		prefix1 = opt_prefix[0];
 
 	char pin[MAXNAMELEN] = {0};
+	int result = -1;
 	nk_generate_pin(base_user, radius, prefix1, mode, time(NULL), pin, sizeof(pin));
 	if (pin[0] == '\0') {
 		error("campus_netkeeper: raw username too long for PIN buffer");
-		return -1;
+		goto cleanup;
 	}
 
 	if (u) {
@@ -290,12 +286,16 @@ static int nk_fill_credentials(char *u, char *p, const char *proto_tag) {
 		} else if (!nk_read_passfile(p, MAXSECRETLEN)) {
 			p[0] = '\0';
 			error("campus_netkeeper: missing or unreadable password");
-			return -1;
+			goto cleanup;
 		}
 	}
 
 	info("campus_netkeeper: generated %s PIN for province=%s (len=%zu)", proto_tag, opt_province, strlen(pin));
-	return 0;
+	result = 0;
+cleanup:
+	for (size_t i = 0; i < sizeof(pin); i++)
+		((volatile char *)pin)[i] = 0;
+	return result;
 }
 
 /* pppd PAP hook contract: return 1 on success */
