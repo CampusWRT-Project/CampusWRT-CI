@@ -21,7 +21,7 @@ FIX() {
 	fi
 }
 
-# 1. UARF (NeolnaX/ua2f-rs) & CampusQoS (NeolnaX/campus-qos):
+# 1. UARF (CampusWRT-Project/ua2f-rs) & CampusQoS (CampusWRT-Project/campus-qos):
 #    - Upper conntrack/SO_MARK routing bits (0xf0000000) & media mark (0x01000000) are preserved natively.
 #    - Both eBPF TCX programs return TCX_NEXT (-1) so they coexist cleanly on br-lan without IFB/eqos patches.
 

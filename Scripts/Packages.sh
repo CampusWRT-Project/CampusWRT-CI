@@ -139,14 +139,14 @@ UPDATE_PACKAGE() {
 	fi
 }
 
-# 1. Core Anti-Detection Engine: UARF (NeolnaX/ua2f-rs: Rust NFQUEUE HTTP DFA + Aya eBPF + DPI Desync)
-UPDATE_PACKAGE "uarf" "NeolnaX/ua2f-rs" "main" "" "$(LOOKUP_LOCK_COMMIT "NeolnaX/ua2f-rs" "main")"
+# 1. Core Anti-Detection Engine: UARF (CampusWRT-Project/ua2f-rs: Rust NFQUEUE HTTP DFA + Aya eBPF + DPI Desync)
+UPDATE_PACKAGE "uarf" "CampusWRT-Project/ua2f-rs" "main" "" "$(LOOKUP_LOCK_COMMIT "CampusWRT-Project/ua2f-rs" "main")"
 
-# 1b. Rust + Aya eBPF clsact QoS & Gaming Accelerator (NeolnaX/campus-qos)
-UPDATE_PACKAGE "campus-qos" "NeolnaX/campus-qos" "main" "" "$(LOOKUP_LOCK_COMMIT "NeolnaX/campus-qos" "main")"
+# 1b. Rust + Aya eBPF clsact QoS & Gaming Accelerator (CampusWRT-Project/campus-qos)
+UPDATE_PACKAGE "campus-qos" "CampusWRT-Project/campus-qos" "main" "" "$(LOOKUP_LOCK_COMMIT "CampusWRT-Project/campus-qos" "main")"
 
-# 1c. Rust + Aya eBPF Multi-WAN Policy Router (NeolnaX/campus-mwan)
-UPDATE_PACKAGE "campus-mwan" "NeolnaX/campus-mwan" "main" "" "$(LOOKUP_LOCK_COMMIT "NeolnaX/campus-mwan" "main")"
+# 1c. Rust + Aya eBPF Multi-WAN Policy Router (CampusWRT-Project/campus-mwan)
+UPDATE_PACKAGE "campus-mwan" "CampusWRT-Project/campus-mwan" "main" "" "$(LOOKUP_LOCK_COMMIT "CampusWRT-Project/campus-mwan" "main")"
 
 # 2. VIKINGYFY curated packages (miniupnpd / luci-app-upnp; sing-box / luci-app-homeproxy pruned)
 UPDATE_PACKAGE "viking" "VIKINGYFY/packages" "main" "" "$(LOOKUP_LOCK_COMMIT "VIKINGYFY/packages" "main")" "axonhub gecoosac miniupnpd sing-box luci-app-homeproxy luci-app-upnp luci-app-wolultra"

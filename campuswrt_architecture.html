@@ -1236,7 +1236,7 @@
 
   <footer>
     <span>CampusWRT-CI · 架构梳理视图（纯离线单文件 HTML，无外部依赖）</span>
-    <span>代码仓：NeolnaX/CampusWRT-CI · 核心栈：Linux 6.18 / nftables / Rust uarf-core / Aya eBPF</span>
+    <span>代码仓：CampusWRT-Project/CampusWRT-CI · 核心栈：Linux 6.18 / nftables / Rust uarf-core / Aya eBPF</span>
   </footer>
 </div>
 
@@ -1364,7 +1364,7 @@ const MODULES = {
       "TCP SYN Window=65535 归一化，统一多设备初始窗口特征",
       "当仅启用 eBPF L3 且关闭 UA/Desync 时，自动跳过 NFQUEUE 实现纯核内线速转发"
     ],
-    files: ["NeolnaX/ua2f-rs (uarf-ebpf)", "Scripts/Handles.sh"]
+    files: ["CampusWRT-Project/ua2f-rs (uarf-ebpf)", "Scripts/Handles.sh"]
   },
   "uarf-engine": {
     layer: "L3 · 核心数据面引擎",
@@ -1376,7 +1376,7 @@ const MODULES = {
       "编译期注入 ct_mark 高4位保留补丁，与双终端策略路由完全兼容",
       "利用 ct_mark 状态码 43/44/45 将非 HTTP 流与长连接卸载回内核，大幅降低 CPU 占用"
     ],
-    files: ["NeolnaX/ua2f-rs (uarf-core)", "Scripts/Handles.sh"]
+    files: ["CampusWRT-Project/ua2f-rs (uarf-core)", "Scripts/Handles.sh"]
   },
   "nft-engine": {
     layer: "L3 · 核心数据面引擎",

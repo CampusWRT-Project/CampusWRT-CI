@@ -329,7 +329,7 @@ start_service() {
 	# 5.5 IPv6 LAN RA/DHCPv6 & ULA NAT66 leak guard
 	cg_apply_ipv6_policy "$ipv6_guard" "$ipv6_nat66" "$wan_pc_iface"
 
-	# 6. Launch UARF (NeolnaX/ua2f-rs: Rust NFQUEUE Streaming HTTP DFA + Aya eBPF TCX + DPI Desync)
+	# 6. Launch UARF (CampusWRT-Project/ua2f-rs: Rust NFQUEUE Streaming HTTP DFA + Aya eBPF TCX + DPI Desync)
 	# Only clean up inactive mode's stale stats file so live dashboard never flashes offline on reload.
 	mkdir -p /tmp/campusguard
 	local clear_ecn="0"

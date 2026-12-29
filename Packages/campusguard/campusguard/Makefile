@@ -20,7 +20,7 @@ endef
 
 define Package/campusguard/description
   Cross-architecture (x86_64 & ARM) campus network anti-detection orchestrator.
-  Provides clean-room nftables rules, UARF (NeolnaX/ua2f-rs) Rust NFQUEUE + Aya eBPF TCX
+  Provides clean-room nftables rules, UARF (CampusWRT-Project/ua2f-rs) Rust NFQUEUE + Aya eBPF TCX
   L3/L7 orchestration & DPI desync, DHCP client fingerprint spoofing, dual-terminal
   (PC+Mobile) policy routing with automatic VM dual-vNIC / ARM macvlan topology
   adaptation, DNS/NTP hijack, QUIC/IPv6 leak prevention, and live WAN verification.

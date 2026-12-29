@@ -14,7 +14,7 @@ config main 'main'
 	option icmp_filter '1'
 	# Strict mode: drop LAN ICMP echo-request with TTL < 70 (prevents mobile/Linux ping leak in PC disguise)
 	option icmp_drop_low_ttl '0'
-	# L7 UA Rewriting & DPI Desync (via UARF: NeolnaX/ua2f-rs)
+	# L7 UA Rewriting & DPI Desync (via UARF: CampusWRT-Project/ua2f-rs)
 	option ua_enabled '1'
 	# UA Mode: custom (use pc_ua/mb_ua templates) | f_fill (zero-fingerprint equal-length 'F' fill)
 	option ua_mode 'custom'
