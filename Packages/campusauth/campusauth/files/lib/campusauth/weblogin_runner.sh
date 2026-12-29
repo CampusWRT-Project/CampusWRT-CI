@@ -240,6 +240,7 @@ do_srun4k_login() {
 
 	local chal_url="${origin}/cgi-bin/get_challenge?callback=jQuery1124001&username=${u_enc}&ip=${WAN_IP}&_=${ts}000"
 	ca_valid_http_url "$origin" || { log_msg "ERROR: invalid Srun origin"; return 1; }
+	: > "$chal_file"
 	curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 8 -A "$ua" -o "$chal_file" -- "$chal_url" 2>/dev/null || return 1
 
 	local token srv_ip
@@ -262,6 +263,7 @@ do_srun4k_login() {
 	info_enc="$(url_encode "$info")"
 
 	local portal_url="${origin}/cgi-bin/srun_portal?callback=jQuery1124001&action=login&username=${u_enc}&password=%7BMD5%7D${hmd5}&os=${os_name}&name=${dev_name}&double_stack=0&chksum=${chksum}&info=${info_enc}&ac_id=${ac_id}&ip=${srv_ip}&n=200&type=1&_=${ts}001"
+	: > "$resp_file"
 	curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" -o "$resp_file" -- "$portal_url" 2>/dev/null || return 1
 	log_msg "Srun 4K ({SRBX1}) response (ac_id=${ac_id}, ip=${srv_ip}): $(head -c 180 "$resp_file" | tr '\r\n' ' ')"
 	grep -qiE '"error"[[:space:]]*:[[:space:]]*"ok"|"res"[[:space:]]*:[[:space:]]*"ok"|login_ok|suc_msg' "$resp_file"
@@ -292,8 +294,19 @@ do_login() {
 	# Bind probe strictly to this WAN interface so dual-WAN (Wired + Campus Wi-Fi) checks each link independently
 	local code
 	ca_valid_http_url "$check_url" || { log_msg "ERROR: invalid check_url"; return 1; }
+	: > "$hdr"
+	: > "$pbody"
+	: > "$resp"
 	code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -D "$hdr" -o "$pbody" -w '%{http_code}' -A "$ua" --max-time 5 -- "$check_url" 2>/dev/null || true)"
 	[ -n "$code" ] || code="000"
+	if [ "$code" = "000" ] && [ "$ONCE" != "1" ]; then
+		# Confirm transient timeout once before triggering portal re-login to avoid false alarms on brief link jitter
+		sleep 2
+		: > "$hdr"
+		: > "$pbody"
+		code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -D "$hdr" -o "$pbody" -w '%{http_code}' -A "$ua" --max-time 5 -- "$check_url" 2>/dev/null || true)"
+		[ -n "$code" ] || code="000"
+	fi
 	if [ "$code" = "204" ] && [ "$ONCE" != "1" ]; then
 		return 0
 	fi

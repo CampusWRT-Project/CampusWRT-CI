@@ -90,6 +90,9 @@ do_wispr_login() {
 	network_get_device wan_dev "$iface"
 	ca_valid_http_url "$probe_url" || { log_msg "ERROR: invalid probe_url"; return 1; }
 	local code
+	: > "$hdr"
+	: > "$body"
+	: > "$resp"
 	if [ -n "$wan_dev" ]; then
 		code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -D "$hdr" -o "$body" -w '%{http_code}' -A "$ua" --max-time 8 -- "$probe_url" 2>/dev/null || true)"
 	else
@@ -111,10 +114,11 @@ do_wispr_login() {
 	# Fetch portal XML if redirected
 	if [ -n "$loc" ] && ca_valid_http_url "$loc"; then
 		log_msg "Portal redirect detected (${code}) -> ${loc}"
+		: > "$body"
 		if [ -n "$wan_dev" ]; then
-			curl -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -L --max-redirs 3 -o "$body" -A "$ua" --max-time 8 -- "$loc" 2>/dev/null || true
+			curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -L --max-redirs 3 -o "$body" -A "$ua" --max-time 8 -- "$loc" 2>/dev/null || true
 		else
-			curl -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -L --max-redirs 3 -o "$body" -A "$ua" --max-time 8 -- "$loc" 2>/dev/null || true
+			curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -L --max-redirs 3 -o "$body" -A "$ua" --max-time 8 -- "$loc" 2>/dev/null || true
 		fi
 	fi
 
@@ -154,11 +158,12 @@ do_wispr_login() {
 		printf "UserName=%s&Password=%s&button=Login&FNAME=0&OriginatingServer=%s&nkcguid=%s",
 			enc(ENVIRON["_u"]), enc(ENVIRON["_p"]), enc(ENVIRON["_s"]), enc(ENVIRON["_g"])
 	}')"
+	: > "$resp"
 	if [ -n "$wan_dev" ]; then
-		printf '%s' "$post_body" | curl -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -o "$resp" -A "$ua" --max-time 10 \
+		printf '%s' "$post_body" | curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -o "$resp" -A "$ua" --max-time 10 \
 			--data-binary @- -- "$login_url" 2>/dev/null || true
 	else
-		printf '%s' "$post_body" | curl -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -o "$resp" -A "$ua" --max-time 10 \
+		printf '%s' "$post_body" | curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -o "$resp" -A "$ua" --max-time 10 \
 			--data-binary @- -- "$login_url" 2>/dev/null || true
 	fi
 	post_body=""

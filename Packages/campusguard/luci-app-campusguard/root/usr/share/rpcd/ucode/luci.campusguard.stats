@@ -226,10 +226,14 @@ function empty_uarf() {
 function merge_uarf(list, leases) {
 	const acc = empty_uarf();
 	const sample_map = {};
+	const now = time();
 
 	for (let entry in list) {
 		const inst = entry.data;
 		if (!inst)
+			continue;
+		const age = now - (+(inst.ts ?? 0));
+		if (age < -5 || age >= 15)
 			continue;
 		acc.running = true;
 		if ((inst.ts ?? 0) > acc.ts) acc.ts = inst.ts;
@@ -238,6 +242,7 @@ function merge_uarf(list, leases) {
 		acc.active_sessions += +(inst.active_sessions ?? 0);
 		acc.ua_mode = inst.ua_mode ?? acc.ua_mode;
 		if (!acc.pid && inst.pid) acc.pid = inst.pid;
+		if (!acc.queue_start && inst.queue_start) acc.queue_start = +(inst.queue_start);
 
 		for (let k in keys(acc.nfq))
 			acc.nfq[k] += +(inst.nfq?.[k] ?? 0);
