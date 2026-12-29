@@ -269,6 +269,111 @@ PYEOF
 	chmod +x "$ES_DIR/esurfingclient/files/etc/init.d/esurfingclient"
 fi
 
+# 2c. Patch luci-theme-maofan (maofan-data) WAN counter aggregation so multi-dial macvlan/VLAN
+#     upper interfaces (e.g. mdw1/mdm2 over wan) do not double-count total WAN throughput and
+#     daily traffic alongside their underlying physical parent interface.
+MAOFAN_WAN_UC="$PACKAGE_PATH/luci-theme-maofan/packages/maofan-data/root/usr/share/maofan/wan.uc"
+if [ -f "$MAOFAN_WAN_UC" ]; then
+	echo "=== Patching maofan-data wan.uc for macvlan parent/child counter deduplication ==="
+	python3 - "$MAOFAN_WAN_UC" <<'PYEOF'
+import os
+import re
+import sys
+
+p = sys.argv[1]
+with open(p, "r", encoding="utf-8") as f:
+    s = f.read().replace("\r\n", "\n")
+
+if "collect_shadowed_lower_devs" in s:
+    print("maofan wan.uc already patched")
+    sys.exit(0)
+
+helper = """function collect_shadowed_lower_devs(wans) {
+\tlet shadowed_by = {};
+\tlet mark = (ldev, owner) => {
+\t\tif (!shadowed_by[ldev])
+\t\t\tshadowed_by[ldev] = owner;
+\t\telse if (shadowed_by[ldev] != owner)
+\t\t\tshadowed_by[ldev] = '*';
+\t};
+\tlet visit = (dev, owner, depth) => {
+\t\tif (depth > 3 || type(dev) != 'string' || !match(dev, /^[A-Za-z0-9_.:-]{1,32}$/))
+\t\t\treturn;
+\t\tfor (let lp in (fs.glob('/sys/class/net/' + dev + '/lower_*') ?? [])) {
+\t\t\tlet base = split(lp, '/')[5];
+\t\t\tif (type(base) == 'string' && substr(base, 0, 6) == 'lower_') {
+\t\t\t\tlet ldev = substr(base, 6);
+\t\t\t\tif (length(ldev) && ldev != dev) {
+\t\t\t\t\tlet prev = shadowed_by[ldev];
+\t\t\t\t\tmark(ldev, owner);
+\t\t\t\t\tif (prev != shadowed_by[ldev])
+\t\t\t\t\t\tvisit(ldev, owner, depth + 1);
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t};
+\tfor (let w in (wans ?? [])) {
+\t\tif (!w?.up)
+\t\t\tcontinue;
+\t\tlet owner = w.name ?? w.device ?? '';
+\t\tif (type(w.device) == 'string' && length(w.device))
+\t\t\tvisit(w.device, owner, 0);
+\t\tlet l2 = w.status?.device;
+\t\tif (type(l2) == 'string' && length(l2) && l2 != w.device)
+\t\t\tvisit(l2, owner, 0);
+\t}
+\treturn shadowed_by;
+}
+
+"""
+
+# (a) Inject helper right before read_wan_device_counters and compute shadowed_by inside it
+anchor_fn = "function read_wan_device_counters(wan_info) {\n\tlet wans = wan_info?.wans ?? [];\n"
+assert anchor_fn in s, "read_wan_device_counters anchor not found"
+s = s.replace(
+    anchor_fn,
+    helper + anchor_fn + "\tlet shadowed_by = collect_shadowed_lower_devs(wans);\n",
+    1,
+)
+
+# (b) Tag shadowed lower devices in read_wan_device_counters' list push (supports both pinned & newer entry shapes)
+push_old_1 = "\t\t\tif (!seen_key[key]) {\n\t\t\t\tseen_key[key] = true;\n\t\t\t\tpush(list, { dev: key, rx: rx, tx: tx });\n\t\t\t}"
+push_new_1 = "\t\t\tif (!seen_key[key]) {\n\t\t\t\tseen_key[key] = true;\n\t\t\t\tlet is_shadowed = !!(shadowed_by[key] && shadowed_by[key] != w.name);\n\t\t\t\tpush(list, { dev: key, rx: rx, tx: tx, shadowed: is_shadowed });\n\t\t\t}"
+push_old_2 = "\t\t\t\tlet entry = { wan: w.name, dev: key, rx: rx, tx: tx };"
+push_new_2 = "\t\t\t\tlet entry = { wan: w.name, dev: key, rx: rx, tx: tx, shadowed: !!(shadowed_by[key] && shadowed_by[key] != w.name) };"
+if push_old_1 in s:
+    s = s.replace(push_old_1, push_new_1, 1)
+elif push_old_2 in s:
+    s = s.replace(push_old_2, push_new_2, 1)
+else:
+    raise AssertionError("read_wan_device_counters push anchor not found")
+
+# (c) Exclude shadowed lower devices from total_rx_rate / total_tx_rate / total_drx / total_dtx in sample_wan_counters
+#     while keeping per_dev[dev] populated for per-WAN cards.
+sum_pat = re.compile(
+    r"(\t+)(total_rx_rate \+= rx_rate;\n"
+    r"\t+total_tx_rate \+= tx_rate;\n"
+    r"\t+total_drx \+= drx;\n"
+    r"\t+total_dtx \+= dtx;\n"
+    r"\t+has_sample = true;)"
+)
+new_s, nsub = sum_pat.subn(
+    lambda m: (
+        f"{m.group(1)}if (!item.shadowed) {{\n"
+        + "\n".join("\t" + line for line in m.group(2).splitlines())
+        + f"\n{m.group(1)}}}"
+    ),
+    s,
+)
+assert nsub >= 1, "sample_wan_counters total aggregation block not found"
+s = new_s
+
+with open(p, "w", encoding="utf-8", newline="\n") as f:
+    f.write(s)
+print(f"maofan wan.uc patched cleanly ({nsub} aggregation block(s))")
+PYEOF
+fi
+
 # 3. Ensure executable bits on CampusGuard & CampusAuth scripts and rpcd backends
 if [ -d "$PACKAGE_PATH/campusguard" ]; then
 	chmod +x \
