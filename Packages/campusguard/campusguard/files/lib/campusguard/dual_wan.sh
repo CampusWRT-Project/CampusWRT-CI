@@ -279,12 +279,32 @@ _cg_keep_rule() {
 	printf '%s\n' "$*" >> "$CG_RULE_STATE.new"
 }
 
-_cg_flush_routes() {
-	local error
-	error="$(ip -4 route flush table "$1" proto 199 2>&1)" && return 0
-	case "$error" in *"FIB table does not exist"*) return 0 ;; esac
-	logger -t campusguard "Failed to clear policy table $1: $error"
+_cg_flush_routes_match() {
+	local table="$1"
+	shift
+	local error remaining
+	error="$(ip -4 route flush table "$table" "$@" 2>&1)" && return 0
+	case "$error" in
+		*"FIB table does not exist"*) return 0 ;;
+		*"Flush terminated"*)
+			# OpenWrt's ip-full (iproute2 7.3 without extack) prints only
+			# "Flush terminated" / "Dump terminated" when a FIB table does
+			# not exist yet. Verify via `table all` (RC=0 even when custom
+			# tables are absent) that no proto 199 routes remain in $table.
+			if remaining="$(ip -4 route show table all proto 199 2>&1)"; then
+				printf '%s\n' "$remaining" | grep -Eq "(^|[[:space:]])table ${table}([[:space:]]|$)" || return 0
+			else
+				logger -t campusguard "Failed to verify policy table $table ($*): $remaining"
+				return 1
+			fi
+			;;
+	esac
+	logger -t campusguard "Failed to clear policy table $table ($*): $error"
 	return 1
+}
+
+_cg_flush_routes() {
+	_cg_flush_routes_match "$1" proto 199
 }
 
 _cg_prune_rules() {
@@ -352,7 +372,7 @@ _cg_update_path() {
 		[ -z "$gw" ] || set -- default via "$gw"
 		ip -4 route replace "$@" dev "$dev" metric 199 proto 199 table "$table" || return 1
 	else
-		ip -4 route flush table "$table" proto 199 type unicast exact default || return 1
+		_cg_flush_routes_match "$table" proto 199 type unicast exact default || return 1
 	fi
 	if [ "$failover" != strict ]; then
 		_cg_keep_rule fwmark "$mark" lookup "$table" pref "$priority" || return 1
@@ -360,7 +380,7 @@ _cg_update_path() {
 	if [ "$up" = 1 ]; then
 		_cg_keep_rule from "$addr" lookup "$table" pref "$((priority + 10))" || return 1
 	fi
-	[ "$failover" = strict ] || ip -4 route flush table "$table" proto 199 type blackhole || return 1
+	[ "$failover" = strict ] || _cg_flush_routes_match "$table" proto 199 type blackhole || return 1
 	old="$(ip -4 route show table "$table" proto 199 scope link)" || return 1
 	while read -r prefix rest; do
 		case "$prefix" in ''|default|"$lan_net"|"$net") continue ;; esac

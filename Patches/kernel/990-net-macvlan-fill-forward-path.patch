@@ -83,10 +83,10 @@ Signed-off-by: CampusWRT <campuswrt@local>
  	.ndo_hwtstamp_set	= macvlan_hwtstamp_set,
 --- a/net/netfilter/nf_flow_table_ip.c
 +++ b/net/netfilter/nf_flow_table_ip.c
-@@ -9,6 +9,7 @@
+@@ -8,6 +8,7 @@
+ #include <linux/ipv6.h>
  #include <linux/netdevice.h>
  #include <linux/if_ether.h>
- #include <linux/if_bridge.h>
 +#include <linux/if_macvlan.h>
  #include <net/gso.h>
  #include <net/ip.h>
