@@ -15,7 +15,7 @@ define Package/campusguard
   CATEGORY:=Network
   TITLE:=Campus Network Anti-Detection & Dual-Terminal Orchestrator
   PKGARCH:=all
-  DEPENDS:=+uarf +ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-ubus +nftables-json +ip-full +conntrack +kmod-macvlan +kmod-sched-bpf +kmod-nft-queue +kmod-nf-conntrack-netlink +kmod-nft-offload +curl +tcpdump-mini
+  DEPENDS:=+uarf +ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-ubus +nftables-json +ip-full +conntrack +kmod-macvlan +kmod-sched-bpf +kmod-nft-queue +kmod-nf-conntrack-netlink +kmod-nft-offload +curl +tcpdump-mini +flock
 endef
 
 define Package/campusguard/description
@@ -44,6 +44,8 @@ define Package/campusguard/install
 	$(INSTALL_BIN) ./files/etc/uci-defaults/99-campusguard $(1)/etc/uci-defaults/99-campusguard
 
 	$(INSTALL_DATA) ./files/lib/campusguard/common.sh $(1)/lib/campusguard/common.sh
+	$(INSTALL_DATA) ./files/lib/campusguard/budget.sh $(1)/lib/campusguard/
+	$(INSTALL_DATA) ./files/lib/campusguard/*.uc $(1)/lib/campusguard/
 	$(INSTALL_DATA) ./files/lib/campusguard/dhcp_fingerprint.sh $(1)/lib/campusguard/dhcp_fingerprint.sh
 	$(INSTALL_DATA) ./files/lib/campusguard/dual_wan.sh $(1)/lib/campusguard/dual_wan.sh
 	$(INSTALL_DATA) ./files/lib/campusguard/nft_rules.sh $(1)/lib/campusguard/nft_rules.sh

@@ -40,7 +40,7 @@ return view.extend({
 			var ebpfOn = cur.ebpf_tc_active === 1;
 			var nftOn = cur.nft_campusguard === 1;
 			var fm = cur.flow_offload_mode || 'strict';
-			var fmLabel = fm === 'selective_hw' ? '选择性硬件 PPE' : (fm === 'selective_sw' ? '选择性软件流表' : (fm === 'passthrough' ? '不干预' : '严格软件栈'));
+			var fmLabel = fm === 'strict' ? 'CPU 策略' : '旧配置 · 已请求 CPU 策略';
 
 			const uaCnt = cur.totals ? fmtNum(cur.totals.ua_rewritten) : '—';
 			const ipidCnt = cur.totals ? fmtNum(cur.totals.ipid_zeroed) : '—';
@@ -143,20 +143,16 @@ return view.extend({
 			_('Linux 5.15+ 内核态线速处理 IPID=0 / TCP Window / 空包直通，可将 CPU 占用降至 1%–3%（x86_64 与 ARM64 通用）。'));
 		o.rmempty = false;
 
-		o = s.taboption('basic', form.ListValue, 'flow_offload_mode', _('硬件加速 / Flow Offloading 兼容模式'),
-			_('选择性卸载仅加速已验证的非 HTTP 大流量与游戏 CDN，并自动对齐软件栈出口 TTL 至 127/63；严格校园网建议保持默认的“严格防检测”。'));
-		o.value('strict', _('严格防检测（关闭全局流卸载，全量走 eBPF/nftables，最稳妥）'));
-		o.value('selective_hw', _('智能选择性硬件卸载（兼容 MTK PPE 与高通 qca_ppe，仅加速大流量/游戏）'));
-		o.value('selective_sw', _('智能选择性软件卸载（适用于 X86 / Rockchip 等无 PPE 平台）'));
-		o.value('passthrough', _('不干预（跟随系统防火墙 Flow Offloading / NSS 设置）'));
+		o = s.taboption('basic', form.ListValue, 'flow_offload_mode', _('转发策略'),
+			_('未验证加速路径的策略和计数覆盖范围，所有流量均请求 CPU 处理。IPv4 终端分流不适用于原生 IPv6。'));
+		o.value('strict', _('CPU 处理（禁用流卸载）'));
 		o.default = 'strict';
-
-		o = s.taboption('basic', form.Value, 'flow_offload_min_bytes', _('选择性卸载触发阈值（字节）'),
-			_('非 HTTP 加密流超过该字节数后再交由硬件/软件 flowtable 接管（默认 524288 = 512 KB）；游戏 CDN 命中后即时卸载。'));
-		o.datatype = 'uinteger';
-		o.default = '524288';
-		o.depends('flow_offload_mode', 'selective_hw');
-		o.depends('flow_offload_mode', 'selective_sw');
+		o = s.taboption('basic', form.ListValue, 'ecn_policy', _('共享 LAN 入口 ECN 策略'),
+			_('启用 QoS ECN 后由 QoS 单独管理。清除 ECN 需要所有队列支持，且不能与 QoS ECN 同时启用。'));
+		o.value('preserve', _('保留 ECN'));
+		o.value('qos_managed', _('由 QoS 管理'));
+		o.value('explicit_clear', _('明确清除'));
+		o.default = 'preserve';
 
 		/* Tab 2: L3/L4 协议栈伪装 */
 		o = s.taboption('l3l4', form.Flag, 'ttl_enabled', _('统一出口 TTL / Hop Limit'));

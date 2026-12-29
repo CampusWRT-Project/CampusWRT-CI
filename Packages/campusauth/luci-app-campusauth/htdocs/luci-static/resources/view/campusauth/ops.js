@@ -147,6 +147,10 @@ return view.extend({
 		o.depends('channel', 'feishu');
 		o.depends('channel', 'dingtalk');
 		o.depends('channel', 'custom');
+		o = s.option(form.Value, 'allowed_host', _('自定义 HTTPS 目标主机（仅 443 端口）'));
+		o.depends('channel', 'custom');
+		o = s.option(form.Flag, 'local_relay', _('仅允许指定的内网 IPv4 中继，仍需受信任的 HTTPS 证书'));
+		o.depends('channel', 'custom');
 		o = s.option(form.Value, 'cooldown', _('同事件防刷屏冷却时间（秒）'));
 		o.datatype = 'range(30,86400)'; o.default = '300';
 		o = s.option(form.Flag, 'on_outage', _('看门狗检测到断网并触发自愈时推送')); o.rmempty = false; o.default = '1';

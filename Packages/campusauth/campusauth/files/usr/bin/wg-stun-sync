@@ -18,25 +18,11 @@ FORCE=0
 command -v wg >/dev/null 2>&1 || exit 0
 ip link show dev "$IFACE" >/dev/null 2>&1 || exit 0
 
-LOCK_FILE="/var/lock/wg-stun-sync.lock"
-mkdir -p /var/lock
-if command -v lock >/dev/null 2>&1; then
-	lock -n "$LOCK_FILE" || exit 0
-	trap 'lock -u "$LOCK_FILE" 2>/dev/null || true' EXIT
-fi
-
-PUB="$(uci -q get "network.${PEER_SEC}.public_key" || true)"
-[ -n "$PUB" ] || exit 0
-
-if [ "$FORCE" -ne 1 ]; then
-	NOW="$(date +%s)"
-	HS="$(wg show "$IFACE" latest-handshakes 2>/dev/null | awk -v p="$PUB" '$1==p {print $2; exit}')"
-	# Guard against backwards NTP clock steps (NOW < HS would otherwise make NOW - HS negative < STALE_SECS).
-	if [ -n "$HS" ] && [ "$HS" -gt 0 ] 2>/dev/null && [ "$NOW" -ge "$HS" ] && [ $((NOW - HS)) -lt "$STALE_SECS" ]; then
-		exit 0
-	fi
-fi
-
+for field in "$IFACE" "$PEER_SEC"; do
+	case "$field" in ''|-*|*[!A-Za-z0-9_-]*) exit 1 ;; esac
+done
+case "$KEEPALIVE:$STALE_SECS" in *[!0-9:]*) exit 1 ;; esac
+[ "$KEEPALIVE" -le 65535 ] && [ "$STALE_SECS" -ge 1 ] || exit 1
 case "$DOMAIN" in
 	-*|*[!A-Za-z0-9._-]*)
 		logger -t wg-stun-sync "invalid domain: $DOMAIN"
@@ -75,108 +61,50 @@ if [ -z "$RAW_TXT" ]; then
 fi
 [ -n "$RAW_TXT" ] || exit 1
 
-is_valid_public_ep() {
-	local ep="$1" host port o1 o2 o3 o4
-	case "$ep" in
-		\[*\]:*)
-			host="${ep#\[}"
-			host="${host%%\]:*}"
-			port="${ep##*\]:}"
-			# Reject unspecified, loopback, link-local, ULA, and multicast IPv6 literals
-			case "$host" in
-				::|::1|[Ff][Ee][89AaBb]*|[Ff][CcDd]*|[Ff][Ff]*) return 1 ;;
-			esac
-			;;
-		*:*)
-			host="${ep%%:*}"
-			port="${ep##*:}"
-			IFS='.' read -r o1 o2 o3 o4 <<EOF
-$host
-EOF
-			[ -n "$o1" ] && [ -n "$o2" ] && [ -n "$o3" ] && [ -n "$o4" ] || return 1
-			for o in "$o1" "$o2" "$o3" "$o4"; do
-				case "$o" in ''|*[!0-9]*|0[0-9]*) return 1 ;; esac
-				[ "$o" -ge 0 ] && [ "$o" -le 255 ] || return 1
-			done
-			# Reject bogon/loopback/unspecified/link-local/multicast IPv4 targets
-			if [ "$o1" -eq 0 ] || [ "$o1" -eq 127 ] || [ "$o1" -ge 224 ]; then
-				return 1
-			fi
-			if [ "$o1" -eq 169 ] && [ "$o2" -eq 254 ]; then
-				return 1
-			fi
-			;;
-		*) return 1 ;;
-	esac
-	case "$port" in ''|*[!0-9]*|0*) return 1 ;; esac
-	[ "$port" -ge 1 ] && [ "$port" -le 65535 ] || return 1
-	return 0
-}
-
-# BusyBox tr does not support POSIX [:space:] (would strip ':'); enumerate whitespace explicitly.
-NEW_EP="$(printf '%s' "$RAW_TXT" | tr -d ' \t\r\n' | sed -E 's|^[a-zA-Z0-9+.-]+://||')"
-if ! printf '%s' "$NEW_EP" | grep -qE '^(([0-9]{1,3}\.){3}[0-9]{1,3}|\[[0-9a-fA-F:]+\]):[0-9]{1,5}$' || ! is_valid_public_ep "$NEW_EP"; then
-	logger -t wg-stun-sync "invalid TXT endpoint for $DOMAIN: $RAW_TXT"
-	exit 1
-fi
-
-CUR_EP="$(wg show "$IFACE" endpoints 2>/dev/null | awk -v p="$PUB" '$1==p {print $2; exit}')"
-
-# When we reach here, either --force was requested or the handshake is already stale (>= STALE_SECS).
-# Flush any stale UDP conntrack SNAT entry (e.g. pinned to an unauthenticated physical WAN during
-# network reload) and rebind ephemeral source port if listen_port is not explicitly pinned in UCI.
-ep_host=""
-ep_port=""
-case "$NEW_EP" in
-	\[*\]:*)
-		ep_host="${NEW_EP#\[}"
-		ep_host="${ep_host%%\]:*}"
-		ep_port="${NEW_EP##*\]:}"
-		;;
-	*:*)
-		ep_host="${NEW_EP%%:*}"
-		ep_port="${NEW_EP##*:}"
-		;;
+case "$RAW_TXT" in
+	\[*\]:*) host="${RAW_TXT#\[}"; host="${host%%\]:*}" ;;
+	*:*) host="${RAW_TXT%%:*}" ;;
+	*) exit 1 ;;
 esac
-if [ -n "$ep_host" ]; then
-	# If netifd pinned a /32 host route for ep_host on a higher-metric/flapping WAN (e.g. a
-	# secondary macvlan winning the boot-time DHCP race), realign it to the lowest-metric default.
-	case "$ep_host" in
-		*:*) ;;
-		*)
-			best_def="$(ip -4 route show default 2>/dev/null | head -n1 || true)"
-			best_gw="$(printf '%s\n' "$best_def" | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')"
-			best_dev="$(printf '%s\n' "$best_def" | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')"
-			best_src="$(printf '%s\n' "$best_def" | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')"
-			cur_host_rt="$(ip -4 route show exact "${ep_host}/32" 2>/dev/null | head -n1 || true)"
-			cur_host_dev="$(printf '%s\n' "$cur_host_rt" | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')"
-			if [ -n "$best_dev" ] && [ -n "$cur_host_dev" ] && [ "$cur_host_dev" != "$best_dev" ] && [ "$best_dev" != "$IFACE" ]; then
-				if [ -n "$best_gw" ] && [ -n "$best_src" ]; then
-					ip -4 route replace "${ep_host}/32" via "$best_gw" dev "$best_dev" src "$best_src" 2>/dev/null || true
-				elif [ -n "$best_gw" ]; then
-					ip -4 route replace "${ep_host}/32" via "$best_gw" dev "$best_dev" 2>/dev/null || true
-				else
-					ip -4 route replace "${ep_host}/32" dev "$best_dev" 2>/dev/null || true
-				fi
-				ip -4 route del "${ep_host}/32" dev "$cur_host_dev" 2>/dev/null || true
-			fi
-			;;
-	esac
-fi
-if command -v conntrack >/dev/null 2>&1 && [ -n "$ep_host" ] && [ -n "$ep_port" ]; then
-	case "$ep_host" in
-		*:*) conntrack -D -f ipv6 -p udp -d "$ep_host" --dport "$ep_port" >/dev/null 2>&1 || true ;;
-		*)   conntrack -D -p udp -d "$ep_host" --dport "$ep_port" >/dev/null 2>&1 || true ;;
-	esac
-fi
-UCI_LPORT="$(uci -q get "network.${IFACE}.listen_port" || true)"
-if [ -z "$UCI_LPORT" ] || [ "$UCI_LPORT" = "0" ]; then
-	wg set "$IFACE" listen-port 0 2>/dev/null || true
-fi
+port="${RAW_TXT##*:}"
+case "$port" in ''|0*|*[!0-9]*|??????*) exit 1 ;; esac
+[ "$port" -le 65535 ] || exit 1
+case "$host" in
+	*:*) [ "$RAW_TXT" = "[$host]:$port" ] || exit 1 ;;
+	*) [ "$RAW_TXT" = "$host:$port" ] || exit 1 ;;
+esac
+host="$(ucode /lib/campusauth/destination.uc endpoint "$host")" || exit 1
+case "$host" in *:*) NEW_EP="[$host]:$port" ;; *) NEW_EP="$host:$port" ;; esac
 
-wg set "$IFACE" peer "$PUB" endpoint "$NEW_EP" persistent-keepalive "$KEEPALIVE"
-if [ "$NEW_EP" != "$CUR_EP" ]; then
-	logger -t wg-stun-sync "updated $IFACE endpoint: ${CUR_EP:-none} -> $NEW_EP"
-else
-	logger -t wg-stun-sync "refreshed stale $IFACE path (conntrack/port reset) -> $NEW_EP"
-fi
+umask 077
+exec 7>"${CAMPUSWRT_LOCK_DIR:-/var/lock}/campuswrt-owner.lock" 8>"${CAMPUSWRT_LOCK_DIR:-/var/lock}/wg-stun-sync.lock"
+flock -w 2 7 && flock -w 2 8 || exit 1
+PUB="$(uci -q get "network.$PEER_SEC.public_key")" || exit 1
+[ -n "$PUB" ] || exit 1
+peer_value() {
+	wg show "$IFACE" "$1" | awk -v p="$PUB" '$1==p { val=$2; n++ } END { if(n!=1 || !length(val)) exit 1; print val }'
+}
+stale() {
+	local hs now
+	hs="$(peer_value latest-handshakes)" || return 2
+	case "$hs" in ''|*[!0-9]*) return 2 ;; esac
+	now="$(date +%s)" || return 2
+	[ "$hs" = 0 ] || [ $((now - hs)) -ge "$STALE_SECS" ]
+}
+stale || { [ "$?" = 1 ] && exit 0; exit 1; }
+cur="$(peer_value endpoints)" || exit 1
+[ "$(uci -q get campusmwan.main.enabled)" != 1 ] || exit 1
+[ "$(uci -q get campusguard.main.mode)" != dual_split ] || exit 1
+case "$host" in
+	*:*) ;;
+	*)
+		# An explicit delegated device authorizes initial repair. Subsequent
+		# changes additionally accept the exact tuple recorded by this writer.
+		. /lib/campusauth/common.sh
+		ca_init_runtime || exit 1
+		ucode /lib/campusauth/wg-route.uc "$host" "$IFACE" "$(uci -q get wg_stun.main.route_device)" || exit 1 ;;
+esac
+[ "$cur" = "$(peer_value endpoints)" ] && stale || exit 1
+wg set "$IFACE" peer "$PUB" endpoint "$NEW_EP" persistent-keepalive "$KEEPALIVE" || exit 1
+[ "$NEW_EP" = "$(peer_value endpoints)" ] || exit 1
+logger -t wg-stun-sync "endpoint verified, handshake pending"

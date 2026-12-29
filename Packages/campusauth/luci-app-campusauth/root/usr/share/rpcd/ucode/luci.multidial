@@ -7,7 +7,7 @@
 import { popen } from 'fs';
 import { cursor } from 'uci';
 
-const MAX_ACTIVE_LINES = 24;
+import { line_limit } from '/lib/campusauth/mwan.uc';
 const VALID_MODES = { both: true, wired: true, wireless: true };
 const VALID_PROTOS = { esurfing: true, weblogin: true, dhcp_only: true };
 const VALID_OUI = { vendor: true, local: true };
@@ -21,9 +21,9 @@ const VALID_WL_PRESET = {
 function run_ctl_json(arg) {
 	const p = popen(`/usr/bin/multidial-ctl ${arg} 2>/dev/null`, 'r');
 	if (!p) return { ok: false, error: 'multidial-ctl exec failed' };
-	const out = trim(p.read('all') || '');
+	const out = trim(p.read(65537) || '');
 	p.close();
-	if (!out) return { ok: false, error: 'empty output' };
+	if (length(out)>65536 || !out) return { ok: false, error: 'empty output' };
 	try {
 		return json(out);
 	} catch (e) {
@@ -39,6 +39,12 @@ function run_ctl_json(arg) {
 }
 
 const methods = {
+	summary_v2: {
+		call: function() {
+			const u=cursor();
+			return {schema_version:2, configured:u.get('multidial','main','enabled')=='1' ? 1 : 0};
+		}
+	},
 	status: {
 		call: function() {
 			return run_ctl_json('status');
@@ -64,6 +70,32 @@ const methods = {
 		},
 		call: function(req) {
 			const args = req.args ?? {};
+			if (length(sprintf('%J',args))>65536 || type(args.enabled)!='bool' ||
+			    !VALID_PROTOS[args.auth_proto] || !VALID_MODES[args.mode] ||
+			    type(args.dhcp_count)!='int' || args.dhcp_count<2 || args.dhcp_count>10 ||
+			    !match(args.parent_iface || '',/^[A-Za-z0-9_-]{1,32}$/) ||
+			    cursor().get('network',args.parent_iface)!='interface' ||
+			    !VALID_OUI[args.mac_oui_mode] || !VALID_BALANCE[args.balance_mode] ||
+			    !VALID_STICKY[args.sticky_mode] || !VALID_WL_PRESET[args.wl_preset] ||
+			    length(args.wl_login_url)>512 || length(args.wl_post_data)>512 ||
+			    length(args.wl_check_url)>256 || type(args.tabs)!='object')
+				return {ok:false, code:'invalid_request'};
+			for (let tab,rows in args.tabs) {
+				if (!VALID_MODES[tab] || type(rows)!='array' || length(rows)>10)
+					return {ok:false,code:'invalid_tab'};
+				for (let row in rows) {
+					if (type(row)!='object') return {ok:false,code:'invalid_row'};
+					for (let k,v in row) {
+						if (k=='enabled' && (type(v)=='bool' || v===0 || v===1)) continue;
+						let bound={username:64,password:128,remark:64,parent_iface:32}[k];
+						if (!bound || type(v)!='string' || length(v)>bound || match(v,/[[:cntrl:]]/))
+							return {ok:false,code:'invalid_row'};
+					}
+					if (row.parent_iface && (!match(row.parent_iface,/^[a-zA-Z0-9_-]+$/) ||
+						cursor().get('network',row.parent_iface)!='interface'))
+						return {ok:false,code:'unknown_parent'};
+				}
+			}
 			const enabled = args.enabled ? '1' : '0';
 			const auth_proto = VALID_PROTOS[args.auth_proto] ? args.auth_proto : 'esurfing';
 			const mode = VALID_MODES[args.mode] ? args.mode : 'both';
@@ -139,6 +171,9 @@ const methods = {
 				}
 			}
 			// Validate the complete in-memory cursor, including omitted tabs and masked passwords.
+			const limit = line_limit();
+			if (auth_proto == 'dhcp_only' && dhcp_count > limit)
+				return {ok:false, code:'budget_exceeded', error:'budget_exceeded', limit};
 			if (auth_proto != 'dhcp_only') {
 				let total = 0;
 				for (let m in ['both', 'wired', 'wireless']) {
@@ -148,8 +183,8 @@ const methods = {
 						    !trim(u.get('multidial', sid, 'username') || '') ||
 						    !u.get('multidial', sid, 'password')) continue;
 						total += m == 'both' ? 2 : 1;
-						if (total > MAX_ACTIVE_LINES)
-							return { ok: false, error: `Too many lines at ${sid} (maximum ${MAX_ACTIVE_LINES})` };
+						if (total > limit)
+							return {ok:false, code:'budget_exceeded', error:'budget_exceeded', limit};
 					}
 				}
 			}

@@ -33,13 +33,13 @@ cg_apply_sysctls() {
 			sysctl -qw net.ipv4.ip_local_port_range="32768 60999" 2>/dev/null || true
 			sysctl -qw net.ipv4.tcp_syn_retries=6 2>/dev/null || true
 			sysctl -qw net.ipv4.tcp_rmem="4096 131072 5505024" 2>/dev/null || true
-			sysctl -qw net.ipv4.tcp_ecn=2 2>/dev/null || true
+
 			;;
 		single_pc|dual_split|*)
 			sysctl -qw net.ipv4.ip_local_port_range="49152 65534" 2>/dev/null || true
 			sysctl -qw net.ipv4.tcp_syn_retries=2 2>/dev/null || true
 			sysctl -qw net.ipv4.tcp_rmem="4096 131400 8388608" 2>/dev/null || true
-			sysctl -qw net.ipv4.tcp_ecn=0 2>/dev/null || true
+
 			;;
 	esac
 
@@ -64,10 +64,20 @@ cg_spawn_uarf_instance() {
 	local desync_inject_ttl="${13}"
 	local desync_ports="${14}"
 	local stats_file="${15:-}"
-	local clear_ecn="${16:-0}"
 
-	procd_open_instance "$name"
+	[ "$grants_v1" = 1 ] && [ "$generation" -gt 0 ] && [ "${#operation_id}" -eq 32 ] || return 1
+	procd_open_instance "$name" || return 1
 	procd_set_param command "$UARF_BIN" -q "$q_start" -n "$q_count" --ttl 0 --bypass-intranet --preserve-mark-mask 0xfff00000
+	procd_append_param command --maxlen "$maxlen" --ecn-policy "$ecn_policy"
+	case "$name" in
+		uarf_pc) procd_append_param command --peer-queue-start "$mb_q_start" --peer-queues "$dual_q_cnt" ;;
+		uarf_mb) procd_append_param command --peer-queue-start "$pc_q_start" --peer-queues "$dual_q_cnt" ;;
+	esac
+	local role=single suffix=""
+	case "$name" in uarf_pc) role=pc; suffix=_pc ;; uarf_mb) role=mb; suffix=_mb ;; esac
+	procd_append_param command --session-limit "$session_limit" --shard-cap "$shard_cap" \
+		--rcvbuf-bytes "$rcvbuf" --reserve-kib "$reserve" --role "$role" \
+		--generation "$generation" --operation-id "$operation_id" --status-file "/tmp/campusguard/uarf_status$suffix.json"
 	if [ -n "$stats_file" ]; then
 		procd_append_param command --stats-file "$stats_file" --stats-interval 2
 	fi
@@ -82,7 +92,6 @@ cg_spawn_uarf_instance() {
 	[ "$ipid_enabled" = "1" ] && procd_append_param command --ipid-zero
 	[ "$tcpts_strip" = "1" ] && procd_append_param command --tcp-ts-clear
 	[ "$tcpwin_norm" = "1" ] && procd_append_param command --tcp-win 65535
-	[ "$clear_ecn" = "1" ] && procd_append_param command --clear-ecn
 	[ "$desync_reorder" = "1" ] && procd_append_param command --desync-reorder
 	if [ "$desync_inject" = "1" ]; then
 		procd_append_param command --desync-inject --desync-inject-ttl "$desync_inject_ttl"
@@ -96,18 +105,38 @@ cg_spawn_uarf_instance() {
 	procd_close_instance
 }
 
+cg_stop_pair() {
+	# Delete the procd instances (including their respawn policy).
+	local name
+	for name in uarf_pc uarf_mb; do
+		ubus call service delete "{\"name\":\"campusguard\",\"instance\":\"$name\"}" >/dev/null
+	done
+}
+
+boot() {
+	if [ -f /etc/campusguard/pending.json ]; then
+		ucode /usr/share/rpcd/ucode/luci.campusguard.ops recover || return 1
+		[ ! -f /etc/campusguard/pending.json ] || return 1
+	fi
+	start
+}
+
 start_service() {
 	CG_START_RC=1
+	CG_PAIR_FAILED=0
 	cg_start || return 1
 	CG_START_RC=0
 }
 
 service_started() {
+	[ "${CG_PAIR_FAILED:-0}" != 1 ] || cg_stop_pair
 	return "${CG_START_RC:-1}"
 }
 
 cg_start() {
+	umask 077
 	cg_init_runtime || return 1
+	rm -f /tmp/campusguard/ebpf_verify.token /tmp/campusguard/admission.json
 	config_load campusguard || return 1
 
 	local enabled mode
@@ -182,14 +211,18 @@ cg_start() {
 	config_get pc_ttl_thresh dual pc_ttl_threshold 64
 	config_get pc_q_start dual pc_queue_start 10010
 	config_get mb_q_start dual mb_queue_start 10020
-	config_get pc_table dual pc_table 1000
-	config_get mb_table dual mb_table 1001
+	config_get pc_table dual pc_table 1240
+	config_get mb_table dual mb_table 1241
 	config_get pc_dhcp dual pc_dhcp_profile "windows"
 	config_get mb_dhcp dual mb_dhcp_profile "android"
 	config_get_bool dhcp_classify dual dhcp_classify 1
 
 	local pc_q_spec mb_q_spec dual_q_cnt
 	cg_prepare_queues || return 1
+	if [ "$qos_enabled:$standalone" = 1:1 ]; then
+		# QoS may have started earlier on this boot. Join the new request.
+		timeout 25 /etc/init.d/campusqos reload || logger -t campusguard "QoS readback pending"
+	fi
 
 	# Stop standalone uarf init service to avoid table/queue collisions
 	/etc/init.d/uarf stop >/dev/null 2>&1 || true
@@ -197,41 +230,16 @@ cg_start() {
 	# 1. ARM HWNAT / PPE / Software Flow Offloading & Qualcomm NSS/ECM safety
 	cg_enforce_flow_offload_safety "$flow_offload_mode" "$ttl_enabled" "$ipid_enabled" "$ua_enabled" || return 1
 
-	# On Qualcomm IPQ50xx NSS boards (e.g. AX3000T v2), nss-dwmac-up loads ecm asynchronously
-	# 20-60s AFTER S95campusguard starts. Guard against late ECM loading bypassing UA/TTL rules.
+	# Keep legacy ECM disabled when its module appears after init.
 	if [ -x /etc/init.d/qca-nss-ecm ]; then
-		case "$flow_offload_mode" in
-			0|passthrough) ;;
-			*)
-				local ecm_tok
-				ecm_tok="$$.$(date +%s)"
-				local ecm_selective_ua="0"
-				if [ "$flow_offload_mode" = "selective_hw" ] && [ "$ttl_enabled" != "1" ] && [ "$ipid_enabled" != "1" ]; then
-					ecm_selective_ua="1"
-				fi
-				printf '%s\n' "$ecm_tok" > /tmp/campusguard/ecm_guard.token
-				(
-					exec 1000>&-
-					for _delay in 20 25 30; do
-						sleep "$_delay"
-						[ "$(cat /tmp/campusguard/ecm_guard.token 2>/dev/null || true)" = "$ecm_tok" ] || exit 0
-						[ "$(uci -q get campusguard.main.enabled 2>/dev/null || echo 0)" = "1" ] || exit 0
-						if [ -d /sys/module/ecm ]; then
-							if [ "$ecm_selective_ua" = "1" ]; then
-								if [ "$ua_enabled" = "1" ] && [ -w /proc/sys/net/ecm/tcp_denied_ports ]; then
-									logger -t campusguard "Late-loaded qca-nss-ecm detected in selective_hw UA-only mode; excluding HTTP ports ($CG_ECM_HTTP_PORTS) from NSS offload"
-									cg_apply_ecm_http_denylist
-								fi
-							else
-								logger -t campusguard "Detected late-loaded qca-nss-ecm while CampusGuard ($flow_offload_mode) is active; stopping ECM to prevent anti-detection bypass"
-								/etc/init.d/qca-nss-ecm stop >/dev/null 2>&1 || true
-							fi
-							exit 0
-						fi
-					done
-				) </dev/null >/dev/null 2>&1 &
-				;;
-		esac
+		(
+			exec 1000>&-
+			for delay in 20 25 30; do
+				sleep "$delay"
+				[ "$(uci -q get campusguard.main.enabled)" = 1 ] || exit 0
+				if [ -d /sys/module/ecm ]; then /etc/init.d/qca-nss-ecm stop; exit $?; fi
+			done
+		) </dev/null >/dev/null 2>&1 &
 	fi
 
 	# 2. TCP/IP stack sysctls
@@ -293,10 +301,6 @@ cg_start() {
 
 	# 6. Launch UARF (CampusWRT-Project/ua2f-rs: Rust NFQUEUE Streaming HTTP DFA + Aya eBPF TCX + DPI Desync)
 	# Only clean up inactive mode's stale stats file so live dashboard never flashes offline on reload.
-	local clear_ecn="0"
-	if [ "$mode" = "single_pc" ] || [ "$mode" = "dual_split" ]; then
-		clear_ecn="1"
-	fi
 	if [ "$uarf_active" = "1" ]; then
 		if [ "$mode" = "dual_split" ]; then
 			rm -f /tmp/campusguard/uarf_stats.json
@@ -306,11 +310,11 @@ cg_start() {
 			cg_spawn_uarf_instance "uarf_pc" "$pc_q_start" "$dual_q_cnt" "$ua_mode" "$pc_ua" \
 				"$ebpf_offload" "$lan_dev" "$ipid_enabled" "$tcpts_strip" "$tcpwin_norm" \
 				"$desync_reorder" "$desync_inject" "$desync_inject_ttl" "$desync_ports" \
-				"/tmp/campusguard/uarf_stats_pc.json" "$clear_ecn"
+				"/tmp/campusguard/uarf_stats_pc.json" || { CG_PAIR_FAILED=1; return 1; }
 			cg_spawn_uarf_instance "uarf_mb" "$mb_q_start" "$dual_q_cnt" "$ua_mode" "$mb_ua" \
 				"0" "$lan_dev" "$ipid_enabled" "$tcpts_strip" "$tcpwin_norm" \
 				"$desync_reorder" "$desync_inject" "$desync_inject_ttl" "$desync_ports" \
-				"/tmp/campusguard/uarf_stats_mb.json" "0"
+				"/tmp/campusguard/uarf_stats_mb.json" || { CG_PAIR_FAILED=1; return 1; }
 		else
 			rm -f /tmp/campusguard/uarf_stats_pc.json /tmp/campusguard/uarf_stats_mb.json
 			local eff_ua="$pc_ua"
@@ -318,37 +322,62 @@ cg_start() {
 			cg_spawn_uarf_instance "uarf" "$pc_q_start" "$uarf_queues" "$ua_mode" "$eff_ua" \
 				"$ebpf_offload" "$lan_dev" "$ipid_enabled" "$tcpts_strip" "$tcpwin_norm" \
 				"$desync_reorder" "$desync_inject" "$desync_inject_ttl" "$desync_ports" \
-				"/tmp/campusguard/uarf_stats.json" "$clear_ecn"
+				"/tmp/campusguard/uarf_stats.json" || return 1
 		fi
 		# Post-spawn eBPF TCX reconciler: procd starts uarf-core after start_service() returns;
 		# verify actual TCX attachment before relaxing per_packet_l3=0 (fail-closed if attachment fails).
-		if [ "$ebpf_offload" = "1" ] && [ -s "$UARF_EBPF_OBJ" ]; then
-			local rec_tok
-			rec_tok="$$.$(date +%s)"
-			printf '%s\n' "$rec_tok" > /tmp/campusguard/ebpf_verify.token
-			(
-				exec 1000>&-
+		local rec_tok
+		rec_tok="$(cat /proc/sys/kernel/random/uuid)" || return 1
+		printf '%s\n' "$rec_tok" > /tmp/campusguard/ebpf_verify.token
+		(
+			exec 1000>&-
+			current() {
+				[ "$(cat /tmp/campusguard/ebpf_verify.token 2>/dev/null)" = "$rec_tok" ] &&
+					[ "$(uci -q get campusguard.main.enabled)" = 1 ]
+			}
+			for retry in 1 2 3 4 5 6 7 8; do
+				current || exit 0
+				cg_dispatch_ready && break
+				[ "$?" != 3 ] || {
+					if current; then cg_stop_pair; fi
+					exit 1
+				}
+				sleep 1
+			done
+			current || exit 0
+			if ! cg_dispatch_ready; then
+				[ "$mode" != dual_split ] || cg_stop_pair
+				logger -t campusguard "Queue readiness unverified"
+				exit 1
+			fi
+			local target_l3="$ipid_enabled" target_syn=0
+			if [ "$tcpts_strip" = "1" ] || [ "$tcpwin_norm" = "1" ]; then
+				target_syn=1
+			fi
+			if cg_uarf_ebpf_attached "$lan_dev" "$mode"; then
+				target_l3=0
+				target_syn=0
+			fi
+			CG_REQUIRE_DISPATCH=1 cg_apply_nft_rules \
+				"$mode" "$ttl_enabled" "$ttl_value" "$tracert" "$dscp_zero" "$icmp_filter" \
+				"$dns_hijack" "$dns_block_tcp53" "$ntp_hijack" "$block_quic" "$ipv6_guard" \
+				"$wan_pc_iface" "$wan_mb_iface" "$pc_ttl_thresh" "$ua_enabled" "$pc_q_spec" "$mb_q_spec" \
+				"$dhcp_classify" "$target_l3" "$desync_inject" "$uarf_active" "$dpi_split" "$icmp_drop_low_ttl" "$desync_reorder" \
+				"$flow_offload_mode" "$flow_offload_min_bytes" "$dns_block_httpdns" "$ipv6_nat66" "$block_stun" "$nfq_fail_open" "$ipid_enabled" "$target_syn" || {
+				if current && [ "$mode" = dual_split ]; then cg_stop_pair; fi
+				exit 1
+			}
+			# Renew only from fresh kernel, worker and companion evidence.
+			while current; do
+				ucode /lib/campusguard/ready.uc "$operation_id" "$generation" refresh
+				rc=$?
+				if [ "$rc" != 0 ] && [ "$rc" != 2 ] && [ "$mode" = dual_split ] && current; then
+					cg_stop_pair
+					exit 1
+				fi
 				sleep 3
-				[ "$(cat /tmp/campusguard/ebpf_verify.token 2>/dev/null || true)" = "$rec_tok" ] || exit 0
-				[ "$(uci -q get campusguard.main.enabled 2>/dev/null || echo 0)" = "1" ] && [ -f /tmp/campusguard/active_mode ] || exit 0
-				local target_l3="$ipid_enabled" target_syn=0
-				if [ "$tcpts_strip" = "1" ] || [ "$tcpwin_norm" = "1" ]; then
-					target_syn=1
-				fi
-				if cg_uarf_ebpf_attached "$lan_dev" "$mode"; then
-					target_l3=0
-					target_syn=0
-				fi
-				if [ "$target_l3" != "$per_packet_l3" ] || [ "$target_syn" != "$syn_nfq" ]; then
-					cg_apply_nft_rules \
-						"$mode" "$ttl_enabled" "$ttl_value" "$tracert" "$dscp_zero" "$icmp_filter" \
-						"$dns_hijack" "$dns_block_tcp53" "$ntp_hijack" "$block_quic" "$ipv6_guard" \
-						"$wan_pc_iface" "$wan_mb_iface" "$pc_ttl_thresh" "$ua_enabled" "$pc_q_spec" "$mb_q_spec" \
-						"$dhcp_classify" "$target_l3" "$desync_inject" "$uarf_active" "$dpi_split" "$icmp_drop_low_ttl" "$desync_reorder" \
-						"$flow_offload_mode" "$flow_offload_min_bytes" "$dns_block_httpdns" "$ipv6_nat66" "$block_stun" "$nfq_fail_open" "$ipid_enabled" "$target_syn"
-				fi
-			) </dev/null >/dev/null 2>&1 &
-		fi
+			done
+		) </dev/null >/dev/null 2>&1 &
 	else
 		rm -f /tmp/campusguard/uarf_stats.json /tmp/campusguard/uarf_stats_pc.json /tmp/campusguard/uarf_stats_mb.json
 	fi
@@ -363,69 +392,30 @@ cg_start() {
 		procd_close_instance
 	fi
 
-	# Surgical conntrack invalidation: only flush the global conntrack table when global
-	# routing/disguise/offload topology changed; for per-client ban/route/QoS edits, flush
-	# only the affected client IPs so active dorm games, voice calls, and SSH stay uninterrupted.
-	local global_sig="${mode}:${ttl_enabled}:${ttl_value}:${ua_enabled}:${ua_mode}:${ebpf_offload}:${flow_offload_mode}:${ipv6_guard}:${ipv6_nat66}"
-	local prev_sig=""
-	[ -f /tmp/campusguard/global.sig ] && prev_sig="$(cat /tmp/campusguard/global.sig 2>/dev/null || true)"
-
-	local cur_clients_tmp="/tmp/campusguard/clients.sig.new"
-	: > "$cur_clients_tmp"
-	_cg_dump_client_sig() {
-		local cfg="$1" c_en c_ip c_route c_ban c_hb c_dl c_ul
-		config_get_bool c_en "$cfg" enabled 1
-		config_get c_ip "$cfg" ip ""
-		config_get c_route "$cfg" route "auto"
-		config_get_bool c_ban "$cfg" ban 0
-		config_get_bool c_hb "$cfg" httpdns_bypass 0
-		config_get c_dl "$cfg" dl_kbps 0
-		config_get c_ul "$cfg" ul_kbps 0
-		cg_valid_ipv4 "$c_ip" && printf '%s\t%s:%s:%s:%s:%s:%s\n' "$c_ip" "$c_en" "$c_route" "$c_ban" "$c_hb" "$c_dl" "$c_ul" >> "$cur_clients_tmp"
-	}
-	config_foreach _cg_dump_client_sig client
-	sort -u "$cur_clients_tmp" -o "$cur_clients_tmp" 2>/dev/null || true
-
-	if [ "$global_sig" != "$prev_sig" ]; then
-		printf '%s\n' "$global_sig" > /tmp/campusguard/global.sig
-		if command -v conntrack >/dev/null 2>&1; then
-			conntrack -F >/dev/null 2>&1 || true
-		elif [ -w /proc/net/nf_conntrack ]; then
-			echo f > /proc/net/nf_conntrack 2>/dev/null || true
-		fi
-	elif [ -f /tmp/campusguard/clients.sig ] && command -v conntrack >/dev/null 2>&1; then
-		local changed_ips cip
-		changed_ips="$(awk -F '\t' 'NR==FNR {a[$1]=$2; next} {if (a[$1] != $2) print $1; delete a[$1]} END {for (k in a) print k}' /tmp/campusguard/clients.sig "$cur_clients_tmp" 2>/dev/null || true)"
-		for cip in $changed_ips; do
-			cg_valid_ipv4 "$cip" || continue
-			conntrack -D -s "$cip" >/dev/null 2>&1 || true
-			conntrack -D -d "$cip" >/dev/null 2>&1 || true
-		done
-	fi
-	mv -f "$cur_clients_tmp" /tmp/campusguard/clients.sig || return 1
 	printf '%s\n' "$mode" > /tmp/campusguard/active_mode
 }
 
 stop_service() {
 	cg_init_runtime || return 1
+	rm -f /tmp/campusguard/ebpf_verify.token /tmp/campusguard/admission.json
 	config_load campusguard || return 1
 	local enabled pc_table mb_table wan_pc_iface wan_mb_iface
 	config_get_bool enabled main enabled 0
-	config_get pc_table dual pc_table 1000
-	config_get mb_table dual mb_table 1001
+	config_get pc_table dual pc_table 1240
+	config_get mb_table dual mb_table 1241
 	config_get wan_pc_iface dual wan_pc_iface "wan"
 	config_get wan_mb_iface dual wan_mb_iface "wan_mb"
 
-	cg_clear_nft_rules
-	cg_clear_ecm_http_denylist
-	cg_clear_policy_routes "$pc_table" "$mb_table"
-	cg_teardown_managed_dual_wan "$wan_mb_iface"
 	local stop_rc=0
+	cg_clear_nft_rules || stop_rc=1
+	cg_clear_policy_routes "$pc_table" "$mb_table" || stop_rc=1
+	[ "$stop_rc" != 0 ] || cg_teardown_managed_dual_wan "$wan_mb_iface" || stop_rc=1
 	cg_clear_dns_rules || stop_rc=1
 	cg_restore_ipv6_policy || stop_rc=1
 	# Only strip CampusGuard's WAN DHCP fingerprint & restore tcp_timestamps when
 	# CampusGuard is actually disabled (avoid bouncing WAN DHCP on a normal restart).
 	if [ "$enabled" != "1" ]; then
+		[ "$stop_rc" != 0 ] || cg_restore_firewall || stop_rc=1
 		local cur_vid
 		cur_vid="$(uci -q get "network.${wan_pc_iface}.vendorid" || true)"
 		if [ "$cur_vid" = "MSFT 5.0" ] || [ "$cur_vid" = "android-dhcp-16" ]; then

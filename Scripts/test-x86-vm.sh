@@ -27,7 +27,24 @@ if [ "$(id -u)" -ne 0 ]; then
 	exit 1
 fi
 
-WORK="$(mktemp -d /tmp/campuswrt-vm-test.XXXXXX)"
+if [ "${CWRT_ISOLATED:-0}" != 1 ]; then
+	exec unshare --mount --net --propagation private env CWRT_ISOLATED=1 bash "$0" "$@"
+fi
+umask 077
+mkdir -p /run/netns
+mount -t tmpfs -o mode=700 tmpfs /run/netns
+ip link set lo up
+VM_RAM_MIB="${VM_RAM_MIB:-1024}"
+case "$VM_RAM_MIB" in
+	128) RESERVE_KIB=16384; SINGLE=2; DUAL=2 ;;
+	256) RESERVE_KIB=32768; SINGLE=2; DUAL=4 ;;
+	512|1024) RESERVE_KIB=65536; SINGLE=4; DUAL=4 ;;
+	*) exit 1 ;;
+esac
+export SINGLE
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/campuswrt-vm-test.XXXXXX")"
+export WORK
+. "$SCRIPT_DIR/probe/vm-checks.sh"
 echo "VM test files: $WORK"
 
 QEMU_PID=""
@@ -84,7 +101,9 @@ cleanup() {
 	for name in "${!saved_sysctls[@]}"; do
 		sysctl -qw "$name=${saved_sysctls[$name]}" || echo "Could not restore $name" >&2
 	done
-	ip addr del 203.0.113.10/32 dev lo 2>/dev/null || true
+	for ns in ns_cg_w1 ns_cg_w2 ns_cg_pc ns_cg_mb; do
+		ip netns pids "$ns" 2>/dev/null | xargs -r kill 2>/dev/null || true
+	done
 	ip netns del ns_cg_pc 2>/dev/null || true
 	ip netns del ns_cg_mb 2>/dev/null || true
 	for d in tap_cg_lan tap_cg_w1 tap_cg_w2 veth_cg_pc veth_cg_mb br_cg_lan br_cg_w1 br_cg_w2; do
@@ -105,7 +124,7 @@ qemu-img create -f qcow2 -b "$RAW_IMG" -F raw "$VM_DISK" >/dev/null
 
 echo "=== [2/6] Creating isolated 3-NIC virtual lab (LAN + WAN1 + WAN2 + PC/Mobile clients) ==="
 # Ensure host Docker br_netfilter / iptables FORWARD DROP policy on CI runners never drops test bridge frames
-set_test_sysctl net.ipv4.ip_forward 1
+set_test_sysctl net.ipv4.ip_forward 0
 set_test_sysctl net.bridge.bridge-nf-call-iptables 0
 set_test_sysctl net.bridge.bridge-nf-call-ip6tables 0
 iptables -I FORWARD -i br_cg_+ -j ACCEPT 2>/dev/null || true
@@ -120,8 +139,7 @@ for br in br_cg_lan br_cg_w1 br_cg_w2; do
 done
 
 # Host IPs on bridges (WAN1 & WAN2 gateways + LAN test probe)
-ip addr add 10.88.1.1/24 dev br_cg_w1
-ip addr add 10.88.2.1/24 dev br_cg_w2
+vm_gateways
 ip addr add 192.168.100.250/24 dev br_cg_lan
 
 # TAP interfaces for QEMU VM (eth0=LAN, eth1=WAN1, eth2=WAN2)
@@ -158,13 +176,13 @@ ip netns exec ns_cg_mb ip route add default via 192.168.100.1
 ip netns exec ns_cg_mb sysctl -qw net.ipv4.ip_default_ttl=64
 
 # Simulated campus upstream DHCP servers on WAN1 & WAN2 (log DHCP options!)
-dnsmasq --keep-in-foreground --pid-file="$WORK/dnsmasq1.pid" --interface=br_cg_w1 --bind-interfaces --port=0 \
+ip netns exec ns_cg_w1 dnsmasq --keep-in-foreground --dhcp-leasefile="$WORK/leases1" --pid-file="$WORK/dnsmasq1.pid" --interface=eth0 --bind-interfaces --port=0 \
 	--dhcp-range=10.88.1.100,10.88.1.150,12h --dhcp-option=3,10.88.1.1 \
 	--dhcp-option=6,10.88.1.1 --dhcp-leasefile="$WORK/leases1" \
 	--log-dhcp --log-facility="$WORK/dnsmasq1.log" &
 DNSMASQ1_PID=$!
 
-dnsmasq --keep-in-foreground --pid-file="$WORK/dnsmasq2.pid" --interface=br_cg_w2 --bind-interfaces --port=0 \
+ip netns exec ns_cg_w2 dnsmasq --keep-in-foreground --dhcp-leasefile="$WORK/leases2" --pid-file="$WORK/dnsmasq2.pid" --interface=eth0 --bind-interfaces --port=0 \
 	--dhcp-range=10.88.2.100,10.88.2.150,12h --dhcp-option=3,10.88.2.1 \
 	--dhcp-option=6,10.88.2.1 --dhcp-leasefile="$WORK/leases2" \
 	--log-dhcp --log-facility="$WORK/dnsmasq2.log" &
@@ -196,15 +214,10 @@ class H(BaseHTTPRequestHandler):
 
 HTTPServer((bind_ip, 80), H).serve_forever()
 PY
-python3 "$WORK/echo_http.py" 10.88.1.1 wan1 &
+ip netns exec ns_cg_w1 python3 "$WORK/echo_http.py" 0.0.0.0 wan1 &
 HTTP1_PID=$!
-python3 "$WORK/echo_http.py" 10.88.2.1 wan2 &
+ip netns exec ns_cg_w2 python3 "$WORK/echo_http.py" 0.0.0.0 wan2 &
 HTTP2_PID=$!
-
-# Simulated public internet server (RFC 5737 TEST-NET-3, reachable via both WAN1 & WAN2)
-ip addr add 203.0.113.10/32 dev lo 2>/dev/null || true
-python3 "$WORK/echo_http.py" 203.0.113.10 internet &
-HTTP_INET_PID=$!
 
 # Packet captures on WAN1 & WAN2 bridges (-U for immediate packet-buffered flush!)
 tcpdump -U -i br_cg_w1 -nn -vv -w "$WORK/wan1.pcap" 2>/dev/null &
@@ -226,7 +239,7 @@ elif [[ "$IMG_INPUT" == *efi* ]] && [ -f /usr/share/ovmf/OVMF.fd ]; then
 fi
 
 qemu-system-x86_64 $KVM_OPT $BIOS_OPT \
-	-m 1024 -smp 4 -nographic \
+	-m "$VM_RAM_MIB" -smp "${VM_CPUS:-4}" -nographic \
 	-drive file="$VM_DISK",format=qcow2,if=virtio \
 	-netdev tap,id=n0,ifname=tap_cg_lan,script=no,downscript=no \
 	-device virtio-net-pci,netdev=n0,mac=52:54:00:aa:00:01 \
@@ -240,14 +253,14 @@ QEMU_PID=$!
 
 # Helper to run SSH inside VM (OpenWrt default root has empty password)
 vm_ssh() {
-	python3 - "$1" <<'PY'
+	python3 - "$1" "${2:-25}" <<'PY'
 import os, pty, select, signal, sys, time
 cmd = sys.argv[1]
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp("ssh", [
-        "ssh", "-o", "StrictHostKeyChecking=no",
-        "-o", "UserKnownHostsFile=/dev/null",
+        "ssh", "-o", "StrictHostKeyChecking=accept-new",
+        "-o", "UserKnownHostsFile=" + os.environ["WORK"] + "/known_hosts",
         "-o", "LogLevel=ERROR",
         "-o", "ConnectTimeout=5",
         "-o", "PubkeyAuthentication=no",
@@ -255,7 +268,7 @@ if pid == 0:
     ])
 out = bytearray()
 sent_pw = False
-deadline = time.monotonic() + 25
+deadline = time.monotonic() + int(sys.argv[2])
 status = None
 eof = False
 while status is None:
@@ -346,7 +359,8 @@ assert d["enabled"] == 1, "campusguard not enabled"
 assert d["ebpf_jit"] == 1, "ebpf_jit not enabled"
 assert d["ebpf_tc_active"] == 1, "uarf Aya eBPF clsact hook not attached"
 assert d["uarf_running"] == 1, "uarf-core not running"
-assert d["nfq_bound"] >= 4, f"expected >=4 NFQUEUE workers bound, got {d['nfq_bound']}"
+import os
+assert d["nfq_bound"] == int(os.environ["SINGLE"])
 assert d["nft_campusguard"] == 1, "nft campusguard table missing"
 assert d["nft_uarf"] == 1, "nft UARF postrouting dispatch missing"
 assert d["flow_offloading_sw"] == 0 and d["flow_offloading_hw"] == 0, "flow offloading must be 0"
@@ -361,7 +375,7 @@ then
 	fail "Core runtime JSON assertion failed"
 	vm_ssh "nft list table inet campusguard; echo ---; cat /proc/net/netfilter/nfnetlink_queue 2>/dev/null || true; echo ---; logread | grep -iE 'uarf|campusguard' | tail -n 30" | tr -d '\r' || true
 else
-	pass "Core runtime, Aya eBPF clsact, UARF (4 NFQ workers), nftables, hardening, DHCP UCI & WAN1 IP verified"
+	pass "Core runtime, Aya eBPF clsact, UARF ($SINGLE NFQ workers), nftables, hardening, DHCP UCI & WAN1 IP verified"
 fi
 
 # Assertion 2: LuCI HTTP & ubus RPC health
@@ -525,7 +539,7 @@ echo "=== [5/6] Switching to Dual-Terminal Mode (dual_split: PC->WAN1 TTL128 / M
 vm_ssh "uci set campusguard.main.mode='dual_split'; uci commit campusguard; /etc/init.d/campusguard reload" >/dev/null 2>&1
 for i in $(seq 1 25); do
 	ST="$(vm_ssh "campusguard-verify --json" 2>/dev/null | tr -d '\r' || true)"
-	if echo "$ST" | grep -q '"table_1001_default": 1' && echo "$ST" | grep -q '"wan_mb_ip": "10.88.2.' && echo "$ST" | grep -q '"nft_uarf": 1' && echo "$ST" | grep -q '"nfq_bound": 4'; then
+	if echo "$ST" | grep -q '"table_1001_default": 1' && echo "$ST" | grep -q '"wan_mb_ip": "10.88.2.' && echo "$ST" | grep -q '"nft_uarf": 1' && echo "$ST" | grep -q "\"nfq_bound\": $DUAL"; then
 		break
 	fi
 	sleep 1
@@ -548,25 +562,25 @@ echo "Dual PC  response: $PC_DUAL"
 echo "Dual MB  response: $MB_DUAL"
 
 if echo "$PC_DUAL" | grep -q '"client_ip": "10.88.1.'; then
-	pass "Dual-Terminal Policy Routing: PC (TTL=128) routed strictly via WAN1 (table 1000, 10.88.1.x)"
+	pass "Dual-Terminal Policy Routing: PC (TTL=128) routed strictly via WAN1 (table 1240, 10.88.1.x)"
 else
 	fail "Dual-Terminal PC did not route via WAN1 (got: $PC_DUAL)"
 fi
 
 if echo "$MB_DUAL" | grep -q '"client_ip": "10.88.2.'; then
-	pass "Dual-Terminal Policy Routing: Mobile (TTL=64) routed strictly via WAN2 (table 1001, 10.88.2.x)"
+	pass "Dual-Terminal Policy Routing: Mobile (TTL=64) routed strictly via WAN2 (table 1241, 10.88.2.x)"
 else
 	fail "Dual-Terminal Mobile did not route via WAN2 (got: $MB_DUAL)"
 fi
 
 if echo "$PC_DUAL" | grep -q 'Windows NT 10.0'; then
-	pass "Dual-Terminal UA Split (UARF PC NFQ 10010-10011): PC HTTP rewritten to Windows Chrome UA on WAN1"
+	pass "Dual-Terminal UA Split (UARF PC NFQ starts at 10010): PC HTTP rewritten to Windows Chrome UA on WAN1"
 else
 	fail "Dual-Terminal PC UA mismatch (got: $PC_DUAL)"
 fi
 
 if echo "$MB_DUAL" | grep -q 'Android 15'; then
-	pass "Dual-Terminal UA Split (UARF Mobile NFQ 10020-10021): Mobile HTTP rewritten to Android 15 Chrome UA on WAN2"
+	pass "Dual-Terminal UA Split (UARF Mobile NFQ starts at 10020): Mobile HTTP rewritten to Android 15 Chrome UA on WAN2"
 else
 	fail "Dual-Terminal Mobile UA mismatch (got: $MB_DUAL)"
 	vm_ssh "nft list table inet campusguard; echo ---; logread | grep -i uarf | tail -n 25" | tr -d '\r' || true
@@ -582,8 +596,15 @@ else
 	head -n 20 "$WAN2_TXT" || true
 fi
 
+vm_transit 1 ns_cg_pc
+vm_transit 2 ns_cg_mb
+vm_denial
+vm_pressure
+vm_acl
+MB_MAC="$(ip netns exec ns_cg_mb cat /sys/class/net/eth0/address)"
+vm_ssh "echo \"\$((\$(date +%s)+3600)) $MB_MAC 192.168.100.102 MacBook-Pro *\" >> /tmp/dhcp.leases"
 # 5.5 Test LAN DHCP Fingerprint Classifier overriding TTL=64 (macOS/Linux laptop -> WAN1 PC!)
-vm_ssh "ACTION=add IPADDR=192.168.100.102 MACADDR=02:00:00:aa:bb:cc HOSTNAME=MacBook-Pro DNSMASQ_VENDOR_CLASS='' /etc/hotplug.d/dhcp/50-campusguard-classify" >/dev/null 2>&1
+vm_ssh "ACTION=add IPADDR=192.168.100.102 MACADDR=$MB_MAC HOSTNAME=MacBook-Pro DNSMASQ_VENDOR_CLASS='' /etc/hotplug.d/dhcp/50-campusguard-classify" >/dev/null 2>&1
 MACBOOK_DUAL="$(ip netns exec ns_cg_mb curl -s --max-time 6 -A 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)' http://203.0.113.10/macbook || true)"
 echo "DHCP-classified MacBook (TTL=64) response: $MACBOOK_DUAL"
 if echo "$MACBOOK_DUAL" | grep -q '"client_ip": "10.88.1.' && echo "$MACBOOK_DUAL" | grep -q 'Windows NT 10.0'; then
@@ -628,11 +649,16 @@ log_path = Path(__file__).with_name("dual_weblogin.log")
 
 class DP(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path == "/probe":
+        if self.path == "/online" or (self.path == "/probe" and getattr(self.server, "confirmed", False)):
+            self.server.confirmed = False
+            self.send_response(204)
+            self.end_headers()
+        elif self.path == "/probe":
             self.send_response(302)
             self.send_header("Location", "http://203.0.113.10:8089/eportal?wlanuserip=auto&ac=campus1")
             self.end_headers()
         elif self.path.startswith("/auth"):
+            self.server.confirmed = True
             rec = {
                 "client_ip": self.client_address[0],
                 "ua": self.headers.get("User-Agent", ""),
@@ -653,7 +679,9 @@ class DP(BaseHTTPRequestHandler):
 
 HTTPServer(("203.0.113.10", 8089), DP).serve_forever()
 PY
-python3 "$WORK/dual_portal.py" &
+ip netns exec ns_cg_w2 python3 "$WORK/dual_portal.py" &
+DUAL2_PID=$!
+ip netns exec ns_cg_w1 python3 "$WORK/dual_portal.py" &
 DUAL_PORTAL_PID=$!
 sleep 1
 
@@ -672,7 +700,7 @@ campusauth-ctl test-weblogin
 campusauth-ctl test-weblogin2
 " >/dev/null 2>&1 || true
 
-kill "$DUAL_PORTAL_PID" 2>/dev/null || true
+kill "$DUAL2_PID" "$DUAL_PORTAL_PID" 2>/dev/null || true
 DUAL_SYSCTLS="$(vm_ssh 'echo "$(cat /proc/sys/net/ipv4/conf/all/arp_ignore):$(cat /proc/sys/net/ipv4/conf/all/arp_announce):$(cat /proc/sys/net/ipv4/conf/all/rp_filter)"' | tr -d '\r')"
 
 if python3 - "$WORK/dual_weblogin.log" "$DUAL_SYSCTLS" <<'PY'
@@ -782,7 +810,11 @@ log_path = Path(__file__).with_name("portal_hits.log")
 
 class P(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path == "/probe":
+        if self.path == "/online" or (self.path == "/probe" and getattr(self.server, "confirmed", False)):
+            self.server.confirmed = False
+            self.send_response(204)
+            self.end_headers()
+        elif self.path == "/probe":
             self.send_response(302)
             self.send_header("Location", "http://203.0.113.10:8088/portal")
             self.end_headers()
@@ -800,6 +832,7 @@ class P(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(xml)
         elif self.path.startswith("/drcom_login"):
+            self.server.confirmed = True
             with open(log_path, "a") as f:
                 f.write("DRCOM:" + self.path + "\n")
             body = b'dr1003({"result":1,"msg":"ok"})'
@@ -830,6 +863,7 @@ class P(BaseHTTPRequestHandler):
             ok = (u == "2026001@edu" and pw == "{MD5}" + exp_hmd5 and info.startswith("{SRBX1}") and chk == exp_chk)
             with open(log_path, "a") as f:
                 f.write(f"SRUN4K:ok={ok}:u={u}:chk_match={chk == exp_chk}:info_prefix={info[:7]}\n")
+            self.server.confirmed = ok
             body = b'jQuery1124001({"error":"ok","res":"ok","suc_msg":"login_ok"})' if ok else b'jQuery1124001({"error":"auth_err"})'
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
@@ -848,6 +882,7 @@ class P(BaseHTTPRequestHandler):
         u = qs.get("UserName", [""])[0]
         p = qs.get("Password", [""])[0]
         if u == "!^Mswx0hbuser" and p == "hbpass123":
+            self.server.confirmed = True
             xml = b'<WISPAccessGatewayParam><AuthenticationReply><ResponseCode>50</ResponseCode><ReplyMessage>Login OK</ReplyMessage><LogoffURL>http://203.0.113.10:8088/logoff</LogoffURL></AuthenticationReply></WISPAccessGatewayParam>'
         else:
             xml = b'<WISPAccessGatewayParam><AuthenticationReply><ResponseCode>100</ResponseCode><ReplyMessage>Bad Creds</ReplyMessage></AuthenticationReply></WISPAccessGatewayParam>'
@@ -862,7 +897,7 @@ class P(BaseHTTPRequestHandler):
 
 HTTPServer(("203.0.113.10", 8088), P).serve_forever()
 PY
-python3 "$WORK/mock_portal.py" &
+ip netns exec ns_cg_w1 python3 "$WORK/mock_portal.py" &
 PORTAL_MOCK_PID=$!
 sleep 1
 
@@ -881,6 +916,7 @@ vm_ssh "
 uci set campusauth.esurfing.profile='hubei_mac'
 uci set campusauth.esurfing.username='hbuser'
 uci set campusauth.esurfing.password='hbpass123'
+uci set campusauth.esurfing.approved_origin='http://203.0.113.10:8088'
 uci set campusauth.esurfing.probe_url='http://203.0.113.10:8088/probe'
 uci commit campusauth
 campusauth-ctl test-esurfing
@@ -935,13 +971,15 @@ fi
 # 7.5 Test PortalRelay timed bypass creation & clean restoration
 vm_ssh "
 uci set campusauth.portalrelay.client_ip='192.168.100.102'
-uci set campusauth.portalrelay.duration='60'
+uci set campusauth.portalrelay.target_ip='203.0.113.10'
+uci set campusauth.portalrelay.target_port='80'
+uci set campusauth.portalrelay.duration='15'
 uci commit campusauth
 campusauth-ctl portalrelay-start
 " >/dev/null 2>&1
-PR_ON="$(vm_ssh "nft list table inet campusauth_relay 2>/dev/null | grep -c '192.168.100.102' || true" | tr -d '\r\n ')"
+PR_ON="$(vm_ssh "nft list set inet campusguard portal_lease 2>/dev/null | grep -c '192.168.100.102' || true" | tr -d '\r\n ')"
 vm_ssh "campusauth-ctl portalrelay-stop" >/dev/null 2>&1
-PR_OFF="$(vm_ssh "nft list table inet campusauth_relay >/dev/null 2>&1 && echo 1 || echo 0" | tr -d '\r')"
+PR_OFF="$(vm_ssh "nft list set inet campusguard portal_lease | grep -q 192.168.100.102 && echo 1 || echo 0" | tr -d '\r')"
 if [ "${PR_ON:-0}" -ge 1 ] && [ "${PR_OFF:-1}" = "0" ]; then
 	pass "PortalRelay per-client nftables bypass & clean auto-restore verified"
 else
@@ -1012,7 +1050,7 @@ vm_ssh 'ubus call luci.campusqos set_client '\''{"ip":"192.168.100.101","dl_kbps
 vm_ssh "
 uci set campusauth.sched_off.enabled='1'
 uci set campusauth.sched_on.enabled='1'
-uci set campusauth.watchdog.targets='10.88.1.1'
+uci set campusauth.watchdog.check_url='http://203.0.113.10:8088/online'
 uci commit campusauth
 campusauth-ctl apply-schedules
 " >/dev/null 2>&1
@@ -1044,10 +1082,10 @@ else
 	fail "PPPoE Server / helper test failed (pid=$PPPOE_PID sec=$PPPOE_SEC bins=$SW_BINS)"
 fi
 
-# 8.5 Unified Diagnostics (diag), Live Clients Inventory (clients), and Setup Wizard (apply_wizard) ubus RPCs
+# 8.5 Unified Diagnostics (diag), Live Clients Inventory (clients), and Setup Wizard (preview_v2) ubus RPCs
 DIAG_JSON="$(vm_ssh "ubus call luci.campusguard diag" | tr -d '\r')"
 CLIENTS_JSON="$(vm_ssh "ubus call luci.campusguard clients" | tr -d '\r')"
-WIZ_JSON="$(vm_ssh 'ubus call luci.campusguard apply_wizard '\''{"mode":"single_pc","auth":"none"}'\''' | tr -d '\r')"
+WIZ_JSON="$(vm_ssh 'ubus call luci.campusguard.ops preview_v2' | tr -d '\r')"
 echo "$DIAG_JSON" > "$WORK/diag.json"
 echo "$CLIENTS_JSON" > "$WORK/clients.json"
 echo "$WIZ_JSON" > "$WORK/wizard.json"
@@ -1058,14 +1096,20 @@ c = json.load(open(sys.argv[2]))
 w = json.load(open(sys.argv[3]))
 assert len(d.get("steps", [])) == 7, f"expected 7 diag steps, got {len(d.get('steps', []))}"
 assert any(x.get("ip") == "192.168.100.102" and x.get("detected") == "pc" for x in c.get("clients", [])), f"MacBook not in clients: {c}"
-assert w.get("ok") is True and w.get("mode") == "single_pc", f"wizard failed: {w}"
+assert w.get("accepted") is False and w.get("ok") is False and w.get("code") == "denied", f"wizard failed: {w}"
 print("DIAG_CLIENTS_WIZARD_OK")
 PY
 then
-	pass "LuCI ubus RPCs verified: 7-step Diagnostics (diag), DHCP Clients Inventory (clients), & Quick Wizard (apply_wizard)"
+	pass "LuCI ubus RPCs verified: 7-step Diagnostics (diag), DHCP Clients Inventory (clients), & unauthenticated wizard refusal"
 else
 	fail "Diagnostics / Clients / Wizard ubus RPC check failed"
 	cat "$WORK/diag.json" "$WORK/clients.json" "$WORK/wizard.json" 2>/dev/null || true
+fi
+
+if vm_wizard; then
+	pass "Authenticated wizard applied single_pc and restored the pre-image after failed WAN-zone verification"
+else
+	fail "Authenticated wizard transaction or rollback failed"
 fi
 
 # 8.6 Test UARF zero-fingerprint 'F'-fill mode + DPI Desync (first-packet reorder + low-TTL fake inject)
@@ -1174,6 +1218,7 @@ fi
 
 echo ""
 echo "=========================================================="
+vm_reboot
 echo "  CampusWRT x86_64 VM E2E Result: PASS=$PASS_CNT  FAIL=$FAIL_CNT"
 echo "=========================================================="
 [ "$FAIL_CNT" -eq 0 ]

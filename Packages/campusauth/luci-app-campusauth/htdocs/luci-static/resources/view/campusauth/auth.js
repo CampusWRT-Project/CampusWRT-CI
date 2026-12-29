@@ -58,7 +58,7 @@ return view.extend({
 			if (r.esurfingclient) activeList.push('广东天翼 ESurfingClient');
 			if (cur.multidial && cur.multidial.enabled) {
 				var mdTot = Number(cur.multidial.total_lines) || 0;
-				var mdOn = Number(cur.multidial.online) || 0;
+				var mdOn = cur.multidial.mwan_state === 'verified' ? cur.multidial.online : '—';
 				activeList.push('单线多拨 (' + mdOn + '/' + mdTot + ' 在线)');
 			}
 			if (r.watchdog) activeList.push('断网看门狗');
@@ -377,7 +377,9 @@ return view.extend({
 		o = s.option(form.Value, 'iface', _('WAN 接口')); o.default = 'wan';
 		o = s.option(form.Value, 'username', _('账号'));
 		o = s.option(form.Value, 'password', _('密码')); o.password = true;
-		o = s.option(form.Value, 'probe_url', _('重定向探测 URL')); o.default = 'http://www.baidu.com/';
+		o = s.option(form.Value, 'probe_url', _('重定向探测 URL')); o.default = 'http://connect.rom.miui.com/generate_204';
+		o = s.option(form.Value, 'approved_origin', _('允许提交凭据的认证源（协议、主机和端口）'));
+		o.placeholder = 'https://portal.example.edu';
 		o = s.option(form.Value, 'check_interval', _('保活检测间隔（秒）')); o.default = '60';
 		o = s.option(form.Button, '_test_es', _('立即测试登录'));
 		o.inputstyle = 'apply';
@@ -443,10 +445,14 @@ return view.extend({
 		/* 8. PortalRelay */
 		s = m.section(form.NamedSection, 'portalrelay', 'portalrelay', _('PortalRelay 网页认证辅助（限时放行）'));
 		bindProtoSection('portalrelay', s);
-		o = s.option(form.Flag, 'enabled', _('启用认证辅助')); o.rmempty = false;
-		o = s.option(form.Value, 'client_ip', _('放行客户端 LAN IP（留空则临时暂停全网防检测）'));
+		o = s.option(form.Value, 'client_ip', _('当前 DHCP 客户端 IPv4（必填）'));
 		o.datatype = 'ip4addr';
-		o = s.option(form.Value, 'duration', _('自动恢复倒计时（秒）')); o.default = '300';
+		o = s.option(form.Value, 'target_ip', _('批准的认证服务器 IPv4（必填）'));
+		o.datatype = 'ip4addr';
+		o = s.option(form.ListValue, 'target_port', _('认证服务 TCP 端口'));
+		o.value('443', 'HTTPS'); o.value('80', 'HTTP');
+		o = s.option(form.Value, 'duration', _('限时放行秒数（15–300）'));
+		o.default = '60'; o.datatype = 'range(15,300)';
 		o = s.option(form.Button, '_pr_start', _('立即开启限时认证窗口'));
 		o.inputstyle = 'action';
 		o.onclick = function() {

@@ -37,10 +37,9 @@ Clean-room, open-source, multi-architecture (**x86_64 VM + ARM64 Routers**) clou
 
 ## First-boot Wi-Fi
 
-The default build still provisions the shared factory Wi-Fi key for onboarding.
-Set `WRT_WORD` to a unique WPA2 passphrase before building, or change the key immediately after setup.
-A value shorter than eight characters skips Wi-Fi provisioning.
-Retiring the factory key for all builds requires a separate decision and a tested first-access path for Wi-Fi-only devices.
+Fresh units leave unkeyed access points disabled.
+Use wired LAN or console to set the administrator password and a unique wireless key before enabling the AP. Existing keyed APs keep their credentials.
+Wi-Fi-only devices need a verified per-device enrollment path before rollout.
 
 ## Local / Build-Server Quickstart
 

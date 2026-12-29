@@ -9,6 +9,11 @@ var callTelemetry = rpc.declare({
 	expect: {}
 });
 
+function coveragePercent(n, d) {
+	return Number.isSafeInteger(d) && d > 0 && Number.isSafeInteger(n) && n >= 0 && n <= d
+		? (n * 100 / d).toFixed(1) + '%' : '—';
+}
+
 function fmtNum(n) {
 	n = Number(n) || 0;
 	if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
@@ -347,10 +352,7 @@ return view.extend({
 			rTtl = diff(flat.ttl_pkts, this._prev.ttl_pkts);
 			rTcp = diff(flat.tcpts_cleared + flat.tcpwin_norm, this._prev.tcpts_cleared + this._prev.tcpwin_norm);
 			rBlk = diff(flat.blocks_total, this._prev.blocks_total);
-			rFast = diff(
-				flat.ebpf_pkts + flat.game_cdn_pkts + flat.enc_bypass_pkts + flat.non_http_pkts,
-				this._prev.ebpf_pkts + this._prev.game_cdn_pkts + this._prev.enc_bypass_pkts + this._prev.non_http_pkts
-			);
+			rFast = diff(flat.ebpf_pkts, this._prev.ebpf_pkts);
 		}
 		this._prev = flat;
 		this._prevMs = nowMs;
@@ -397,10 +399,8 @@ return view.extend({
 		var vEnc = this._rel(flat, 'enc_bypass_pkts');
 		var vNonHttp = this._rel(flat, 'non_http_pkts');
 		var vNfq = this._rel(flat, 'nfq_pkts');
-		var vFastTotal = vEbpf + vGame + vEnc + vNonHttp;
-		var vGrandTotal = vFastTotal + vNfq;
-		var offloadPct = vGrandTotal > 0 ? ((vFastTotal * 100) / vGrandTotal) : 100;
-
+		// eBPF and NFQUEUE can observe the same packet.
+		var offloadPct = coveragePercent(u.offloaded, u.eligible);
 		// KPI Cards
 		els.kpi_ua_val.textContent = fmtNum(vUa);
 		els.kpi_ua_rate.textContent = fmtRate(rUa, '次/s');
@@ -424,27 +424,20 @@ return view.extend({
 			' · QUIC ' + fmtNum(this._rel(flat, 'quic_pkts')) +
 			' · DPI-UDP ' + fmtNum(this._rel(flat, 'dpi_udp_pkts'));
 
-		els.kpi_fast_val.textContent = offloadPct.toFixed(1) + '%';
+		els.kpi_fast_val.textContent = offloadPct;
 		els.kpi_fast_rate.textContent = fmtRate(rFast, 'pps');
 		els.kpi_fast_sub.textContent = '游戏白名单 ' + fmtNum(vGame) + ' · 加密免排队 ' + fmtNum(vEnc) + ' · NFQ ' + fmtNum(vNfq);
 
-		// Stacked Offload Efficiency Bar
-		var denom = vGrandTotal > 0 ? vGrandTotal : 1;
-		var pEbpf = (vEbpf * 100 / denom);
-		var pGame = (vGame * 100 / denom);
-		var pEnc = (vEnc * 100 / denom);
-		var pNon = (vNonHttp * 100 / denom);
-		var pNfq = (vNfq * 100 / denom);
-		els.seg_ebpf.style.width = pEbpf.toFixed(2) + '%';
-		els.seg_game.style.width = pGame.toFixed(2) + '%';
-		els.seg_enc.style.width = pEnc.toFixed(2) + '%';
-		els.seg_non.style.width = pNon.toFixed(2) + '%';
-		els.seg_nfq.style.width = pNfq.toFixed(2) + '%';
-		els.leg_ebpf.textContent = 'eBPF 内核快路径 ' + pEbpf.toFixed(1) + '% (' + fmtNum(vEbpf) + ')';
-		els.leg_game.textContent = '游戏/CDN 白名单 ' + pGame.toFixed(1) + '% (' + fmtNum(vGame) + ')';
-		els.leg_enc.textContent = '443/游戏加密免排队 ' + pEnc.toFixed(1) + '% (' + fmtNum(vEnc) + ')';
-		els.leg_non.textContent = '非HTTP直通 ' + pNon.toFixed(1) + '% (' + fmtNum(vNonHttp) + ')';
-		els.leg_nfq.textContent = 'NFQUEUE 深度解析 ' + pNfq.toFixed(1) + '% (' + fmtNum(vNfq) + ')';
+		els.leg_ebpf.textContent = 'eBPF ' + fmtNum(vEbpf);
+		els.leg_game.textContent = '游戏/CDN ' + fmtNum(vGame);
+		els.leg_enc.textContent = '加密免排队 ' + fmtNum(vEnc);
+		els.leg_non.textContent = '非 HTTP ' + fmtNum(vNonHttp);
+		els.leg_nfq.textContent = 'NFQUEUE ' + fmtNum(vNfq) + ' · ' +
+			Object.entries(u.loss_by_role || {}).map(function(pair) {
+				return pair[0] + ' ' + (pair[1] ? Object.entries(pair[1]).map(function(kv) {
+					return kv[0] + '=' + (kv[1] == null ? '—' : kv[1]);
+				}).join(' · ') : '—');
+			}).join(' / ');
 
 		// Sparkline History
 		var h = this._hist;
@@ -618,22 +611,16 @@ return view.extend({
 		this._els.sys_pill = sysPill;
 		this._els.rtt_pill = rttPill;
 
-		// Stacked offload efficiency bar
-		var segEbpf = E('div', { 'class': 'cg-seg', 'style': 'background:#10b981;width:0%' });
-		var segGame = E('div', { 'class': 'cg-seg', 'style': 'background:#3b82f6;width:0%' });
-		var segEnc = E('div', { 'class': 'cg-seg', 'style': 'background:#8b5cf6;width:0%' });
-		var segNon = E('div', { 'class': 'cg-seg', 'style': 'background:#06b6d4;width:0%' });
-		var segNfq = E('div', { 'class': 'cg-seg', 'style': 'background:#f59e0b;width:0%' });
-		var legEbpf = E('span', {}, 'eBPF 内核快路径 0%');
-		var legGame = E('span', {}, '游戏/CDN 白名单 0%');
-		var legEnc = E('span', {}, '443/游戏加密免排队 0%');
-		var legNon = E('span', {}, '非HTTP直通 0%');
-		var legNfq = E('span', {}, 'NFQUEUE 深度解析 0%');
-		this._els.seg_ebpf = segEbpf;
-		this._els.seg_game = segGame;
-		this._els.seg_enc = segEnc;
-		this._els.seg_non = segNon;
-		this._els.seg_nfq = segNfq;
+		var legEbpf = E('span', {}, 'eBPF 内核快路径 —');
+		var legGame = E('span', {}, '游戏/CDN 白名单 —');
+		var legEnc = E('span', {}, '443/游戏加密免排队 —');
+		var legNon = E('span', {}, '非HTTP直通 —');
+		var legNfq = E('span', {}, 'NFQUEUE 深度解析 —');
+
+
+
+
+
 		this._els.leg_ebpf = legEbpf;
 		this._els.leg_game = legGame;
 		this._els.leg_enc = legEnc;
@@ -702,10 +689,10 @@ return view.extend({
 			]),
 			E('div', { 'class': 'cg-bar-box' }, [
 				E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:600;' }, [
-					E('span', {}, '数据包分层卸载效率（零拷贝内核直通 vs 用户态深度解析）'),
+					E('span', {}, '各处理阶段计数（同一包可能经过多个阶段）'),
 					E('span', { 'style': 'font-size:11.5px;opacity:.7;font-weight:400;' }, 'eBPF + nftables 每核无锁计数器 · tmpfs 零闪存写入')
 				]),
-				E('div', { 'class': 'cg-stack' }, [segEbpf, segGame, segEnc, segNon, segNfq]),
+
 				E('div', { 'class': 'cg-legend' }, [
 					E('span', { 'class': 'cg-leg-item' }, [E('span', { 'class': 'cg-sw', 'style': 'background:#10b981' }), legEbpf]),
 					E('span', { 'class': 'cg-leg-item' }, [E('span', { 'class': 'cg-sw', 'style': 'background:#3b82f6' }), legGame]),

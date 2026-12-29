@@ -6,7 +6,6 @@
 . /lib/functions.sh
 . /lib/functions/network.sh
 
-CG_DUAL_LOCK="/tmp/campusguard-dualwan.lock"
 
 cg_gen_unicast_mac() {
 	# Locally administered unicast MAC (x2:xx:xx:xx:xx:xx)
@@ -240,7 +239,9 @@ cg_teardown_managed_dual_wan() {
 		uci commit network
 		/etc/init.d/network reload >/dev/null 2>&1 || true
 	fi
-	ip link del cg_wan_mb 2>/dev/null || true
+	if [ "$is_managed" = 1 ] && [ "$mb_dev" = cg_wan_mb ] && ip link show cg_wan_mb >/dev/null 2>&1; then
+		ip link del cg_wan_mb || return 1
+	fi
 	rm -f /tmp/campusguard/dual_topology /tmp/campusguard/wan_mb_dev
 }
 
@@ -250,105 +251,34 @@ cg_valid_route_tables() {
 	[ "$1" != "$2" ] || return 1
 	for table in "$1" "$2"; do
 		case "$table" in ''|*[!0-9]*|0*|253|254|255|???????????*) return 1 ;; esac
-		[ "$table" -le 4294967295 ] 2>/dev/null || return 1
+		[ "$table" -ge 256 ] && { [ "$table" -lt 1000 ] || [ "$table" -gt 1023 ]; } && [ "$table" -le 4294967295 ] 2>/dev/null || return 1
 	done
 }
 
-cg_clear_policy_routes() {
-	local pc_table="${1:-1000}"
-	local mb_table="${2:-1001}"
-	cg_valid_route_tables "$pc_table" "$mb_table" || return 1
-	local had_cg_rules=0
-	local mwan_en="0"
-	[ "$(uci -q get campusmwan.main.enabled 2>/dev/null || echo 0)" = "1" ] && mwan_en="1"
+cg_policy_tx() (
+	umask 077
+	cg_init_runtime || exit 1
+	exec 7>"${CAMPUSWRT_LOCK_DIR:-/var/lock}/campuswrt-owner.lock" 8>"${CAMPUSWRT_LOCK_DIR:-/var/lock}/campusguard-nft.lock"
+	flock -w 2 7 && flock -w 2 8 || exit 1
+	ucode /lib/campusguard/routes.uc "$@"
+)
 
-	lock "$CG_DUAL_LOCK"
-	while ip -4 rule del pref 100 2>/dev/null; do had_cg_rules=1; done
-	while ip -4 rule del pref 101 2>/dev/null; do had_cg_rules=1; done
-	while ip -4 rule del pref 110 2>/dev/null; do had_cg_rules=1; done
-	while ip -4 rule del pref 111 2>/dev/null; do had_cg_rules=1; done
-	# Never flush table 1000/1001 unless CampusGuard actually owned dual_split rules
-	# AND CampusMWAN is not actively managing per-WAN routing tables.
-	if [ "$had_cg_rules" -eq 1 ] && [ "$mwan_en" != "1" ]; then
-		ip -4 route flush table "$pc_table" 2>/dev/null || true
-		ip -4 route flush table "$mb_table" 2>/dev/null || true
-	fi
-	lock -u "$CG_DUAL_LOCK"
+cg_clear_policy_routes() {
+	cg_policy_tx clear
 }
 
 cg_refresh_policy_routes() {
-	local wan_pc_iface="$1"
-	local wan_mb_iface="$2"
-	local pc_table="${3:-1000}"
-	local mb_table="${4:-1001}"
-	cg_valid_route_tables "$pc_table" "$mb_table" || return 1
-	local failover="${5:-fallback}"
-
+	local pc_ip pc_dev pc_gw mb_ip mb_dev mb_gw lan_dev
+	cg_valid_route_tables "$3" "$4" || return 1
 	network_flush_cache
-	local pc_ip pc_dev pc_gw mb_ip mb_dev mb_gw lan_dev lan_net
-	network_get_ipaddr pc_ip "$wan_pc_iface"
-	network_get_device pc_dev "$wan_pc_iface"
-	network_get_gateway pc_gw "$wan_pc_iface"
-
-	network_get_ipaddr mb_ip "$wan_mb_iface"
-	network_get_device mb_dev "$wan_mb_iface"
-	network_get_gateway mb_gw "$wan_mb_iface"
-
-	network_get_device lan_dev lan
-	[ -n "$lan_dev" ] || lan_dev="br-lan"
-	lan_net="$(ip -4 route show dev "$lan_dev" proto kernel scope link 2>/dev/null | awk '{print $1; exit}')"
-
+	network_get_ipaddr pc_ip "$1"
+	network_get_device pc_dev "$1"
+	network_get_gateway pc_gw "$1"
+	network_get_ipaddr mb_ip "$2"
+	network_get_device mb_dev "$2"
+	network_get_gateway mb_gw "$2"
+	network_get_device lan_dev lan || return 1
+	cg_policy_tx refresh "$3" "$4" "$5" "$pc_dev" "$pc_ip" "$pc_gw" "$mb_dev" "$mb_ip" "$mb_gw" "$lan_dev" || return 1
 	cg_apply_dual_sysctls "$pc_dev" "$mb_dev"
-
-	lock "$CG_DUAL_LOCK"
-
-	while ip -4 rule del pref 100 2>/dev/null; do :; done
-	while ip -4 rule del pref 101 2>/dev/null; do :; done
-	while ip -4 rule del pref 110 2>/dev/null; do :; done
-	while ip -4 rule del pref 111 2>/dev/null; do :; done
-
-	ip -4 route flush table "$pc_table" 2>/dev/null || true
-	ip -4 route flush table "$mb_table" 2>/dev/null || true
-
-	_cg_is_p2p_dev() {
-		case "$1" in
-			ppp*|l2tp-*|wg*) return 0 ;;
-			*) return 1 ;;
-		esac
-	}
-
-	if [ -n "$pc_dev" ] && { [ -n "$pc_gw" ] || _cg_is_p2p_dev "$pc_dev"; }; then
-		[ -n "$lan_net" ] && ip -4 route replace "$lan_net" dev "$lan_dev" table "$pc_table" 2>/dev/null || true
-		local pc_net
-		pc_net="$(ip -4 route show dev "$pc_dev" proto kernel scope link 2>/dev/null | awk '{print $1; exit}')"
-		[ -n "$pc_net" ] && ip -4 route replace "$pc_net" dev "$pc_dev" table "$pc_table" 2>/dev/null || true
-		if [ -n "$pc_gw" ]; then
-			ip -4 route replace default via "$pc_gw" dev "$pc_dev" table "$pc_table" 2>/dev/null || true
-		else
-			ip -4 route replace default dev "$pc_dev" table "$pc_table" 2>/dev/null || true
-		fi
-		ip -4 rule add fwmark 0x10000000/0xf0000000 lookup "$pc_table" pref 100
-		[ -n "$pc_ip" ] && ip -4 rule add from "$pc_ip" lookup "$pc_table" pref 110
-	fi
-
-	if [ -n "$mb_dev" ] && { [ -n "$mb_gw" ] || _cg_is_p2p_dev "$mb_dev"; }; then
-		[ -n "$lan_net" ] && ip -4 route replace "$lan_net" dev "$lan_dev" table "$mb_table" 2>/dev/null || true
-		local mb_net
-		mb_net="$(ip -4 route show dev "$mb_dev" proto kernel scope link 2>/dev/null | awk '{print $1; exit}')"
-		[ -n "$mb_net" ] && ip -4 route replace "$mb_net" dev "$mb_dev" table "$mb_table" 2>/dev/null || true
-		if [ -n "$mb_gw" ]; then
-			ip -4 route replace default via "$mb_gw" dev "$mb_dev" table "$mb_table" 2>/dev/null || true
-		else
-			ip -4 route replace default dev "$mb_dev" table "$mb_table" 2>/dev/null || true
-		fi
-		ip -4 rule add fwmark 0x20000000/0xf0000000 lookup "$mb_table" pref 101
-		[ -n "$mb_ip" ] && ip -4 rule add from "$mb_ip" lookup "$mb_table" pref 111
-	elif [ "$failover" = "strict" ]; then
-		# Strict anti-leak: when Wi-Fi / WAN2 is down, never spill Android UA onto Windows WAN1
-		[ -n "$lan_net" ] && ip -4 route replace "$lan_net" dev "$lan_dev" table "$mb_table" 2>/dev/null || true
-		ip -4 route replace blackhole default table "$mb_table" 2>/dev/null || true
-		ip -4 rule add fwmark 0x20000000/0xf0000000 lookup "$mb_table" pref 101
-	fi
-
-	lock -u "$CG_DUAL_LOCK"
+	return 0
 }

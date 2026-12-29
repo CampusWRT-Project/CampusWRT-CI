@@ -30,6 +30,7 @@ service_started() {
 }
 
 ca_start() {
+	umask 077
 	ca_init_runtime || return 1
 	chmod 600 /etc/config/campusauth /etc/config/multidial /etc/config/wg_stun /etc/campusauth/dogcom.conf 2>/dev/null || true
 	config_load campusauth || return 1
@@ -51,6 +52,17 @@ ca_start() {
 	config_get_bool en_wd watchdog enabled 0
 	config_get_bool en_ps pppoe_srv enabled 0
 	config_get_bool en_py pppoe_relay enabled 0
+
+	umask 077
+	local adapter iface
+	: > /tmp/campusauth/owners.new || return 1
+	for adapter in mentohust minieap drcom atclient esurfing weblogin netkeeper watchdog; do
+		[ "$(uci -q get "campusauth.$adapter.enabled")" = 1 ] || continue
+		iface="$(uci -q get "campusauth.$adapter.iface" || echo wan)"
+		printf '%s\n' "$iface" >> /tmp/campusauth/owners.new || return 1
+	done
+	[ "$en_wl2" != 1 ] || printf '%s\n' "$(uci -q get campusauth.weblogin.iface2 || echo wan_mb)" >> /tmp/campusauth/owners.new
+	mv /tmp/campusauth/owners.new /tmp/campusauth/owners || return 1
 
 	if [ "$en_mh" = "1" ] && command -v mentohust >/dev/null 2>&1; then
 		procd_open_instance "mentohust1"
@@ -110,11 +122,8 @@ ca_start() {
 		fi
 	fi
 
-	if [ "$en_pr" = "1" ]; then
-		/lib/campusauth/portalrelay.sh start </dev/null >/dev/null 2>&1 1000>&- &
-	else
-		/lib/campusauth/portalrelay.sh stop --keep-uci >/dev/null 2>&1 || true
-	fi
+	# Revoke on restart. An enabled configuration never renews a timed grant.
+	/lib/campusauth/portalrelay.sh stop || return 1
 
 	if [ "$en_wd" = "1" ]; then
 		procd_open_instance "watchdog"
@@ -139,6 +148,7 @@ ca_start() {
 }
 
 stop_service() {
+	rm -f /tmp/campusauth/owners
 	/lib/campusauth/portalrelay.sh stop --keep-uci >/dev/null 2>&1 || true
 	rm -f /tmp/campusauth/8021x_ok
 }

@@ -10,6 +10,9 @@ cmd="${1:-status}"
 [ "$#" -eq 0 ] || shift
 
 apply_netkeeper() {
+	umask 077
+	exec 7>"${CAMPUSWRT_LOCK_DIR:-/var/lock}/campuswrt-owner.lock"
+	flock -w 2 7 || return 1
 	config_load campusauth
 	local enabled iface province custom_radius custom_prefix username password auth_proto wait_8021x orig_proto cur_proto
 	config_get_bool enabled netkeeper enabled 0
@@ -17,8 +20,8 @@ apply_netkeeper() {
 	config_get province netkeeper province "chongqing"
 	config_get custom_radius netkeeper custom_radius ""
 	config_get custom_prefix netkeeper custom_prefix ""
-	config_get username netkeeper username ""
-	config_get password netkeeper password ""
+	username="$(ca_credential netkeeper username)" || exit 1
+	password="$(ca_credential netkeeper password)" || exit 1
 	config_get auth_proto netkeeper auth_proto "auto"
 	config_get_bool wait_8021x netkeeper wait_8021x 0
 	config_get orig_proto netkeeper orig_proto ""
@@ -28,6 +31,7 @@ apply_netkeeper() {
 
 	if [ "$enabled" = "1" ]; then
 		if [ -n "$cur_proto" ] && [ "$cur_proto" != "netkeeper" ]; then
+			ucode /lib/campusauth/netkeeper.uc before "$iface" || return 1
 			uci set "campusauth.netkeeper.orig_proto=${cur_proto}" || return 1
 			uci commit campusauth || return 1
 		fi
@@ -50,21 +54,29 @@ apply_netkeeper() {
 			fi
 		} | uci -q batch || return 1
 		uci commit network || return 1
-		chmod 600 /etc/config/network 2>/dev/null || true
-		ifup "$iface" >/dev/null 2>&1 &
+		chmod 600 /etc/config/network || return 1
+		ucode /lib/campusauth/netkeeper.uc applied "$iface" || return 1
+		flock -u 7 || return 1
+		ca_init_runtime
+		ca_attempt_begin netkeeper "$iface" || return 1
+		CA_SUBMITTED=true
+		ifup "$iface" >/dev/null 2>&1 || { ca_attempt_finish unavailable; return 1; }
+		if ca_iface_ipv4 "$iface" netkeeper >/dev/null && ca_probe "$CA_DEV" "$(uci -q get campusauth.watchdog.check_url)" "$(uci -q get campusauth.watchdog.sentinel)"; then
+			ca_attempt_finish confirmed || return 1
+		else
+			ca_attempt_finish unknown_after_submit
+			echo '{"ok":false,"accepted":true,"code":"unknown_after_submit"}'
+			return 0
+		fi
 		echo '{"ok":true,"proto":"netkeeper"}'
-	elif [ "$cur_proto" = "netkeeper" ]; then
-		local restore_proto="${orig_proto:-dhcp}"
-		[ "$restore_proto" = "netkeeper" ] && restore_proto="dhcp"
-		uci set "network.${iface}.proto=${restore_proto}" || return 1
-		uci -q delete "network.${iface}.nk_province" || true
-		uci -q delete "network.${iface}.nk_radius" || true
-		uci -q delete "network.${iface}.nk_prefix" || true
-		uci -q delete "network.${iface}.auth_proto" || true
-		uci -q delete "network.${iface}.wait_8021x" || true
-		uci commit network || return 1
-		chmod 600 /etc/config/network 2>/dev/null || true
-		ifup "$iface" >/dev/null 2>&1 &
+	elif [ "$cur_proto" = "netkeeper" ] || [ -s "/etc/campusauth/local/network-$iface.json" ]; then
+		ucode /lib/campusauth/netkeeper.uc restore "$iface" || return 1
+		local restore_proto
+		restore_proto="$(uci -q get "network.$iface.proto")" || return 1
+		chmod 600 /etc/config/network || return 1
+		flock -u 7 || return 1
+		ubus call network reload >/dev/null && ifup "$iface" || return 1
+		rm -f "/etc/campusauth/local/network-$iface.json" || return 1
 		printf '{"ok":true,"proto":"%s"}\n' "$(ca_json_esc "$restore_proto")"
 	else
 		echo '{"ok":true,"proto":"unchanged"}'
@@ -72,7 +84,7 @@ apply_netkeeper() {
 }
 
 status_json() {
-	local mh=0 me=0 dr=0 at=0 es=0 esc=0 wl=0 pr=0 nk=0 wd=0 psrv=0 prel=0 md_en=0 md_lines=0 md_online=0
+	local mh=0 me=0 dr=0 at=0 es=0 esc=0 wl=0 pr=0 nk=0 wd=0 psrv=0 prel=0 md_en=0 md_lines=0 md_online=null md_state=missing
 	# BusyBox ps columns depend on the build configuration.
 	local flags
 	flags="$(ps w | awk '
@@ -95,7 +107,7 @@ status_json() {
 	read -r mh me dr at es esc wl wd psrv prel <<EOF
 $flags
 EOF
-	[ -f /tmp/campusauth/portalrelay.state ] && pr=1
+	/lib/campusauth/portalrelay.sh status | grep -q '"state":"active"' && pr=1
 	local nk_iface
 	nk_iface="$(uci -q get campusauth.netkeeper.iface || echo wan)"
 	[ "$(uci -q get "network.${nk_iface}.proto")" = "netkeeper" ] && nk=1
@@ -106,9 +118,14 @@ EOF
 			md_json="$(/usr/bin/multidial-ctl summary 2>/dev/null || true)"
 			if [ -n "$md_json" ]; then
 				md_lines="$(printf '%s' "$md_json" | jsonfilter -e '@.summary.total_lines' 2>/dev/null || echo 0)"
-				md_online="$(printf '%s' "$md_json" | jsonfilter -e '@.summary.mwan_online' 2>/dev/null || echo 0)"
+				md_state="$(printf '%s' "$md_json" | jsonfilter -e '@.summary.mwan_state' 2>/dev/null)"
+				case "$md_state" in
+					verified) md_online="$(printf '%s' "$md_json" | jsonfilter -e '@.summary.mwan_online' 2>/dev/null)" ;;
+					stale|missing) ;;
+					*) md_state=unverified ;;
+				esac
 				[ -n "$md_lines" ] || md_lines=0
-				[ -n "$md_online" ] || md_online=0
+				case "$md_online" in ''|*[!0-9]*) md_online=null ;; esac
 			fi
 		fi
 	fi
@@ -147,7 +164,8 @@ EOF
   "multidial": {
     "enabled": ${md_en},
     "total_lines": ${md_lines},
-    "online": ${md_online}
+    "online": ${md_online},
+    "mwan_state": "${md_state}"
   },
   "running": {
     "mentohust": ${mh},
@@ -184,8 +202,21 @@ case "$cmd" in
 	status|summary)
 		status_json
 		;;
+	export-portable)
+		ucode -e '
+			import { cursor } from "uci";
+			let u=cursor(), out={schema_version:1,settings:{}};
+			for (let sec in ["watchdog","weblogin","esurfing","netkeeper"]) {
+				out.settings[sec]={};
+				for (let key in ["interval","check_interval","max_fail"]) {
+					let v=u.get("campusauth",sec,key);
+					if (v && match(v,/^[0-9]{1,5}$/)) out.settings[sec][key]=int(v);
+				}
+			}
+			printf("%J\n",out);
+		' ;;
 	apply-netkeeper)
-		apply_netkeeper || echo '{"ok":false}'
+		apply_netkeeper || { echo '{"ok":false}'; exit 1; }
 		;;
 	test-esurfing)
 		/lib/campusauth/esurfing_runner.sh --once

@@ -23,7 +23,6 @@ on:
 
 permissions:
   contents: write
-  actions: write
 
 jobs:
   qcb:
@@ -40,7 +39,6 @@ jobs:
       WRT_THEME: maofan
       WRT_NAME: CampusWRT
       WRT_SSID: CampusWRT
-      WRT_WORD: 12345678
       WRT_IP: 192.168.100.1
       WRT_REPO: https://github.com/VIKINGYFY/immortalwrt.git
       WRT_BRANCH: owrt

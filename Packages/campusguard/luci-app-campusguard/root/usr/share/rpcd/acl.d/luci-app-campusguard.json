@@ -1,18 +1,57 @@
 {
-  "luci-app-campusguard": {
-    "description": "Grant UCI and ubus RPC access for CampusGuard",
+  "campuswrt-read": {
+    "description": "Redacted CampusWRT status",
     "read": {
-      "uci": [ "campusguard", "network", "dhcp" ],
       "ubus": {
-        "luci.campusguard": [ "status", "capture", "live_audit", "diag", "clients" ],
-        "luci.campusguard.stats": [ "get", "summary" ]
+        "luci.campusguard.stats": [
+          "summary_v2"
+        ]
       }
-    },
+    }
+  },
+  "campuswrt-operate": {
+    "description": "Caller-bound changes",
     "write": {
-      "uci": [ "campusguard" ],
       "ubus": {
-        "luci.campusguard": [ "reload", "repair", "apply_wizard" ],
-        "luci.campusqos": [ "set_client", "set_client_priority" ]
+        "luci.campusguard.ops": [
+          "preview_v2",
+          "apply_v2",
+          "operation_v2",
+          "confirm_v2"
+        ]
+      }
+    }
+  },
+  "campuswrt-diagnose": {
+    "description": "Bounded diagnostics",
+    "write": {
+      "ubus": {
+        "luci.campusguard": [
+          "capture",
+          "live_audit",
+          "diag",
+          "status",
+          "clients"
+        ],
+        "luci.campusguard.stats": [
+          "get",
+          "summary"
+        ]
+      }
+    }
+  },
+  "campuswrt-maintain": {
+    "description": "Guard policy editor and local service maintenance",
+    "write": {
+      "uci": [
+        "campusguard"
+      ],
+      "ubus": {
+        "luci.campusguard": [
+          "clients",
+          "repair",
+          "reload"
+        ]
       }
     }
   }

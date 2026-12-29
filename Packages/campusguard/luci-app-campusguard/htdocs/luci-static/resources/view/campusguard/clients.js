@@ -15,7 +15,7 @@ var callClients = rpc.declare({
 const callQosSetPriority = rpc.declare({
 	object: 'luci.campusqos',
 	method: 'set_client_priority',
-	params: ['ip', 'priority']
+	params: ['ip', 'priority', 'lease_epoch']
 });
 
 function clsPill(cls) {
@@ -68,10 +68,15 @@ return view.extend({
 		};
 
 		var quickQosVip = function(c) {
-			if (!c.ip) return;
-			callQosSetPriority(c.ip, 'gaming').then(function(r) {
+			if (!c.ip || !c.lease_epoch) return;
+			callQosSetPriority(c.ip, 'gaming', c.lease_epoch).then(function(r) {
 				if (r && r.ok) {
 					ui.addNotification(null, E('p', {}, [_('已将 %s (%s) 的 CampusQoS 优先级设为电竞，保留原有限速和启用状态。').format(c.hostname || c.ip, c.ip)]), 'info');
+				} else if (r && r.code === 'lease_changed') {
+					return callClients().then(function(fresh) {
+						renderList(fresh);
+						ui.addNotification(null, E('p', _('租约已变更，已刷新终端列表，请重新选择。')), 'warning');
+					});
 				} else {
 					ui.addNotification(null, E('p', _('同步 CampusQoS 失败，请确认已安装并启用 CampusQoS。')), 'warning');
 				}
@@ -110,7 +115,7 @@ return view.extend({
 						E('td', { 'class': 'cw-mono', 'style': 'opacity:.8;max-width:200px;word-break:break-all;' }, [String(c.vendor || '-')]),
 						E('td', {}, clsPill(c.detected)),
 						E('td', { 'style': 'text-align:right;' }, E('div', { 'class': 'cw-btn-group', 'style': 'justify-content:flex-end;' }, [
-							E('button', { 'class': 'cbi-button cbi-button-apply cw-btn-xs', 'click': function() { quickQosVip(c); } }, _('QoS VIP')),
+							E('button', { 'class': 'cbi-button cbi-button-apply cw-btn-xs', 'disabled': !c.lease_epoch, 'click': function() { quickQosVip(c); } }, _('QoS VIP')),
 							E('button', { 'class': 'cbi-button cbi-button-action cw-btn-xs', 'click': function() { quickAssign(c, null, null, true); } }, _('放行DoH')),
 							E('button', { 'class': 'cbi-button cbi-button-action cw-btn-xs', 'click': function() { quickAssign(c, 'pc', null, null); } }, _('PC口')),
 							E('button', { 'class': 'cbi-button cbi-button-action cw-btn-xs', 'click': function() { quickAssign(c, 'mobile', null, null); } }, _('手机口')),

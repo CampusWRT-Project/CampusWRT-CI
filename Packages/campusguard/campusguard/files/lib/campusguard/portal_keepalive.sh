@@ -47,23 +47,41 @@ fi
 
 [ "$interval" -ge 10 ] 2>/dev/null || interval=60
 
-logger -t campusguard-portal "Portal keepalive started (interval=${interval}s, check=${check_url})"
-
-while true; do
-	valid_http_url "$check_url" || check_url="http://connect.rom.miui.com/generate_204"
-	code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -A "$probe_ua" -o /dev/null -w '%{http_code}' --max-time 5 -- "$check_url" 2>/dev/null)" || code="000"
-	[ -n "$code" ] || code="000"
-	if [ "$code" != "204" ] && [ "$code" != "200" ]; then
-		logger -t campusguard-portal "Connectivity check returned HTTP ${code}; attempting portal login"
-		if { [ "$use_custom_script" = "1" ] || [ "$custom_script" = "$FIXED_CUSTOM_SCRIPT" ]; } && [ -f "$FIXED_CUSTOM_SCRIPT" ] && [ -x "$FIXED_CUSTOM_SCRIPT" ]; then
-			( umask 077 && "$FIXED_CUSTOM_SCRIPT" >"$PORTAL_LOG" 2>&1 ) || true
-		elif valid_http_url "$login_url"; then
-			if [ "$login_method" = "POST" ]; then
-				( umask 077 && printf '%s' "$login_data" | curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -A "$login_ua" -m 10 -X POST --data-binary @- -- "$login_url" >"$PORTAL_LOG" 2>&1 ) || true
-			else
-				( umask 077 && curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -A "$login_ua" -m 10 -- "$login_url" >"$PORTAL_LOG" 2>&1 ) || true
-			fi
-		fi
+. /lib/functions/network.sh
+config_get iface portal iface wan
+umask 077
+portal_tick() (
+	local dev idx code body retry now
+	[ ! -f /tmp/campusauth/owners ] || ! grep -Fxq "$iface" /tmp/campusauth/owners || exit 0
+	network_flush_cache
+	network_get_device dev "$iface" || exit 1
+	read -r idx < "/sys/class/net/$dev/ifindex" || exit 1
+	exec 6>"/var/lock/campuswrt-recovery-$idx.lock"
+	flock -n 6 || exit 0
+	now="$(cut -d. -f1 /proc/uptime)"
+	retry="/tmp/campusguard/retry-$idx"
+	[ ! -s "$retry" ] || [ "$now" -ge "$(cat "$retry")" ] || exit 0
+	valid_http_url "$check_url" || exit 1
+	body="$(mktemp /tmp/campusguard/probe.XXXXXX)" || exit 1
+	trap 'rm -f "$body"' EXIT
+	code="$(curl -q -4 --noproxy '*' --interface "$dev" --max-filesize 512 -s -A "$probe_ua" -o "$body" -w '%{http_code}' --max-time 5 -- "$check_url")" || exit 1
+	case "$code" in
+		204) [ ! -s "$body" ]; exit $? ;;
+		200) printf %s 'Microsoft Connect Test' | cmp -s - "$body"; exit $? ;;
+		301|302|303|307) ;;
+		*) exit 1 ;;
+	esac
+	valid_http_url "$login_url" || exit 1
+	printf '%s\\n' "$((now+120))" > "$retry" || exit 1
+	[ ! -f /tmp/campusauth/owners ] || ! grep -Fxq "$iface" /tmp/campusauth/owners || exit 0
+	printf 'url = "%s"\\n' "$login_url" > "$body" || exit 1
+	if [ "$login_method" = POST ]; then
+		printf %s "$login_data" | curl -q -K "$body" --interface "$dev" -s -m 10 --data-binary @- -o /dev/null
+	else
+		curl -q -K "$body" --interface "$dev" -s -m 10 -o /dev/null
 	fi
+)
+while true; do
+	portal_tick
 	sleep "$interval"
 done

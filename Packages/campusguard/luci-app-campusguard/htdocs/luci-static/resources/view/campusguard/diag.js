@@ -7,12 +7,35 @@
 var callDiag = rpc.declare({ object: 'luci.campusguard', method: 'diag', expect: {} });
 var callAudit = rpc.declare({ object: 'luci.campusguard', method: 'live_audit', params: [ 'seconds' ], expect: {} });
 var callRepair = rpc.declare({ object: 'luci.campusguard', method: 'repair', params: [ 'action' ], expect: {} });
-var callWizard = rpc.declare({
-	object: 'luci.campusguard',
-	method: 'apply_wizard',
-	params: [ 'mode', 'auth', 'username', 'password', 'province', 'esurfing_profile' ],
-	expect: {}
-});
+function op(method, params) {
+	return rpc.declare({ object: 'luci.campusguard.ops', method: method, params: params, expect: {} });
+}
+var preview = op('preview_v2', ['intent', 'base_generation']);
+var apply = op('apply_v2', ['plan_id', 'request_id']);
+var operation = op('operation_v2', ['operation_id']);
+var replaceSecret = rpc.declare({ object: 'luci.campusauth.secrets', method: 'replace_v2',
+	params: ['account','action','username','password'], expect: {} });
+
+async function callWizard(mode, auth, username, password, province, profile) {
+	var intent = { mode: mode, auth: auth, province: province, esurfing_profile: profile };
+	var p = await preview(intent, 0);
+	if (p.code === 'stale_base') p = await preview(intent, p.desired_generation);
+	if (!p.ok) return p;
+	if (username || password) {
+		var saved = await replaceSecret(auth, 'replace', username, password);
+		if (!saved.ok) return saved;
+	}
+	var bytes = window.crypto.getRandomValues(new Uint8Array(16));
+	var request = Array.from(bytes, function(v) { return v.toString(16).padStart(2, '0'); }).join('');
+	var r = await apply(p.plan_id, request);
+	if (!r.accepted) return r;
+	ui.addNotification(null, E('p', _('请求已接受，正在核验服务状态。')), 'info');
+	for (var i = 0; i < 30 && ['applying','verifying','rolling_back'].includes(r.phase); i++) {
+		await new Promise(function(resolve) { setTimeout(resolve, 1000); });
+		r = await operation(r.operation_id);
+	}
+	return r;
+}
 
 function stepPill(st) {
 	if (st === 'pass') return cgui.pill('ok', '正常');
@@ -243,7 +266,10 @@ return view.extend({
 						'class': 'cbi-button cbi-button-apply',
 						'click': function() {
 							callWizard(modeSel.value, authSel.value, userInp.value, passInp.value, nkSel.value, esSel.value).then(function(res) {
-								ui.addNotification(null, E('p', res.ok ? _('向导配置已一键应用并重载服务！') : _('向导应用失败。')), res.ok ? 'info' : 'error');
+
+								var verified = res.ok && res.phase === 'applied' && res.applied_generation === res.desired_generation;
+								ui.addNotification(null, E('p', verified ? _('服务状态已核验。') :
+									_('尚未核验生效') + ' · ' + (res.phase || res.code || 'unknown')), verified ? 'info' : 'warning');
 								setTimeout(function() { callDiag().then(renderDiagTable); }, 1500);
 							});
 						}
@@ -263,8 +289,8 @@ return view.extend({
 						nkSel
 					]),
 					E('div', { 'class': 'cw-step' }, [
-						E('div', { 'class': 'cw-step-hd' }, [E('span', { 'class': 'cw-step-num' }, '3'), _('填写认证凭据')]),
-						E('div', { 'style': 'font-size:12px;opacity:.72;' }, _('无需认证可留空直接应用')),
+						E('div', { 'class': 'cw-step-hd' }, [E('span', { 'class': 'cw-step-num' }, '3'), _('更新本机认证凭据')]),
+						E('div', { 'style': 'font-size:12px;opacity:.72;' }, _('留空保留原凭据。凭据单独保存，配置回滚时不会撤销。')),
 						userInp,
 						passInp
 					])

@@ -100,10 +100,10 @@ return view.extend({
 					cgui.pill(st.wan_pc_ip && st.wan_pc_ip !== 'none' ? 'ok' : 'warn', st.wan_pc_ip || '无 WAN IP'), [
 						[_('PC 主出口网卡'), st.wan_pc_dev || '-'],
 						[_('PC 主出口 IP'), st.wan_pc_ip || '-'],
-						[_('PC 策略表 (table 1000)'), cgui.pill(st.table_1000_default ? 'ok' : 'muted', st.table_1000_default ? '已就绪' : '单线无需')],
+						[_('PC 策略表 (IPv4)'), cgui.pill(st.table_1000_default ? 'ok' : 'muted', st.table_1000_default ? '已就绪' : '单线无需')],
 						[_('移动副出口网卡'), st.wan_mb_dev || 'none'],
 						[_('移动副出口 IP'), st.wan_mb_ip || 'none'],
-						[_('移动策略表 (table 1001)'), cgui.pill(st.table_1001_default ? 'ok' : 'muted', st.table_1001_default ? '已就绪' : '未启用')]
+						[_('移动策略表 (IPv4)'), cgui.pill(st.table_1001_default ? 'ok' : 'muted', st.table_1001_default ? '已就绪' : '未启用')]
 					])
 			]),
 			E('div', { 'class': 'cw-card' }, [

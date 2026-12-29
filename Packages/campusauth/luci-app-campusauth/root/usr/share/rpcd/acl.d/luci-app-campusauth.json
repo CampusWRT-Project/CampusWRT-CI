@@ -1,19 +1,61 @@
 {
-  "luci-app-campusauth": {
-    "description": "Grant UCI and ubus RPC access for CampusAuth and Single-Line Multi-Dial",
+  "campuswrt-read": {
+    "description": "Redacted CampusWRT status",
     "read": {
-      "uci": [ "campusauth" ],
       "ubus": {
-        "luci.campusauth": [ "status", "summary", "log", "read_file", "detect_portal" ],
-        "luci.multidial": [ "status" ]
+        "luci.campusauth": [
+          "summary_v2"
+        ],
+        "luci.multidial": [
+          "summary_v2"
+        ]
       }
-    },
+    }
+  },
+  "campuswrt-diagnose": {
+    "description": "Bounded diagnostics",
     "write": {
-      "uci": [ "campusauth" ],
       "ubus": {
-        "luci.campusauth": [ "reload", "apply_netkeeper", "test_weblogin", "test_weblogin2", "test_esurfing", "detect_portal", "test_notify", "portalrelay", "apply_schedules", "auto_ifdown", "auto_ifup", "write_file" ],
-        "luci.multidial": [ "save_and_apply" ]
+        "luci.campusauth": [
+          "detect_portal"
+        ]
       }
+    }
+  },
+  "campuswrt-secrets": {
+    "description": "Write-only account replacement",
+    "write": {
+      "ubus": {
+        "luci.campusauth.secrets": [
+          "replace_v2"
+        ]
+      }
+    }
+  },
+  "campuswrt-maintain": {
+    "description": "Local administrator maintenance",
+    "write": {
+      "ubus": {
+        "luci.campusauth": [
+          "portalrelay",
+          "apply_schedules",
+          "reload",
+          "summary",
+          "apply_netkeeper",
+          "test_weblogin",
+          "test_weblogin2",
+          "test_esurfing",
+          "auto_ifdown",
+          "auto_ifup",
+          "test_notify",
+          "read_file",
+          "write_file",
+          "log"
+        ]
+      },
+      "uci": [
+        "campusauth"
+      ]
     }
   }
 }

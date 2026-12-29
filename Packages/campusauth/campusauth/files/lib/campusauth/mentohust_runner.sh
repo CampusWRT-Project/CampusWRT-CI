@@ -35,8 +35,8 @@ if [ "$ROLE" = "secondary" ]; then
 	config_get start_mode mentohust start_mode2 "0"
 	config_get dhcp_mode mentohust dhcp_mode2 "0"
 else
-	config_get username mentohust username ""
-	config_get password mentohust password ""
+	username="$(ca_credential mentohust username)" || exit 1
+	password="$(ca_credential mentohust password)" || exit 1
 	config_get iface mentohust iface "wan"
 	config_get start_mode mentohust start_mode "0"
 	config_get dhcp_mode mentohust dhcp_mode "0"

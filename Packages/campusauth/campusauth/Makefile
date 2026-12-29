@@ -15,7 +15,7 @@ define Package/campusauth
   CATEGORY:=Network
   TITLE:=Unified Campus Network Multi-Protocol Authentication Suite
   PKGARCH:=all
-  DEPENDS:=+mentohust +minieap +dogcom +atclient +campus-netkeeper +curl +ca-bundle +ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-ubus
+  DEPENDS:=+mentohust +minieap +dogcom +atclient +campus-netkeeper +curl +ca-bundle +ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-ubus +flock +ip-full +ucode-mod-resolv
 endef
 
 define Package/campusauth/description
@@ -52,6 +52,7 @@ define Package/campusauth/install
 	$(INSTALL_BIN) ./files/etc/hotplug.d/iface/90-wg-stun-sync $(1)/etc/hotplug.d/iface/90-wg-stun-sync
 
 	$(INSTALL_DATA) ./files/lib/campusauth/common.sh $(1)/lib/campusauth/common.sh
+	$(INSTALL_DATA) ./files/lib/campusauth/*.uc $(1)/lib/campusauth/
 	$(INSTALL_BIN) ./files/lib/campusauth/mentohust_runner.sh $(1)/lib/campusauth/mentohust_runner.sh
 	$(INSTALL_BIN) ./files/lib/campusauth/minieap_runner.sh $(1)/lib/campusauth/minieap_runner.sh
 	$(INSTALL_BIN) ./files/lib/campusauth/drcom_runner.sh $(1)/lib/campusauth/drcom_runner.sh

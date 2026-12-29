@@ -26,8 +26,8 @@ trap 'cleanup; exit 0' INT TERM
 trap 'cleanup' EXIT
 
 config_load campusauth
-config_get username minieap username ""
-config_get password minieap password ""
+username="$(ca_credential minieap username)" || exit 1
+password="$(ca_credential minieap password)" || exit 1
 config_get iface minieap iface "wan"
 config_get module minieap module "rjv3"
 config_get max_fail minieap max_fail "3"

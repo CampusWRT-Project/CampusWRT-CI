@@ -123,8 +123,8 @@ DPI_MB_IPS="$(_cg_nft_set_count mobile_only_ips)"
 DPI_DROP_IPS="$(_cg_nft_set_count dpi_drop_udp_ips)"
 PKT_STEER="$(uci -q get network.@globals[0].packet_steering || echo 0)"
 
-T1000_DEF="$(ip -4 route show table 1000 2>/dev/null | grep -c '^default' || true)"
-T1001_DEF="$(ip -4 route show table 1001 2>/dev/null | grep -c '^default' || true)"
+T1000_DEF="$(ip -4 route show table "$(uci -q get campusguard.dual.pc_table || echo 1240)" 2>/dev/null | grep -c '^default' || true)"
+T1001_DEF="$(ip -4 route show table "$(uci -q get campusguard.dual.mb_table || echo 1241)" 2>/dev/null | grep -c '^default' || true)"
 
 # Check UARF Aya eBPF TCX link (Linux 6.6+ fdinfo) or legacy cls_bpf on LAN bridge
 EBPF_TC_ACTIVE=0
@@ -215,8 +215,8 @@ echo "nftables    : table campusguard=$NFT_CG | uarf_dispatch=$NFT_UARF | cg_flo
 echo "DPI Split   : enabled=$DPI_SPLIT | game_cdn=$DPI_GAME_IPS | live_cdn=$DPI_LIVE_IPS | pc_pin=$DPI_PC_IPS | mb_pin=$DPI_MB_IPS | drop_udp=$DPI_DROP_IPS"
 echo "Hardening   : forward=$FW_FWD | syn_flood=$FW_SYN | cg_offload_mode=$FLOW_MODE | fw4_offload=${FLOW_SW}/${FLOW_HW} | packet_steering=$PKT_STEER | icmp_drop_low_ttl=$ICMP_LOW_TTL"
 echo "TCP Stack   : tcp_timestamps=$TCP_TS | tcp_ecn=$TCP_ECN | syn_retries=$SYN_RET | port_range=$PORT_RANGE"
-echo "WAN PC      : iface=$WAN_PC_IFACE dev=${WAN_PC_DEV:-none} ip=${WAN_PC_IP:-none} table1000_default=$T1000_DEF"
-echo "WAN Mobile  : iface=$WAN_MB_IFACE dev=${WAN_MB_DEV:-none} ip=${WAN_MB_IP:-none} table1001_default=$T1001_DEF"
+echo "WAN PC      : iface=$WAN_PC_IFACE dev=${WAN_PC_DEV:-none} ip=${WAN_PC_IP:-none} pc_default=$T1000_DEF"
+echo "WAN Mobile  : iface=$WAN_MB_IFACE dev=${WAN_MB_DEV:-none} ip=${WAN_MB_IP:-none} mobile_default=$T1001_DEF"
 echo "DHCP Spoof  : vendorid='${WAN_VID:-none}' hostname='${WAN_HOST:-none}'"
 echo "DHCP Opt55  : ${WAN_REQ:-none}"
 echo "DNS / NTP   : blocklist=$DNS_CONF | httpdns_block=$DNS_BLOCK_HTTPDNS_MODE | filter_aaaa=$FILTER_AAAA | filter_https=$FILTER_HTTPS | ntp_server=$NTP_SRV"

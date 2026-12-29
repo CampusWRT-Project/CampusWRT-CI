@@ -70,7 +70,8 @@ config esurfing 'esurfing'
 	option iface 'wan'
 	option username ''
 	option password ''
-	option probe_url 'http://www.baidu.com/'
+	option probe_url 'http://connect.rom.miui.com/generate_204'
+	option approved_origin ''
 	option check_interval '60'
 	option auto_reconnect '1'
 
@@ -104,6 +105,8 @@ config weblogin 'weblogin'
 config portalrelay 'portalrelay'
 	option enabled '0'
 	option client_ip ''
+	option target_ip ''
+	option target_port '443'
 	option duration '300'
 
 # 8. NetKeeper / ShanXun Multi-Province PPPoE Helper
@@ -125,7 +128,8 @@ config watchdog 'watchdog'
 	option check_url ''
 	option interval '30'
 	option max_fail '3'
-	# Action: reauth | ifup_reauth | reboot
+	# Require 204 or the exact configured short sentinel.
+	option sentinel ''
 	option action 'ifup_reauth'
 
 # 10. Scheduled Network Off/On & Reboot (Cron Managed)
@@ -172,6 +176,8 @@ config notify 'notify'
 	option channel 'serverchan'
 	option token ''
 	option webhook_url ''
+	option allowed_host ''
+	option local_relay '0'
 	option tg_chat_id ''
 	option cooldown '300'
 	option on_outage '1'

@@ -14,7 +14,6 @@ WRT_BRANCH="${WRT_BRANCH:-owrt}"
 export WRT_THEME="${WRT_THEME:-maofan}"
 export WRT_NAME="${WRT_NAME:-CampusWRT}"
 export WRT_SSID="${WRT_SSID:-CampusWRT}"
-export WRT_WORD="${WRT_WORD:-12345678}"
 export WRT_IP="${WRT_IP:-192.168.100.1}"
 export WRT_MARK="${WRT_MARK:-CampusWRT}"
 export WRT_DATE="${WRT_DATE:-$(TZ=UTC-8 date +"%y.%m.%d-%H.%M")}"
@@ -26,7 +25,7 @@ if [[ ! "$WRT_CONFIG" =~ ^[A-Za-z0-9_-]+$ || ! -f "$CI_ROOT/Config/$WRT_CONFIG.t
 fi
 WRT_TARGET="$(grep -m 1 -oP '^CONFIG_TARGET_\K[^=_]+(?=\=y)' "$CI_ROOT/Config/$WRT_CONFIG.txt")"
 WRT_WIFI="$(grep -oE 'WIFI-(YES|NO)$' <<< "${WRT_CONFIG^^}" || true)"
-export WRT_TARGET WRT_WIFI
+export WRT_CONFIG WRT_TARGET WRT_WIFI
 
 echo "=== CampusWRT Local Build ==="
 echo "Config : $WRT_CONFIG"
@@ -65,6 +64,9 @@ cat "$CI_ROOT/Config/$WRT_CONFIG.txt" "$CI_ROOT/Config/GENERAL.txt" > .config
 "$CI_ROOT/.github/scripts/prepare-build-host.sh"
 
 make defconfig -j"$JOBS"
+. "$CI_ROOT/Scripts/target.sh"
+resolve_target .config
+python3 "$CI_ROOT/Scripts/release.py" lock .
 
 if [ "${DRY_RUN:-0}" = "1" ]; then
 	echo "=== DRY_RUN=1 complete; .config verified ==="
@@ -84,6 +86,7 @@ if ! make -j"$JOBS"; then
 	make -j1 V=s
 fi
 
+verify_kernel_target
 "$CI_ROOT/.github/scripts/collect-build-reports.sh"
 
 # make defconfig resolves the selected board and subtarget, even for

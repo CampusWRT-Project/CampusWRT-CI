@@ -126,3 +126,134 @@ ca_start_log_trimmer() {
 	) &
 	CA_TRIM_PID=$!
 }
+
+# Portal URLs and notification destinations have different trust boundaries.
+ca_webhook_destination() {
+	local url="$1" provider="$2" authority host kind=public
+	ca_valid_http_url "$url" || return 1
+	case "$url" in https://*/*) ;; *) return 1 ;; esac
+	authority="${url#https://}"
+	authority="${authority%%/*}"
+	host="${authority%:443}"
+	case "$host" in ''|-*|*..*|*[!A-Za-z0-9.-]*) return 1 ;; esac
+	case "$provider:$host" in
+		serverchan:sctapi.ftqq.com|pushplus:www.pushplus.plus|telegram:api.telegram.org|feishu:open.feishu.cn|dingtalk:oapi.dingtalk.com) ;;
+		custom:*)
+			[ "$host" = "$(uci -q get campusauth.notify.allowed_host)" ] || return 1
+			if [ "$(uci -q get campusauth.notify.local_relay)" = 1 ]; then kind=local; fi ;;
+		*) return 1 ;;
+	esac
+	CA_PIN="$(ucode /lib/campusauth/destination.uc "$kind" "$host")" || return 1
+	ca_valid_ipv4 "$CA_PIN" || return 1
+	CA_RESOLVE="$host:443:$CA_PIN"
+}
+
+ca_credential() {
+	local store="/etc/campusauth/local/$1.json"
+	if [ -f "$store" ]; then
+		[ ! -L "$store" ] && [ "$(stat -c %u:%a "$store")" = 0:600 ] || return 1
+		jsonfilter -i "$store" -e "@.$2"
+	else
+		# Legacy values stay readable until explicitly replaced.
+		uci -q get "campusauth.$1.$2" || :
+	fi
+}
+
+ca_sentinel() {
+	case "$1" in
+		204) [ ! -s "$2" ] ;;
+		200) [ -n "$3" ] && [ "${#3}" -le 64 ] && printf %s "$3" | cmp -s - "$2" ;;
+		*) return 1 ;;
+	esac
+}
+
+ca_probe() (
+	umask 077
+	local body code
+	ca_valid_http_url "$2" && [ -n "$1" ] || exit 1
+	body="$(mktemp /tmp/campusauth/probe.XXXXXX)" || exit 1
+	trap 'rm -f "$body"' EXIT
+	code="$(curl -q --noproxy '*' --interface "$1" --max-redirs 0 --max-filesize 64 -4 -s \
+		--max-time 5 -o "$body" -w '%{http_code}' -- "$2")" || exit 1
+	ca_sentinel "$code" "$body" "$3"
+)
+
+ca_attempt_begin() {
+	umask 077
+	CA_ADAPTER="$1"
+	case "$CA_ADAPTER" in portal|srun|esurfing|drcom|netkeeper|atclient) ;; *) return 1 ;; esac
+	case "$2" in ''|*[!a-zA-Z0-9_-]*) return 1 ;; esac
+	network_flush_cache
+	CA_DEV=""
+	network_get_device CA_DEV "$2" || return 1
+	read -r CA_EPOCH < "/sys/class/net/$CA_DEV/ifindex" || return 1
+	CA_SLOT="/tmp/campusauth/recovery-$CA_EPOCH"
+	exec 6>"/var/lock/campuswrt-recovery-$CA_EPOCH.lock"
+	flock -n 6 || return 1
+	CA_NOW="$(cut -d. -f1 /proc/uptime)" || return 1
+	if [ -s "$CA_SLOT" ] && read -r retry < "$CA_SLOT" && [ "$CA_NOW" -lt "$retry" ]; then
+		flock -u 6
+		return 1
+	fi
+	CA_ID="$(tr -d '-' </proc/sys/kernel/random/uuid)" || return 1
+	CA_SUBMITTED=false
+	CA_RESULT=unavailable
+	# Reserve before submission. A crash must not trigger an immediate retry.
+	printf '%s\n' "$((CA_NOW+30))" > "$CA_SLOT.new" && mv "$CA_SLOT.new" "$CA_SLOT"
+}
+
+ca_attempt_finish() {
+	local result="$1" now retry=30 record dir=/tmp/campusauth
+	case "$result" in
+		confirmed) retry=0 ;;
+		expired|invalid_config|rejected) retry=300 ;;
+		unknown_after_submit) retry=120 ;;
+		unavailable|timeout|superseded) ;;
+		*) return 1 ;;
+	esac
+	[ -n "$CA_ID" ] || return 1
+	[ "$(cat "/sys/class/net/$CA_DEV/ifindex" 2>/dev/null)" = "$CA_EPOCH" ] || result=superseded
+	now="$(cut -d. -f1 /proc/uptime)" || return 1
+	record="$(printf '{"v":1,"attempt_id":"%s","link_epoch":%s,"adapter":"%s","stage":"terminal","submitted":%s,"outcome":"%s","reason":"%s","retry_after_s":%s,"completed_mono_ms":%s000}' \
+		"$CA_ID" "$CA_EPOCH" "$CA_ADAPTER" "$CA_SUBMITTED" "$result" "$result" "$retry" "$now")"
+	printf '%s\n' "$((now+retry))" > "$CA_SLOT.new" && mv "$CA_SLOT.new" "$CA_SLOT" || return 1
+	(
+		exec 5>/var/lock/campusauth-ledger.lock
+		flock -w 2 5 || exit 1
+		{ [ ! -s "$dir/attempts.jsonl" ] || tail -n 31 "$dir/attempts.jsonl"; printf '%s\n' "$record"; } > "$dir/attempts.new" &&
+			mv "$dir/attempts.new" "$dir/attempts.jsonl" || exit 1
+		printf '%s\n' "$record" > "$dir/attempt.json.new" && mv "$dir/attempt.json.new" "$dir/attempt.json" || exit 1
+		ucode /lib/campusauth/receipt.uc
+	) || return 1
+	CA_ID=""
+	flock -u 6
+	[ "$result" = confirmed ]
+}
+
+ca_attempt() (
+	local kind="$1" link="$2" probe="$3" fn="$4" status
+	ca_attempt_begin "$kind" "$link" || exit 1
+	"$fn"
+	status=$?
+	if [ "$CA_SUBMITTED" = true ]; then
+		if [ "$CA_RESULT" != rejected ] && [ "$CA_RESULT" != expired ] && ca_probe "$CA_DEV" "$probe" "$(uci -q get campusauth.watchdog.sentinel)"; then
+			CA_RESULT=confirmed
+		elif [ "$CA_RESULT" != rejected ] && [ "$CA_RESULT" != expired ]; then
+			CA_RESULT=unknown_after_submit
+		fi
+	elif [ "$status" = 0 ]; then
+		CA_RESULT=confirmed
+	fi
+	ca_attempt_finish "$CA_RESULT"
+)
+
+ca_private_curl() (
+	umask 077
+	local cfg url="$1"
+	shift
+	ca_valid_http_url "$url" || exit 1
+	cfg="$(mktemp /tmp/campusauth/login.XXXXXX)" || exit 1
+	trap 'rm -f "$cfg"' EXIT
+	printf 'url = "%s"\n' "$url" > "$cfg" || exit 1
+	curl -q -K "$cfg" --noproxy '*' --max-redirs 0 "$@"
+)

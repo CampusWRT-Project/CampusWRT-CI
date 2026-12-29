@@ -7,6 +7,22 @@ set -euo pipefail
 CI_ROOT="${GITHUB_WORKSPACE:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}"
 DEPS_LOCK="$CI_ROOT/Scripts/deps.lock"
 
+if [[ "${WRT_PRODUCTION:-0}" == 1 ]]; then
+	[[ "${ALLOW_UNLOCKED_DEPS:-0}" == 0 && ! -f "$CI_ROOT/Scripts/PRIVATE.sh" &&
+	   ! -f "$CI_ROOT/Config/PRIVATE.txt" && -z "${WRT_PACKAGE:-}" ]] || {
+		echo "Production requires reviewed, locked public inputs" >&2
+		exit 1
+	}
+fi
+if [[ "${WRT_PRODUCTION:-0}" == 1 ]]; then
+	while read -r repo branch sha _; do
+		[[ -z "$repo" || "$repo" == \#* ]] && continue
+		[[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
+	done < "$DEPS_LOCK"
+fi
+python3 "$CI_ROOT/Scripts/release.py" prepare .
+: > .cwrt-resolved
+
 # Pre-load optional PKG_COMMIT_<NAME>=<sha> overrides from PRIVATE.sh before fetching packages.
 if [ -f "$CI_ROOT/Scripts/PRIVATE.sh" ]; then
 	while IFS= read -r line; do
@@ -109,6 +125,11 @@ UPDATE_PACKAGE() {
 		return 1
 	fi
 
+	local origin=lock
+	if [[ -n "${!ov_upper_var:-}${!ov_raw_var:-}" ]]; then origin=override; fi
+	if [[ "${WRT_PRODUCTION:-0}" == 1 ]]; then
+		[[ -n "$PKG_COMMIT" && "$PKG_COMMIT" == "$(LOOKUP_LOCK_COMMIT "$PKG_REPO" "$PKG_BRANCH")" ]] || return 1
+	fi
 	local -a EXTRA_PKGS=()
 	if [ -n "$EXTRA_RAW" ]; then
 		read -r -a EXTRA_PKGS <<< "$EXTRA_RAW"
@@ -131,6 +152,11 @@ UPDATE_PACKAGE() {
 	find ./package/feeds -xtype l -delete 2>/dev/null || true
 
 	GIT_CLONE_RETRY "$PKG_BRANCH" "https://github.com/$PKG_REPO.git" "$REPO_PATH" "$PKG_COMMIT"
+	local head
+	head="$(git -C "$REPO_PATH" rev-parse HEAD)"
+	[[ -z "$PKG_COMMIT" || "$head" == "$PKG_COMMIT" ]] || return 1
+	[[ -z "$(git -C "$REPO_PATH" status --porcelain)" ]] || return 1
+	printf '%s %s %s\n' "$PKG_REPO" "$head" "$origin" >> .cwrt-resolved
 }
 
 # 1. Core Anti-Detection Engine: UARF (CampusWRT-Project/ua2f-rs: Rust NFQUEUE HTTP DFA + Aya eBPF + DPI Desync)
