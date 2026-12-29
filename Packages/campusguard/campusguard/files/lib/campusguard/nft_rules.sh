@@ -50,11 +50,75 @@ _cg_ecm_allowed() (
 	[ "$qos_global_active" != 1 ] && [ -z "$rate_limited_elems" ]
 )
 
+cg_has_qca_ppe() {
+	local p dir
+	for p in /sys/kernel/debug/*/l3_interface; do
+		[ -e "$p" ] || continue
+		dir="${p%/l3_interface}"
+		[ -e "$dir/queues" ] && [ -e "$dir/drop_code" ] && return 0
+	done
+	return 1
+}
+
+cg_has_mtk_ppe() {
+	local p
+	for p in /sys/kernel/debug/ppe*/entries; do
+		[ -e "$p" ] && return 0
+	done
+	return 1
+}
+
+cg_has_mtk_wed() {
+	local p v
+	for p in /sys/kernel/debug/wed[0-9]*; do
+		[ -e "$p" ] && return 0
+	done
+	for p in /sys/module/mt7915e/parameters/wed_enable /sys/module/mt7996e/parameters/wed_enable; do
+		[ -r "$p" ] || continue
+		read -r v < "$p" 2>/dev/null || continue
+		case "$v" in Y|y|1) return 0 ;; esac
+	done
+	return 1
+}
+
+# Resolves flow_offload_mode='auto' fail-closed per SoC and active feature flags.
+# Outputs "<effective_mode>|<auto_reason>".
+cg_resolve_offload_mode() {
+	local req="${1:-strict}"
+	local ttl_en="${2:-1}"
+	local ipid_en="${3:-1}"
+	local dscp_zero="${4:-1}"
+	if [ "$req" != "auto" ]; then
+		printf '%s|\n' "$req"
+		return 0
+	fi
+	if cg_has_qca_ppe; then
+		printf 'selective_hw|auto_qca_ppe\n'
+	elif cg_has_mtk_ppe; then
+		if cg_has_mtk_wed; then
+			printf 'strict|auto_strict_mtk_wed\n'
+		else
+			printf 'selective_hw|auto_mtk_ppe\n'
+		fi
+	elif [ -d /sys/module/ecm ]; then
+		if dscp_zero="$dscp_zero" _cg_ecm_allowed selective_hw "$ttl_en" "$ipid_en"; then
+			printf 'selective_hw|ecm_selective_hw\n'
+		else
+			printf 'strict|auto_strict_ecm\n'
+		fi
+	else
+		printf 'selective_sw|auto_sw\n'
+	fi
+}
+
 cg_enforce_flow_offload_safety() {
 	local mode="${1:-strict}"
 	local ttl_enabled="${2:-1}"
 	local ipid_enabled="${3:-1}"
 	local ua_enabled="${4:-1}"
+	local resolved
+	resolved="$(cg_resolve_offload_mode "$mode" "$ttl_enabled" "$ipid_enabled" "${dscp_zero:-1}")"
+	mode="${resolved%|*}"
 	# In passthrough (or legacy '0') mode, leave system firewall flow_offloading & ECM untouched
 	case "$mode" in
 		0|passthrough)
@@ -198,6 +262,10 @@ cg_apply_nft_rules() (
 	local ipid_enabled="${31:-$per_packet_l3}"
 	local syn_nfq="${32:-0}"
 	case "$flow_offload_min_bytes" in ''|*[!0-9]*) flow_offload_min_bytes=524288 ;; esac
+	local req_offload_mode="$flow_offload_mode" auto_reason="" resolved_offload
+	resolved_offload="$(cg_resolve_offload_mode "$req_offload_mode" "$ttl_enabled" "$ipid_enabled" "$dscp_zero")"
+	flow_offload_mode="${resolved_offload%|*}"
+	auto_reason="${resolved_offload#*|}"
 
 	local ttl
 	for ttl in "$ttl_value" "$pc_ttl_thresh"; do
@@ -372,17 +440,24 @@ cg_apply_nft_rules() (
 			esac
 		fi
 	}
-	local qos_global_active="0"
+	local qos_enabled="0" qos_global_active="0" qos_hw_ul_coexist="0"
 	if [ -f /etc/config/campusqos ] && [ "$(uci -q get campusqos.main.enabled 2>/dev/null || echo 0)" = "1" ]; then
-		local q_gdl q_gul
+		qos_enabled="1"
+		local q_gdl q_gul q_hw_en
 		q_gdl="$(uci -q get campusqos.main.dl_mbps 2>/dev/null || echo 0)"
 		q_gul="$(uci -q get campusqos.main.ul_mbps 2>/dev/null || echo 0)"
+		q_hw_en="$(uci -q get campusqos.main.nss_qdisc 2>/dev/null || echo 1)"
 		if [ "$(uci -q get campusqos.main.autorate)" = "1" ]; then
 			qos_global_active="1"
 		elif [ "${q_gdl:-0}" != "0" ] && [ "${q_gdl:-0}" != "0.0" ]; then
 			qos_global_active="1"
 		elif [ "${q_gul:-0}" != "0" ] && [ "${q_gul:-0}" != "0.0" ]; then
-			qos_global_active="1"
+			if [ "$flow_offload_mode" = "selective_hw" ] && [ "$q_hw_en" != "0" ] && \
+			   { [ -s /tmp/campus-qos/hw_shaper_active ] || cg_has_qca_ppe; }; then
+				qos_hw_ul_coexist="1"
+			else
+				qos_global_active="1"
+			fi
 		fi
 		config_load campusqos
 		config_foreach _cg_collect_qos_client client
@@ -663,8 +738,9 @@ cg_apply_nft_rules() (
 		if [ -s "$rate_rules_file" ]; then
 			cat "$rate_rules_file"
 		fi
-		# Live-streaming CDN mark is only needed when CampusQoS global shaping is active
-		if [ "$dpi_split" = "1" ] && [ "$qos_global_active" = "1" ]; then
+		# Live-streaming CDN mark is needed when CampusQoS global shaping is active or when
+		# selective hardware flowtable feeds PPE/HQoS priority lanes (campusqos_hw 0:5).
+		if [ "$dpi_split" = "1" ] && { [ "$qos_global_active" = "1" ] || { [ "$use_ft" = "1" ] && [ "$use_hw_ft" = "1" ] && [ "$qos_enabled" = "1" ]; }; }; then
 			echo "        oifname ${lan_in_expr} ip saddr @live_cdn_ips counter meta mark set meta mark | 0x01000000 comment \"cg_live_cdn\""
 			echo "        iifname ${lan_in_expr} ip daddr @live_cdn_ips counter meta mark set meta mark | 0x01000000 comment \"cg_live_cdn\""
 		fi
@@ -952,7 +1028,10 @@ cg_apply_nft_rules() (
 				;;
 			strict)
 				effective=none
-				reason=strict
+				case "$auto_reason" in
+					auto_strict_mtk_wed|auto_strict_ecm) reason="$auto_reason" ;;
+					*) reason=strict ;;
+				esac
 				;;
 			selective_hw|selective_sw)
 				if [ "$ecm_selective_hw" = 1 ]; then
@@ -960,7 +1039,11 @@ cg_apply_nft_rules() (
 					reason=ecm_selective_hw
 				elif [ "$eff_ft" = 1 ] && [ "$eff_hw" = 1 ]; then
 					effective=selective_hw
-					reason=hw_flowtable
+					if [ "$qos_hw_ul_coexist" = 1 ]; then
+						reason=hw_flowtable_qos
+					else
+						reason=hw_flowtable
+					fi
 				elif [ "$eff_ft" = 1 ]; then
 					effective=selective_sw
 					if [ "$flow_offload_mode" = "selective_hw" ]; then

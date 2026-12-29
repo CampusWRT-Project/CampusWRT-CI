@@ -1224,6 +1224,59 @@ else
 	cat "$WORK/diag.json" "$WORK/clients.json" "$WORK/wizard.json" 2>/dev/null || true
 fi
 
+# 8.5b Test P1 flow_offload_mode='auto' (x86_64 -> selective_sw), observability & QoS mutex reporting
+vm_ssh "
+uci set campusguard.main.flow_offload_mode='auto'
+uci commit campusguard
+/etc/init.d/campusguard reload >/dev/null 2>&1
+" || true
+sleep 2
+AUTO_STATS="$(vm_ssh "ubus call luci.campusguard.stats summary" | tr -d '\r' || true)"
+AUTO_VERIFY="$(vm_ssh "campusguard-verify --json" | tr -d '\r' || true)"
+AUTO_AUDIT="$(vm_ssh "campusguard-audit 0" | tr -d '\r' || true)"
+AUTO_FT_STATE="$(vm_ssh "nft list flowtable inet campusguard cg_ft >/dev/null 2>&1 && echo FT_ON || echo FT_OFF" | tr -d '\r\n ')"
+vm_ssh "
+ubus call luci.campusqos apply_caps '{\"dl_mbps\":100,\"ul_mbps\":20}' >/dev/null 2>&1
+/etc/init.d/campusguard reload >/dev/null 2>&1
+" || true
+sleep 2
+QOS_BLK_VERIFY="$(vm_ssh "campusguard-verify --json" | tr -d '\r' || true)"
+vm_ssh "
+ubus call luci.campusqos apply_caps '{\"dl_mbps\":0,\"ul_mbps\":0}' >/dev/null 2>&1
+uci set campusguard.main.flow_offload_mode='strict'
+uci commit campusguard
+/etc/init.d/campusguard reload >/dev/null 2>&1
+" || true
+sleep 1
+echo "$AUTO_STATS" > "$WORK/auto_stats.json"
+echo "$AUTO_VERIFY" > "$WORK/auto_verify.json"
+echo "$AUTO_AUDIT" > "$WORK/auto_audit.json"
+echo "$QOS_BLK_VERIFY" > "$WORK/qos_blk_verify.json"
+if python3 - "$WORK/auto_stats.json" "$WORK/auto_verify.json" "$WORK/auto_audit.json" "$WORK/qos_blk_verify.json" "$AUTO_FT_STATE" <<'PY'
+import json, sys
+st = json.load(open(sys.argv[1]))
+vr = json.load(open(sys.argv[2]))
+au = json.load(open(sys.argv[3]))
+qb = json.load(open(sys.argv[4]))
+ft = sys.argv[5].strip()
+off = st.get("offload", {})
+if not (ft == "FT_ON" and st.get("effective_offload") == "selective_sw" and off.get("backend") == "nf_flow_sw"):
+    raise SystemExit(f"auto offload mismatch: ft={ft} st={st}")
+if not (vr.get("effective_offload") == "selective_sw" and vr.get("offload_reason") == "sw_flowtable"):
+    raise SystemExit(f"verify mismatch: {vr}")
+if not (au.get("ok") is True and au.get("offload_trap") is False):
+    raise SystemExit(f"audit mismatch: {au}")
+if not (qb.get("effective_offload") == "none" and qb.get("offload_reason") == "blocked_qos_global"):
+    raise SystemExit(f"qos block reason mismatch: {qb}")
+print("AUTO_OFFLOAD_TELEMETRY_OK")
+PY
+then
+	pass "Auto offload mode (x86_64 -> selective_sw), offload telemetry, audit trap check & blocked_qos_global verified"
+else
+	fail "Auto offload mode / telemetry / QoS block verification failed"
+	cat "$WORK/auto_stats.json" "$WORK/auto_verify.json" "$WORK/auto_audit.json" "$WORK/qos_blk_verify.json" 2>/dev/null || true
+fi
+
 # 8.6 Test UARF zero-fingerprint 'F'-fill mode + DPI Desync (first-packet reorder + low-TTL fake inject)
 vm_ssh "
 uci set campusguard.main.mode='single_pc'

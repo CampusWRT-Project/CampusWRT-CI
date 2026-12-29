@@ -539,7 +539,7 @@ return view.extend({
 		var off = d.offload || {};
 		var offTag = '';
 		if (off.backend === 'qca_ppe')
-			offTag = 'PPE L3 ' + fmtNum(off.hw_l3_packets || 0) + ' (' + fmtBytes(off.hw_l3_bytes || 0) + ')';
+			offTag = (off.reason === 'hw_flowtable_qos' ? 'PPE+QoS L3 ' : 'PPE L3 ') + fmtNum(off.hw_l3_packets || 0) + ' (' + fmtBytes(off.hw_l3_bytes || 0) + ')';
 		else if (off.backend === 'mtk_ppe' || off.backend === 'mtk_ppe_wed')
 			offTag = 'MTK BND ' + (off.mtk_bound_flows || 0) + (off.mtk_wed ? '/WED' : '');
 		else if (off.backend === 'qca_ecm')
@@ -552,6 +552,10 @@ return view.extend({
 			offTag = '逐包L3阻塞';
 		else if (off.reason === 'hw_unsupported_fallback_sw')
 			offTag = '降级软流表';
+		else if (off.reason === 'auto_strict_mtk_wed')
+			offTag = 'WED安全回退';
+		else if (off.reason === 'auto_strict_ecm')
+			offTag = 'ECM安全回退';
 		els.nft_sets_2.textContent = '封禁 ' + (sets.banned_ips || 0) + ' · 入表 ' + fmtNum(this._rel(flat, 'flow_offload_pkts')) +
 			(offTag ? (' · ' + offTag) : '') + (off.macvlan_limit_warn ? ' · 多拨超表' : '');
 

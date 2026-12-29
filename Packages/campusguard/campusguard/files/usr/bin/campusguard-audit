@@ -285,7 +285,7 @@ if (ecm_selective_ua && ua_en && ecm_running) {
 	push(offload_issues, '高通 NSS ECM 模块已加载');
 }
 if (br_offload) push(offload_issues, 'bridge fw4 flow_offload 活跃');
-if (flow_mode == 'strict' && mtk_ppe.bound_flows > 0) {
+if ((flow_mode == 'strict' || (flow_mode == 'auto' && effective_offload == 'none')) && mtk_ppe.bound_flows > 0) {
 	push(offload_issues, `MTK PPE 硬件加速表活跃 (${mtk_ppe.details})`);
 	if (mtk_ppe.wed)
 		push(offload_issues, 'MTK WED 无线硬件直通活跃（可能绕过 br-lan eBPF）');
@@ -307,7 +307,7 @@ if (offload_trap) {
 		`未发现冲突硬件卸载（策略=${flow_mode}，生效=${effective_offload}${offload_reason ? '/' + offload_reason : ''}，fw4=${flow_sw ? 1 : 0}/${flow_hw ? 1 : 0}，${backend_note}）`);
 }
 
-if (flow_mode == 'selective_hw' && mtk_ppe.wed) {
+if (effective_offload == 'selective_hw' && mtk_ppe.wed) {
 	add_check('wed_wireless_bypass', 'MTK WED 无线硬件直通提示', 'warn', 0,
 		'已检测到 MTK WED 启用，无线客户端流可能绕过 br-lan eBPF TCX ingress；严检校园网建议保持 strict 或关闭 WED。');
 }

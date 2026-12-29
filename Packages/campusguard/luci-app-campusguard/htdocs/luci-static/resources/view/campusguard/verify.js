@@ -45,10 +45,13 @@ return view.extend({
 
 	_buildFlowBadge: function(st) {
 		var fm = st.flow_offload_mode || 'strict';
+		var eff = st.effective_offload || fm;
 		var ft = st.cg_flowtable_state || 0;
 		var fw4Off = (st.flow_offloading_sw === 0 && st.flow_offloading_hw === 0);
-		if (fm === 'selective_hw' || fm === 'selective_sw') {
-			var label = ft === 2 ? '选择性 PPE 硬件卸载' : (ft === 1 ? '选择性软件流表' : '等待 WAN 就绪');
+		if (fm === 'selective_hw' || fm === 'selective_sw' || fm === 'auto') {
+			var label = ft === 2 ? '选择性 PPE 硬件卸载' : (ft === 1 ? '选择性软件流表' : (eff === 'none' ? '严格关闭 (安全回退)' : '等待 WAN 就绪'));
+			if (st.offload_reason === 'hw_flowtable_qos') label = 'PPE 硬件卸载 + 上行 QoS';
+			if (fm === 'auto') label = '自适应 · ' + label;
 			return cgui.pill(fw4Off ? 'ok' : 'err', fw4Off ? label : '警告：全局 fw4 卸载未关闭');
 		}
 		if (fm === 'passthrough')

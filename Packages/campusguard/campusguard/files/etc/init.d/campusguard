@@ -237,7 +237,10 @@ cg_start() {
 	fi
 
 	# 2. TCP/IP stack sysctls
-	cg_apply_sysctls "$mode" "$tcpts_strip" "$flow_offload_mode" || return 1
+	local eff_flow_mode resolved_flow_mode
+	resolved_flow_mode="$(cg_resolve_offload_mode "$flow_offload_mode" "$ttl_enabled" "$ipid_enabled" "$dscp_zero")"
+	eff_flow_mode="${resolved_flow_mode%|*}"
+	cg_apply_sysctls "$mode" "$tcpts_strip" "$eff_flow_mode" || return 1
 
 	# 3. DHCP fingerprints & Dual-WAN topology
 	local mwan_active="0"

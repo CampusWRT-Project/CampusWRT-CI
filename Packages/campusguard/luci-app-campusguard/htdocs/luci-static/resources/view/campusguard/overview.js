@@ -45,6 +45,9 @@ return view.extend({
 				blocked_qos_global: '全局QoS阻塞',
 				blocked_per_packet_l3: '逐包L3阻塞',
 				hw_unsupported_fallback_sw: '已降级软流表',
+				hw_flowtable_qos: 'PPE+上行QoS共存',
+				auto_strict_mtk_wed: 'WED安全回退',
+				auto_strict_ecm: 'ECM安全回退',
 				flowtable_load_failed: '流表加载失败',
 				blocked_insufficient_devices: '网卡不足',
 				ecm_selective_hw: 'ECM UA-only'
@@ -161,6 +164,7 @@ return view.extend({
 		o = s.taboption('basic', form.ListValue, 'flow_offload_mode', _('硬件加速 / Flow Offloading 兼容模式'),
 			_('选择性卸载仅加速已验证的非 HTTP 大流量与游戏 CDN，并自动对齐软件栈出口 TTL 至 127/63；严格校园网建议保持默认的“严格防检测”。'));
 		o.value('strict', _('严格防检测（关闭全局流卸载，全量走 eBPF/nftables，最稳妥）'));
+		o.value('auto', _('智能自适应（按平台自动选择 PPE 硬件 / 软件流表，遇 WED/ECM 冲突安全回退）'));
 		o.value('selective_hw', _('智能选择性硬件卸载（兼容 MTK PPE 与高通 qca_ppe，仅加速大流量/游戏）'));
 		o.value('selective_sw', _('智能选择性软件卸载（适用于 X86 / Rockchip 等无 PPE 平台）'));
 		o.value('passthrough', _('不干预（跟随系统防火墙 Flow Offloading / NSS 设置）'));
@@ -170,6 +174,7 @@ return view.extend({
 			_('非 HTTP 加密流超过该字节数后再交由硬件/软件 flowtable 接管（默认 524288 = 512 KB）；游戏 CDN 命中后即时卸载。'));
 		o.datatype = 'uinteger';
 		o.default = '524288';
+		o.depends('flow_offload_mode', 'auto');
 		o.depends('flow_offload_mode', 'selective_hw');
 		o.depends('flow_offload_mode', 'selective_sw');
 
