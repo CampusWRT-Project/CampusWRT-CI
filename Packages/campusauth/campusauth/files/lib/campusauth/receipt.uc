@@ -2,7 +2,9 @@
 import * as fs from 'fs';
 const dir='/tmp/campusauth/', file=dir+'receipt.json';
 let a=json(fs.readfile(dir+'attempt.json',4096)), op=json(fs.readfile('/tmp/campuswrt/operation.json',16384)||'{}');
-let now=int(+split(fs.readfile('/proc/uptime'),' ')[0]*1000);
+let t=match(fs.readfile('/proc/uptime') || '',/^([0-9]+)\.([0-9]{1,2}) /);
+if (!t) die('invalid_uptime');
+let now=int(t[1])*1000+int(t[2])*(length(t[2])==1?100:10);
 let result={schema_version:1,owner:'campusauth',role:'main',boot_id:trim(fs.readfile('/proc/sys/kernel/random/boot_id')),
 	instance_id:a.attempt_id,operation_id:op.operation_id ?? a.attempt_id,request_id:op.request_id ?? a.attempt_id,
 	base_generation:op.base_generation ?? 0,desired_generation:op.desired_generation ?? 0,applied_generation:null,

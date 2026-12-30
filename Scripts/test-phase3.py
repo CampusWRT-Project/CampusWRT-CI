@@ -605,6 +605,58 @@ if (ARGV[0]=='trace') {
           'real withdrawal decisions including uncertain and drained passed')
 
 
+def clock_tests():
+    # Override the clock before ucode imports its read-only fs bindings.
+    clock_io = """
+let io=require('fs'), read=io.readfile, ticks=0, records=0, waits=[];
+io.readfile = function(path,limit) {
+    if (path=='/proc/uptime') return times[ticks++];
+    if (path=='/tmp/campusguard/backend.json') records++;
+    return read(path,limit);
+};
+global.sleep = ms => push(waits,ms);
+"""
+    probe = guard/'lib/campusguard/test-clock.uc'
+    probe.write_text(clock_io+"""
+import { reconcile } from './admission.uc';
+let result=reconcile({scopes:[]},null,null,false);
+print(sprintf('%J',[result.state,records,ticks,waits]));
+""")
+    path = dict(backend='flowtable_sw', policy_digest='f'*64, ifindex=2, path_epoch=1, line_id='line3')
+    write(Path('/tmp/campusguard/admission.json'),
+          dict(state='uncertain', path=path, owner_generation=1, monotonic_ms=90000))
+    drained = dict(path, boot_id=BOOT, owner_generation=1, withdrawn=True, remaining_flows=0)
+
+    def drain(lead, state, retry=False, second='100.01 '):
+        write(Path('/tmp/campusguard/backend.json'), dict(drained, monotonic_ms=100000+lead))
+        result = run('ucode', '-D', 'times='+json.dumps(['100.00 ', second]), probe)
+        assert json.loads(result) == [state, 1, 2 if retry else 1, [15] if retry else []], (lead, result)
+
+    for lead in range(1, 10):
+        drain(lead, 'drained', True)
+    drain(9, 'uncertain', True, '100.00 ')
+    drain(1, 'uncertain', True, None)
+    for lead in (10, 11, 1000, -10000):
+        drain(lead, 'uncertain')
+    for lead in (0, -9999):
+        drain(lead, 'drained')
+    print('CI-23 frozen drain record, single +1..9 ms retry, persistent lead, +10 ms and expiry gates passed')
+
+    write(Path('/tmp/campusauth/attempt.json'), dict(attempt_id=instance, outcome='confirmed', retry_after_s=0))
+    writer = clock_io+(auth/'lib/campusauth/receipt.uc').read_text()
+    receipt = Path('/tmp/campusauth/receipt.json')
+    for uptime, expected in [('2.01 ', 2010), ('2.1 ', 2100), ('12345.08 ', 12345080),
+                             (None, None), ('2.011 ', None)]:
+        receipt.unlink(missing_ok=True)
+        run('ucode', '-D', 'times='+json.dumps([uptime]), '-e', writer, fail=expected is None)
+        if expected is None:
+            assert not receipt.exists()
+        else:
+            stamp = get(receipt)['monotonic_ms']
+            assert isinstance(stamp, int) and stamp == expected, (uptime, stamp)
+    print('Auth exact uptime milliseconds and unreadable/malformed clock refusal passed')
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as scratch:
         base = Path(scratch)
@@ -616,3 +668,4 @@ if __name__ == '__main__':
         wg_tests()
         owner_tests()
         admission_tests()
+        clock_tests()

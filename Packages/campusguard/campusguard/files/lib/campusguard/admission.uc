@@ -187,6 +187,22 @@ function request(id,p) {
 		key[1]===p.wan && key[2]===mark && e.expires>0 && e.expires<=10;
 }
 
+// /proc/uptime floors to centiseconds. Retry only the clock, never the drain record.
+function observed_ms(stamps) {
+	let now=boottime(), latest=0;
+	if (now==null) return null;
+	for (let t in stamps) {
+		if (type(t)!='int' || t<0) return null;
+		if (t>latest) latest=t;
+	}
+	if (latest>now) {
+		if (latest-now>=10) return null;
+		sleep(15);
+		now=boottime();
+	}
+	return now!=null && latest<=now ? now : null;
+}
+
 export function reconcile(base,b,q,ready) {
 	let old=record(dir+'admission.json',32768);
 	let c=candidate(b,q,ready), installed=false, drained=false;
@@ -202,8 +218,8 @@ export function reconcile(base,b,q,ready) {
 		} else {
 			remove(old?.instance_id);
 			if (old?.path && index(['withdrawing','uncertain'],old.state)>=0) {
-				let d=read(dir+'backend.json',4096), now=boottime();
-				drained=d.boot_id===boot_id() && d.owner_generation===old.owner_generation &&
+				let d=read(dir+'backend.json',4096), now=observed_ms([d.monotonic_ms]);
+				drained=now!=null && d.boot_id===boot_id() && d.owner_generation===old.owner_generation &&
 					d.policy_digest===old.path.policy_digest && d.backend===old.path.backend && d.ifindex===old.path.ifindex &&
 					d.path_epoch===old.path.path_epoch && d.line_id===old.path.line_id && d.withdrawn===true &&
 					d.remaining_flows===0 && d.monotonic_ms>=old.monotonic_ms && d.monotonic_ms<=now &&
