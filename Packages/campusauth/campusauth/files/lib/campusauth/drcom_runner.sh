@@ -58,31 +58,45 @@ trap 'cleanup' EXIT
 config_load campusauth
 config_get mode drcom mode "dhcp"
 config_get iface drcom iface "wan"
-config_get username drcom username ""
-config_get password drcom password ""
+username="$(ca_credential drcom username)" || exit 1
+password="$(ca_credential drcom password)" || exit 1
 config_get conf_file drcom conf_file "/etc/campusauth/dogcom.conf"
 
 while true; do
+	ca_attempt_begin drcom "$iface" || { sleep 10; continue; }
 	if [ "$mode" = "dhcp" ]; then
 		network_flush_cache
 		wanip=""
 		network_get_ipaddr wanip "$iface"
 		if [ -z "$wanip" ]; then
 			log_msg "Waiting for ${iface} IPv4 address..."
+			ca_attempt_finish unavailable
 			sleep 2
 			continue
 		fi
 		write_dogcom_conf
 		log_msg "Starting dogcom in DHCP mode (iface=${iface}, ip=${wanip})"
-		dogcom -m dhcp -c "$TMP_CONF" -e >> "$LOG" 2>&1 &
+		dogcom -m dhcp -c "$TMP_CONF" -e >/dev/null 2>&1 &
 		DC_PID=$!
+		CA_SUBMITTED=true
+		if ca_probe "$CA_DEV" "$(uci -q get campusauth.watchdog.check_url)" "$(uci -q get campusauth.watchdog.sentinel)"; then
+			ca_attempt_finish confirmed
+		else
+			ca_attempt_finish unknown_after_submit
+		fi
 		wait "$DC_PID" || true
 		DC_PID=""
 	else
 		write_dogcom_conf
 		log_msg "Starting dogcom in PPPoE mode"
-		dogcom -m pppoe -c "$TMP_CONF" -e >> "$LOG" 2>&1 &
+		dogcom -m pppoe -c "$TMP_CONF" -e >/dev/null 2>&1 &
 		DC_PID=$!
+		CA_SUBMITTED=true
+		if ca_probe "$CA_DEV" "$(uci -q get campusauth.watchdog.check_url)" "$(uci -q get campusauth.watchdog.sentinel)"; then
+			ca_attempt_finish confirmed
+		else
+			ca_attempt_finish unknown_after_submit
+		fi
 		wait "$DC_PID" || true
 		DC_PID=""
 	fi

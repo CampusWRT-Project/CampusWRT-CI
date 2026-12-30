@@ -242,6 +242,8 @@ int main(int argc, char **argv) {
 		"{\"username\":\"%s\",\"password\":\"%s\",\"ip\":\"%s\",\"acid\":\"%s\",\"enc_ver\":\"srun_bx1\"}",
 		u_esc, p_esc, ip_esc, ac_esc);
 	if (jlen <= 0 || (size_t)jlen >= sizeof(json)) {
+		secure_zero(p_esc, sizeof(p_esc));
+		secure_zero(json, sizeof(json));
 		fprintf(stderr, "JSON serialization overflow\n");
 		return 2;
 	}
@@ -264,17 +266,23 @@ int main(int argc, char **argv) {
 	int clen = snprintf(chk_buf, sizeof(chk_buf),
 		"%s%s%s%s%s%s%s%s%s200%s1%s%s",
 		token, user, token, hmd5, token, ac_id, token, ip, token, token, token, info);
+	int result = 2;
 	if (clen <= 0 || (size_t)clen >= sizeof(chk_buf)) {
 		fprintf(stderr, "Checksum buffer overflow\n");
-		return 2;
+		goto cleanup;
 	}
 
 	char chksum[41];
 	sha1_hex((const uint8_t *)chk_buf, (size_t)clen, chksum);
 
-	printf("%s\t%s\t%s\n", hmd5, info, chksum);
+	if (printf("%s\t%s\t%s\n", hmd5, info, chksum) >= 0 && fflush(stdout) == 0)
+		result = 0;
+	secure_zero(chksum, sizeof(chksum));
+cleanup:
+	secure_zero(hmd5, sizeof(hmd5));
+	secure_zero(info, sizeof(info));
 	secure_zero(p_esc, sizeof(p_esc));
 	secure_zero(json, sizeof(json));
 	secure_zero(chk_buf, sizeof(chk_buf));
-	return 0;
+	return result;
 }

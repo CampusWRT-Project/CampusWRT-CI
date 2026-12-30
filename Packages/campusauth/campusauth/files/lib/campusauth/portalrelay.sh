@@ -1,154 +1,58 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# PortalRelay Timed Captive-Portal Assist Mode
-# Temporarily exempts a LAN client (or pauses CampusGuard) for N seconds so
-# phones/PCs can complete interactive Captive Portal / CAPTCHA login, then
-# automatically restores full CampusGuard protection.
-
-. /lib/functions.sh
+# The kernel timeout is authoritative. Never reissue a grant at boot.
+. /lib/functions/network.sh
 . /lib/campusauth/common.sh
-
-ca_init_runtime
-STATE_FILE="/tmp/campusauth/portalrelay.state"
-TIMER_PID_FILE="/tmp/campusauth/portalrelay.timer.pid"
-TOKEN_FILE="/tmp/campusauth/portalrelay.token"
-LOCK_FILE="/tmp/campusauth/portalrelay.lock"
-LOG="/tmp/campusauth/portalrelay.log"
-
-log_msg() {
-	printf '%s [portalrelay] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG"
-	ca_trim_log "$LOG"
-}
-
-stop_relay_unlocked() {
-	local expect_tok="${1:-}"
-	local keep_uci="${2:-0}"
-	if [ -n "$expect_tok" ]; then
-		local cur_tok=""
-		[ -f "$TOKEN_FILE" ] && cur_tok="$(cat "$TOKEN_FILE" 2>/dev/null || true)"
-		[ "$cur_tok" = "$expect_tok" ] || return 0
+umask 077
+ca_init_runtime || exit 1
+state=/tmp/campusauth/portalrelay.state
+exec 8>/var/lock/campusguard-nft.lock
+flock -w 2 8 || exit 1
+now="$(cut -d. -f1 /proc/uptime)" || exit 1
+revoke() {
+	if nft list set inet campusguard portal_lease >/dev/null 2>&1; then
+		nft flush set inet campusguard portal_lease || return 1
 	fi
-	rm -f "$TOKEN_FILE"
-	if [ -f "$TIMER_PID_FILE" ]; then
-		local pid
-		pid="$(cat "$TIMER_PID_FILE" 2>/dev/null)"
-		case "$pid" in
-			''|0*|1|*[!0-9]*) ;;
-			*) [ -n "$expect_tok" ] || kill "$pid" 2>/dev/null || true ;;
-		esac
-		rm -f "$TIMER_PID_FILE"
-	fi
-	if [ -f "$STATE_FILE" ]; then
-		local prev_cg
-		prev_cg="$(cat "$STATE_FILE")"
-		rm -f "$STATE_FILE"
-		nft delete table inet campusauth_relay 2>/dev/null || true
-		if [ "$prev_cg" = "paused_full" ] && [ -x /etc/init.d/campusguard ]; then
-			/etc/init.d/campusguard start >/dev/null 2>&1 || true
-		fi
-		if [ "$keep_uci" != "1" ] && [ "$(uci -q get campusauth.portalrelay.enabled)" = "1" ]; then
-			uci set campusauth.portalrelay.enabled='0'
-			uci commit campusauth
-		fi
-		log_msg "PortalRelay stopped; CampusGuard protection restored (prev=${prev_cg})"
-	fi
+	rm -f "$state"
 }
-
-stop_relay() {
-	local expect_tok="${1:-}"
-	local keep_uci="${2:-0}"
-	lock "$LOCK_FILE" || return 1
-	stop_relay_unlocked "$expect_tok" "$keep_uci"
-	lock -u "$LOCK_FILE"
-}
-
-start_relay() {
-	config_load campusauth
-	local client_ip duration
-	config_get client_ip portalrelay client_ip ""
-	config_get duration portalrelay duration "300"
-	case "$duration" in ''|*[!0-9]*) duration=300 ;; esac
-	[ "$duration" -ge 15 ] 2>/dev/null || duration=300
-
-	# Strict IPv4 validation (0..255 per octet) before emitting nftables syntax
-	if [ -n "$client_ip" ] && ! ca_valid_ipv4 "$client_ip"; then
-		log_msg "ERROR: invalid client_ip '${client_ip}'; aborting PortalRelay"
-		return 1
-	fi
-
-	lock "$LOCK_FILE" || return 1
-	stop_relay_unlocked "" 1
-
-	local prev_cg tok
-	prev_cg="$(uci -q get campusguard.main.enabled || echo 0)"
-	tok="$$.$(date +%s)"
-
-	if [ -n "$client_ip" ]; then
-		# Per-client surgical bypass: mark 0x200cf at forward (filter - 10) AND postrouting (mangle - 6)
-		# so campusguard forward_guard (filter - 5), postrouting_uarf (mangle - 5), and postrouting_mangle (mangle 0)
-		# all honor the bypass cleanly while preserving upper 12 bits (dual-WAN + QoS media).
-		nft delete table inet campusauth_relay 2>/dev/null || true
-		if ! nft -f - <<EOF
-table inet campusauth_relay {
-    chain prerouting_bypass {
-        type filter hook prerouting priority dstnat - 40; policy accept;
-        ip saddr ${client_ip} meta mark set meta mark & 0xfff00000 | 0x200cf accept
-    }
-    chain forward_bypass {
-        type filter hook forward priority filter - 10; policy accept;
-        ip saddr ${client_ip} meta mark set meta mark & 0xfff00000 | 0x200cf
-        ip daddr ${client_ip} meta mark set meta mark & 0xfff00000 | 0x200cf
-    }
-    chain postrouting_bypass {
-        type filter hook postrouting priority mangle - 6; policy accept;
-        ip saddr ${client_ip} meta mark set meta mark & 0xfff00000 | 0x200cf
-    }
-}
-EOF
-		then
-			log_msg "ERROR: failed to load campusauth_relay nftables table for ${client_ip}"
-			lock -u "$LOCK_FILE"
-			return 1
-		fi
-		printf '%s\n' "per_client:${client_ip}" > "$STATE_FILE"
-		log_msg "PortalRelay active for client ${client_ip} (auto-revert in ${duration}s)"
-	else
-		# Full-LAN temporary pause of CampusGuard during initial portal popup (zero flash wear)
-		if [ "$prev_cg" = "1" ] && [ -x /etc/init.d/campusguard ]; then
-			printf '%s\n' "paused_full" > "$STATE_FILE"
-			/etc/init.d/campusguard stop >/dev/null 2>&1 || true
-		else
-			printf '%s\n' "none" > "$STATE_FILE"
-		fi
-		log_msg "PortalRelay full-LAN captive-portal window active (auto-revert in ${duration}s)"
-	fi
-
-	printf '%s\n' "$tok" > "$TOKEN_FILE"
-	# Background auto-revert watchdog bound to generation token so stale timers never kill newer windows
-	(
-		exec 1000>&-
-		sleep "$duration"
-		/lib/campusauth/portalrelay.sh stop-token "$tok" >/dev/null 2>&1
-	) </dev/null >/dev/null 2>&1 &
-	echo "$!" > "$TIMER_PID_FILE"
-	lock -u "$LOCK_FILE"
-}
-
 case "${1:-status}" in
-	start)      start_relay ;;
-	stop)
-		if [ "${2:-}" = "--keep-uci" ]; then
-			stop_relay "" 1
-		else
-			stop_relay "" 0
-		fi
-		;;
-	stop-token) [ -n "${2:-}" ] && stop_relay "$2" 0 ;;
+	stop) revoke; exit $? ;;
 	status)
-		if [ -f "$STATE_FILE" ]; then
-			echo "active"
+		if [ -s "$state" ] && read -r id expires tuple < "$state" &&
+		   [ "$now" -lt "$expires" ] && nft get element inet campusguard portal_lease "{ $tuple }" >/dev/null 2>&1; then
+			printf '{"state":"active","lease_id":"%s","remaining_s":%s}\n' "$id" "$((expires-now))"
 		else
-			echo "inactive"
+			echo '{"state":"inactive","remaining_s":0}'
 		fi
-		;;
+		exit 0 ;;
+	start) ;;
+	*) exit 1 ;;
 esac
+client="$(uci -q get campusauth.portalrelay.client_ip)"
+target="$(uci -q get campusauth.portalrelay.target_ip)"
+port="$(uci -q get campusauth.portalrelay.target_port)"
+duration="$(uci -q get campusauth.portalrelay.duration)"
+[ -n "$client" ] && [ -n "$target" ] || { echo scope_required >&2; exit 1; }
+ca_valid_ipv4 "$client" && ca_valid_ipv4 "$target" || exit 1
+case "$target" in 0.*|127.*|169.254.*|22[4-9].*|23?.*|24?.*|25?.*) exit 1 ;; esac
+case "$port" in 80|443) ;; *) exit 1 ;; esac
+case "$duration" in ''|0*|*[!0-9]*|????*) exit 1 ;; esac
+[ "$duration" -ge 15 ] && [ "$duration" -le 300 ] || exit 1
+network_get_device lan lan || exit 1
+read -r idx < "/sys/class/net/$lan/ifindex" || exit 1
+mac="$(awk -v ip="$client" -v end="$(($(date +%s)+duration))" '
+	$3==ip { n++; if ($1>end) m=tolower($2) }
+	END { if (n!=1 || !m) exit 1; print m }' /tmp/dhcp.leases)" || exit 1
+printf '%s\n' "$mac" | grep -Eq '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || exit 1
+ip -4 route get "$client" | awk -v dev="$lan" '$2=="dev" && $3==dev {found=1} END {exit !found}' || exit 1
+ip -4 neigh show to "$client" dev "$lan" | grep -Fi "lladdr $mac " | grep -Eq '(REACHABLE|STALE|DELAY|PROBE|PERMANENT)$' || exit 1
+tuple="$idx . $mac . $client . $target . $port"
+id="$(tr -d '-' </proc/sys/kernel/random/uuid)" || exit 1
+remaining=$((now + duration - $(cut -d. -f1 /proc/uptime)))
+[ "$remaining" -gt 0 ] || exit 1
+batch="flush set inet campusguard portal_lease
+add element inet campusguard portal_lease { $tuple timeout ${remaining}s }"
+printf '%s\n' "$batch" | nft -c -f - && printf '%s\n' "$batch" | nft -f - || exit 1
+nft get element inet campusguard portal_lease "{ $tuple }" >/dev/null &&
+	printf '%s %s %s\n' "$id" "$((now+duration))" "$tuple" > "$state.new" &&
+	mv "$state.new" "$state" || { revoke; exit 1; }

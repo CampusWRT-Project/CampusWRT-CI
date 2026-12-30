@@ -8,14 +8,14 @@
 'require campusauth.ui as caui';
 
 const callSummary = rpc.declare({ object: 'luci.campusauth', method: 'summary', expect: {} });
-var callApplyNK = rpc.declare({ object: 'luci.campusauth', method: 'apply_netkeeper', expect: {} });
-var callPortalRelay = rpc.declare({ object: 'luci.campusauth', method: 'portalrelay', params: [ 'action' ], expect: {} });
-var callTestWL = rpc.declare({ object: 'luci.campusauth', method: 'test_weblogin', expect: {} });
-var callTestWL2 = rpc.declare({ object: 'luci.campusauth', method: 'test_weblogin2', expect: {} });
-var callTestES = rpc.declare({ object: 'luci.campusauth', method: 'test_esurfing', expect: {} });
-var callDetectPortal = rpc.declare({ object: 'luci.campusauth', method: 'detect_portal', params: [ 'iface' ], expect: {} });
+const callApplyNK = rpc.declare({ object: 'luci.campusauth', method: 'apply_netkeeper', expect: {} });
+const callPortalRelay = rpc.declare({ object: 'luci.campusauth', method: 'portalrelay', params: [ 'action' ], expect: {} });
+const callTestWL = rpc.declare({ object: 'luci.campusauth', method: 'test_weblogin', expect: {} });
+const callTestWL2 = rpc.declare({ object: 'luci.campusauth', method: 'test_weblogin2', expect: {} });
+const callTestES = rpc.declare({ object: 'luci.campusauth', method: 'test_esurfing', expect: {} });
+const callDetectPortal = rpc.declare({ object: 'luci.campusauth', method: 'detect_portal', params: [ 'iface' ], expect: {} });
 
-var PROTOS = [
+const PROTOS = [
 	{ id: 'weblogin',    label: 'WebLogin 网页登录',    runKey: 'weblogin' },
 	{ id: 'mentohust',   label: 'MentoHUST (锐捷/赛尔)', runKey: 'mentohust' },
 	{ id: 'minieap',     label: 'MiniEAP (锐捷 V3/V4)',  runKey: 'minieap' },
@@ -36,36 +36,36 @@ return view.extend({
 
 	render: function(loaded) {
 		caui.injectCss();
-		var st = loaded[0] || {};
-		var m, s, o;
+		const st = loaded[0] || {};
+		let s, o;
 
-		var activeProto = 'weblogin';
-		for (var i = 0; i < PROTOS.length; i++) {
-			var p = PROTOS[i];
+		let activeProto = 'weblogin';
+		for (let i = 0; i < PROTOS.length; i++) {
+			const p = PROTOS[i];
 			if ((st.running && st.running[p.runKey]) || uci.get('campusauth', p.id, 'enabled') === '1') {
 				activeProto = p.id;
 				break;
 			}
 		}
 
-		var renderOverview = function(cur) {
-			var r = cur.running || {};
-			var inst = cur.installed || {};
-			var activeList = [];
+		const renderOverview = function(cur) {
+			const r = cur.running || {};
+			const inst = cur.installed || {};
+			const activeList = [];
 			PROTOS.forEach(function(item) {
 				if (r[item.runKey]) activeList.push(item.label);
 			});
 			if (r.esurfingclient) activeList.push('广东天翼 ESurfingClient');
 			if (cur.multidial && cur.multidial.enabled) {
-				var mdTot = Number(cur.multidial.total_lines) || 0;
-				var mdOn = Number(cur.multidial.online) || 0;
+				const mdTot = Number(cur.multidial.total_lines) || 0;
+				const mdOn = cur.multidial.mwan_state === 'verified' ? cur.multidial.online : '—';
 				activeList.push('单线多拨 (' + mdOn + '/' + mdTot + ' 在线)');
 			}
 			if (r.watchdog) activeList.push('断网看门狗');
 			if (r.pppoe_server) activeList.push('PPPoE-Srv');
 			if (r.pppoe_relay) activeList.push('PPPoE-Relay');
 
-			var binKeys = [
+			const binKeys = [
 				['mentohust', 'mentohust'],
 				['minieap', 'minieap'],
 				['dogcom', 'dogcom'],
@@ -119,8 +119,8 @@ return view.extend({
 			]);
 		};
 
-		var overviewHost = E('div', {}, [renderOverview(st)]);
-		var pollFn = function() {
+		const overviewHost = E('div', {}, [renderOverview(st)]);
+		const pollFn = function() {
 			if (!document.body.contains(overviewHost)) {
 				poll.remove(pollFn);
 				return Promise.resolve();
@@ -129,37 +129,37 @@ return view.extend({
 			return callSummary().then(function(cur) {
 				if (!cur || !cur.running)
 					throw new Error(_('未收到认证进程状态。'));
-				overviewHost.innerHTML = '';
+				overviewHost.replaceChildren();
 				overviewHost.appendChild(renderOverview(cur));
 			}).catch(function(err) {
-				overviewHost.innerHTML = '';
+				overviewHost.replaceChildren();
 				overviewHost.appendChild(E('p', { 'class': 'alert-message warning' },
 					[ _('认证状态刷新失败，将自动重试。') + ' ' + String(err) ]));
 			});
 		};
 		poll.add(pollFn, 5);
 
-		var segBtns = {};
-		var secNodes = {};
+		const segBtns = {};
+		const secNodes = {};
 
-		var selectProto = function(pid) {
+		const selectProto = function(pid) {
 			activeProto = pid;
 			PROTOS.forEach(function(item) {
-				var btn = segBtns[item.id];
+				const btn = segBtns[item.id];
 				if (btn) btn.className = 'cw-segbtn' + (item.id === pid ? ' active' : '');
-				var nodes = secNodes[item.id] || [];
-				for (var j = 0; j < nodes.length; j++)
+				const nodes = secNodes[item.id] || [];
+				for (let j = 0; j < nodes.length; j++)
 					nodes[j].style.display = (item.id === pid) ? '' : 'none';
 			});
 		};
 
-		var runPortalDetect = function() {
+		const runPortalDetect = function() {
 			ui.showModal(_('正在探测校园网认证协议...'), [
 				E('p', { 'class': 'spinning' }, _('正在通过 WAN 口发起 204 探针并解析重定向/认证页特征（约 2–5 秒）...'))
 			]);
 			callDetectPortal('wan').then(function(res) {
 				res = res || {};
-				var body = [
+				const body = [
 					E('div', { 'style': 'display:grid;gap:8px;margin:8px 0 14px;font-size:13px;' }, [
 						E('div', {}, [E('strong', {}, '识别结果：'), E('span', {}, [String(res.label || '未知')])]),
 						E('div', {}, [E('strong', {}, '探测状态：'), E('code', {}, ['HTTP ' + String(res.http_code || '000')])]),
@@ -168,7 +168,7 @@ return view.extend({
 						E('p', { 'style': 'opacity:.85;margin:4px 0 0;line-height:1.5;' }, [String(res.hint || '')])
 					])
 				];
-				var btns = [E('button', { 'class': 'cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('关闭'))];
+				const btns = [E('button', { 'class': 'cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('关闭'))];
 				if (res.recommend_tab === 'esurfingclient') {
 					btns.push(' ');
 					btns.push(E('a', {
@@ -213,8 +213,8 @@ return view.extend({
 			});
 		};
 
-		var bindProtoSection = function(pid, sec) {
-			var origRender = sec.render.bind(sec);
+		const bindProtoSection = function(pid, sec) {
+			const origRender = sec.render.bind(sec);
 			sec.render = function() {
 				return Promise.resolve(origRender.apply(this, arguments)).then(function(el) {
 					if (!secNodes[pid]) secNodes[pid] = [];
@@ -226,10 +226,10 @@ return view.extend({
 			};
 		};
 
-		var segBar = E('div', { 'class': 'cw-page' }, [
+		const segBar = E('div', { 'class': 'cw-page' }, [
 			E('div', { 'class': 'cw-segbar' }, PROTOS.map(function(item) {
-				var isLive = (st.running && st.running[item.runKey]) || uci.get('campusauth', item.id, 'enabled') === '1';
-				var btn = E('button', {
+				const isLive = (st.running && st.running[item.runKey]) || uci.get('campusauth', item.id, 'enabled') === '1';
+				const btn = E('button', {
 					'type': 'button',
 					'class': 'cw-segbtn' + (item.id === activeProto ? ' active' : ''),
 					'click': function() { selectProto(item.id); }
@@ -239,7 +239,7 @@ return view.extend({
 			}))
 		]);
 
-		m = new form.Map('campusauth');
+		const m = new form.Map('campusauth');
 
 		s = m.section(form.NamedSection, 'mentohust', '_overview');
 		s.anonymous = true;
@@ -372,7 +372,7 @@ return view.extend({
 		};
 		o = s.option(form.Flag, 'enabled', _('启用天翼/飞Young认证')); o.rmempty = false;
 		o = s.option(form.ListValue, 'profile', _('省区协议模板'));
-		var esProfile = o;
+		const esProfile = o;
 		o.value('hubei_mac', _('湖北飞Young - Mac/WISPr 版 (!^Mswx0)'));
 		o.value('hubei_android', _('湖北飞Young - Android 版 (!^Adcm0)'));
 		o.value('yunnan_web', _('云南天翼/掌上大学 - Web 版 (!^B6EA)'));
@@ -382,13 +382,15 @@ return view.extend({
 		o = s.option(form.Value, 'iface', _('WAN 接口')); o.default = 'wan';
 		o = s.option(form.Value, 'username', _('账号'));
 		o = s.option(form.Value, 'password', _('密码')); o.password = true;
-		o = s.option(form.Value, 'probe_url', _('重定向探测 URL')); o.default = 'http://www.baidu.com/';
+		o = s.option(form.Value, 'probe_url', _('重定向探测 URL')); o.default = 'http://connect.rom.miui.com/generate_204';
+		o = s.option(form.Value, 'approved_origin', _('允许提交凭据的认证源（协议、主机和端口）'));
+		o.placeholder = 'https://portal.example.edu';
 		o = s.option(form.Value, 'check_interval', _('保活检测间隔（秒）')); o.default = '60';
 		o.datatype = 'range(10,86400)';
 		o = s.option(form.Button, '_test_es', _('立即测试登录'));
 		o.inputstyle = 'apply';
 		o.onclick = function() {
-			var profile = esProfile.formvalue('esurfing') || uci.get('campusauth', 'esurfing', 'profile');
+			const profile = esProfile.formvalue('esurfing') || uci.get('campusauth', 'esurfing', 'profile');
 			if ((profile === 'yunnan_pppoe' || profile === 'yunnan_dhcp_pppoe') &&
 			    !confirm(_('此测试会切换 WAN 协议至 PPPoE，可能中断当前网络连接。确定继续吗？')))
 				return;
@@ -454,11 +456,14 @@ return view.extend({
 		/* 8. PortalRelay */
 		s = m.section(form.NamedSection, 'portalrelay', 'portalrelay', _('PortalRelay 网页认证辅助（限时放行）'));
 		bindProtoSection('portalrelay', s);
-		o = s.option(form.Flag, 'enabled', _('启用认证辅助')); o.rmempty = false;
-		o = s.option(form.Value, 'client_ip', _('放行客户端 LAN IP（留空则临时暂停全网防检测）'));
+		o = s.option(form.Value, 'client_ip', _('当前 DHCP 客户端 IPv4（必填）'));
 		o.datatype = 'ip4addr';
-		o = s.option(form.Value, 'duration', _('自动恢复倒计时（秒）')); o.default = '300';
-		o.datatype = 'range(15,86400)';
+		o = s.option(form.Value, 'target_ip', _('批准的认证服务器 IPv4（必填）'));
+		o.datatype = 'ip4addr';
+		o = s.option(form.ListValue, 'target_port', _('认证服务 TCP 端口'));
+		o.value('443', 'HTTPS'); o.value('80', 'HTTP');
+		o = s.option(form.Value, 'duration', _('限时放行秒数（15–300）'));
+		o.default = '60'; o.datatype = 'range(15,300)';
 		o = s.option(form.Button, '_pr_start', _('立即开启限时认证窗口'));
 		o.inputstyle = 'action';
 		o.onclick = function() {

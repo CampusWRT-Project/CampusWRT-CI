@@ -7,6 +7,7 @@
 
 import { readfile, popen, stat, glob, open } from 'fs';
 import { cursor } from 'uci';
+import { offload_grant } from '/lib/campusguard/evidence.uc';
 import { connect } from 'ubus';
 
 function run_cmd_rc(cmd) {
@@ -55,7 +56,9 @@ u.load('dhcp');
 const cg_en = (u.get('campusguard', 'main', 'enabled') == '1');
 const cg_mode = u.get('campusguard', 'main', 'mode') || 'single_pc';
 const ttl_val = int(u.get('campusguard', 'main', 'ttl_value') || '128');
-const hw_ft = trim(readfile('/tmp/campusguard/effective_offload') || '') == 'selective_hw';
+const effective_offload = trim(readfile('/tmp/campusguard/effective_offload') || '') || 'none';
+const grant = offload_grant(effective_offload);
+const hw_ft = effective_offload == 'selective_hw' && grant.installed;
 const tracert = u.get('campusguard', 'main', 'tracert_passthrough') != '0';
 // The capture runs on the primary interface in dual mode.
 let target_ttl = cg_mode == 'dual_split' ? 128 : ttl_val;
@@ -266,14 +269,13 @@ const mtk_ppe = scan_mtk_ppe();
 const qca_ppe = scan_qca_ppe();
 const mv_cap = count_macvlan_wans(u);
 const br_offload = (trim(run_cmd('nft list chain bridge fw4 flow_offload 2>/dev/null | grep -E "flow (add|offload)"')) != '');
-const effective_offload = trim(readfile('/tmp/campusguard/effective_offload') || '') || flow_mode;
 const offload_reason = trim(readfile('/tmp/campusguard/offload_reason') || '');
 
 const ttl_en = (u.get('campusguard', 'main', 'ttl_enabled') != '0');
 const ipid_en = (u.get('campusguard', 'main', 'ipid_enabled') != '0');
 const dscp_zero = (u.get('campusguard', 'main', 'dscp_zero') != '0');
 const ua_en = (u.get('campusguard', 'main', 'ua_enabled') != '0');
-const ecm_selective_ua = ecm_selective_allowed(u, flow_mode, ttl_en, ipid_en, dscp_zero);
+const ecm_selective_ua = effective_offload == 'selective_hw' && ecm_selective_allowed(u, flow_mode, ttl_en, ipid_en, dscp_zero);
 const offload_issues = [];
 if (flow_sw) push(offload_issues, 'fw4 软件卸载(flow_offloading=1)');
 if (flow_hw) push(offload_issues, 'fw4 硬件卸载(flow_offloading_hw=1)');
@@ -328,6 +330,7 @@ else if (mtk_ppe.present && effective_offload == 'selective_hw') offload_backend
 else if (effective_offload == 'selective_sw') offload_backend = 'nf_flow_sw';
 
 const offload_info = {
+	...grant, qca_present:qca_ppe.present,
 	configured: flow_mode,
 	effective: effective_offload,
 	reason: offload_reason,

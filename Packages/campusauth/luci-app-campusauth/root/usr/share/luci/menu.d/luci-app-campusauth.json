@@ -6,8 +6,9 @@
       "type": "firstchild"
     },
     "depends": {
-      "acl": [ "luci-app-campusauth" ],
-      "uci": { "campusauth": true }
+      "acl": [
+        "campuswrt-read"
+      ]
     }
   },
   "admin/services/campusauth/auth": {
@@ -16,6 +17,11 @@
     "action": {
       "type": "view",
       "path": "campusauth/auth"
+    },
+    "depends": {
+      "acl": [
+        "campuswrt-maintain"
+      ]
     }
   },
   "admin/services/campusauth/ops": {
@@ -24,6 +30,11 @@
     "action": {
       "type": "view",
       "path": "campusauth/ops"
+    },
+    "depends": {
+      "acl": [
+        "campuswrt-maintain"
+      ]
     }
   },
   "admin/services/campusauth/files": {
@@ -32,6 +43,19 @@
     "action": {
       "type": "view",
       "path": "campusauth/files"
+    },
+    "depends": {
+      "acl": [
+        "campuswrt-maintain"
+      ]
+    }
+  },
+  "admin/services/campusauth/support": {
+    "title": "运行摘要",
+    "order": 1,
+    "action": {
+      "type": "view",
+      "path": "campusauth/support"
     }
   }
 }

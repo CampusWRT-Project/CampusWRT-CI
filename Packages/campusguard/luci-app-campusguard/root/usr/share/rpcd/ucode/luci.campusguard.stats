@@ -8,6 +8,7 @@
 import { readfile, popen, glob, open, stat } from 'fs';
 import { cursor } from 'uci';
 import { connect } from 'ubus';
+import { fresh_stats, offload_grant } from '/lib/campusguard/evidence.uc';
 
 let _prev_cpu = null;
 let _last_cpu_pct = 0;
@@ -19,7 +20,8 @@ let _hw_offload_cache = null;
 let _hw_offload_ts = 0;
 
 function read_json_file(path) {
-	const raw = readfile(path);
+	const raw = readfile(path, 32769);
+	if (length(raw)>32768) return null;
 	if (!raw)
 		return null;
 	try {
@@ -229,16 +231,32 @@ function empty_uarf() {
 	};
 }
 
+function loss_counters(inst) {
+	let out={};
+	for (let key in ['verdicts_sent','startup_accepted','receive_errors','verdict_errors',
+	    'ct_overruns','ct_truncated','ct_receive_errors']) {
+		let value=inst.nfq?.counters_u64?.[key];
+		out[key]=type(value)=='string' && match(value,/^(0|[1-9][0-9]{0,19})$/) &&
+			(length(value)<20 || value<='18446744073709551615') ? value : null;
+	}
+	return out;
+}
+
 function is_fresh_stats(inst, now) {
 	// Older companion builds have no lifecycle field.
 	if (!inst || (inst.state ?? 'running') != 'running')
 		return false;
+	if (inst.schema_version != null) {
+		return inst.schema_version===2 && inst.boot_id==trim(readfile('/proc/sys/kernel/random/boot_id')) &&
+			fresh_stats(inst);
+	}
 	const age = now - (+(inst.ts ?? 0));
-	return (age >= -5 && age < 15);
+	return (age >= 0 && age < 15);
 }
 
 function merge_uarf(list, leases, now, dual) {
 	const acc = empty_uarf();
+	acc.loss_by_role = dual ? {pc:null, mb:null} : {single:null};
 	const sample_map = {};
 	const roles = {};
 
@@ -246,6 +264,9 @@ function merge_uarf(list, leases, now, dual) {
 		const inst = entry.data;
 		if (!is_fresh_stats(inst, now))
 			continue;
+		const role=dual ? lc(entry.role) : 'single';
+		if (inst.schema_version===2 && inst.role!=role) continue;
+		acc.loss_by_role[role]=loss_counters(inst);
 		roles[entry.role] = true;
 		if ((inst.ts ?? 0) > acc.ts) acc.ts = inst.ts;
 		if ((inst.uptime_s ?? 0) > acc.uptime_s) acc.uptime_s = inst.uptime_s;
@@ -315,9 +336,10 @@ function uarf_enabled(main) {
 function read_hw_offload_info(flow_mode, effective_offload, u) {
 	const now = time();
 	const reason = trim(readfile('/tmp/campusguard/offload_reason') ?? '');
-	if (_hw_offload_cache && now >= _hw_offload_ts && (now - _hw_offload_ts) < 5) {
+	const grant=offload_grant(effective_offload);
+	if (_hw_offload_cache && _hw_offload_cache.effective===effective_offload && now >= _hw_offload_ts && (now - _hw_offload_ts) < 5) {
 		return {
-			..._hw_offload_cache,
+			..._hw_offload_cache, ...grant,
 			configured: flow_mode,
 			effective: effective_offload,
 			reason
@@ -401,7 +423,7 @@ function read_hw_offload_info(flow_mode, effective_offload, u) {
 	else if (effective_offload == 'selective_sw') backend = 'nf_flow_sw';
 
 	_hw_offload_cache = {
-		backend,
+		effective:effective_offload, backend, qca_present,
 		hw_l3_packets: hw_l3_pkts,
 		hw_l3_bytes: hw_l3_bytes,
 		hw_l3_drops: hw_l3_drops,
@@ -416,7 +438,7 @@ function read_hw_offload_info(flow_mode, effective_offload, u) {
 	};
 	_hw_offload_ts = now;
 	return {
-		..._hw_offload_cache,
+		..._hw_offload_cache, ...grant,
 		configured: flow_mode,
 		effective: effective_offload,
 		reason
@@ -429,7 +451,7 @@ function health(mode, active, healthy, configured) {
 		expected_instances: expected,
 		healthy_instances: healthy,
 		degraded: expected > healthy && healthy > 0,
-		effective_offload: trim(readfile('/tmp/campusguard/effective_offload') ?? '') || configured,
+		effective_offload: trim(readfile('/tmp/campusguard/effective_offload') ?? '') || 'none',
 		offload_reason: trim(readfile('/tmp/campusguard/offload_reason') ?? '')
 	};
 }
@@ -500,6 +522,12 @@ function read_summary() {
 }
 
 const methods = {
+	summary_v2: {
+		call: function() {
+			const u=cursor();
+			return {schema_version:2, configured:u.get('campusguard','main','enabled')=='1' ? 1 : 0};
+		}
+	},
 	summary: { call: read_summary },
 	get: {
 		call: function() {
@@ -534,8 +562,8 @@ const methods = {
 			const status = health(mode, active, length(uarf.active_roles), flow_mode);
 			const offload = read_hw_offload_info(flow_mode, status.effective_offload, u);
 			uarf.degraded = status.degraded;
-			const fresh_pc = is_fresh_stats(uarf_pc, now) ? uarf_pc : null;
-			const fresh_mb = is_fresh_stats(uarf_mb, now) ? uarf_mb : null;
+			const fresh_pc = index(uarf.active_roles,'PC')>=0 ? uarf_pc : null;
+			const fresh_mb = index(uarf.active_roles,'MB')>=0 ? uarf_mb : null;
 			const nft = read_nft_stats();
 			const ct_count = read_int_file('/proc/sys/net/netfilter/nf_conntrack_count');
 			const ct_max = read_int_file('/proc/sys/net/netfilter/nf_conntrack_max');

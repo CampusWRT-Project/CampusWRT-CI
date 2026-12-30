@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: MIT
+import * as fs from 'fs';
+const dir='/tmp/campusauth/', file=dir+'receipt.json';
+let a=json(fs.readfile(dir+'attempt.json',4096)), op=json(fs.readfile('/tmp/campuswrt/operation.json',16384)||'{}');
+let now=int(+split(fs.readfile('/proc/uptime'),' ')[0]*1000);
+let result={schema_version:1,owner:'campusauth',role:'main',boot_id:trim(fs.readfile('/proc/sys/kernel/random/boot_id')),
+	instance_id:a.attempt_id,operation_id:op.operation_id ?? a.attempt_id,request_id:op.request_id ?? a.attempt_id,
+	base_generation:op.base_generation ?? 0,desired_generation:op.desired_generation ?? 0,applied_generation:null,
+	owner_generation:0,topology_generation:0,phase:'verifying',accepted:true,ready:false,degraded:false,
+	effective_digest:null,monotonic_ms:now,verified_ms:null,
+	checks:{uci:null,network:null,zone:null,service:null,recovery_owner:true,auth_postcondition:a.outcome=='confirmed'},
+	traffic_verified:false,traffic_evidence_id:null,code:a.outcome,field:null,retryable:a.retry_after_s>0,retry_after_s:a.retry_after_s};
+let data=sprintf('%J',result);
+if (length(data)>4096 || fs.writefile(file+'.new',data)!=length(data) || !fs.rename(file+'.new',file)) exit(1);

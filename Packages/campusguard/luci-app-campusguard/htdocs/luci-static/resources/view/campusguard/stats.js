@@ -3,11 +3,16 @@
 'require rpc';
 'require poll';
 
-var callTelemetry = rpc.declare({
+const callTelemetry = rpc.declare({
 	object: 'luci.campusguard.stats',
 	method: 'get',
 	expect: {}
 });
+
+function coveragePercent(n, d) {
+	return Number.isSafeInteger(d) && d > 0 && Number.isSafeInteger(n) && n >= 0 && n <= d
+		? (n * 100 / d).toFixed(1) + '%' : '—';
+}
 
 function fmtNum(n) {
 	n = Number(n) || 0;
@@ -36,10 +41,10 @@ function fmtRate(v, unit) {
 
 function fmtDuration(sec) {
 	sec = Math.max(0, Math.floor(Number(sec) || 0));
-	var d = Math.floor(sec / 86400);
-	var h = Math.floor((sec % 86400) / 3600);
-	var m = Math.floor((sec % 3600) / 60);
-	var s = sec % 60;
+	const d = Math.floor(sec / 86400);
+	const h = Math.floor((sec % 86400) / 3600);
+	const m = Math.floor((sec % 3600) / 60);
+	const s = sec % 60;
 	if (d > 0) return d + 'd ' + h + 'h ' + m + 'm';
 	if (h > 0) return h + 'h ' + m + 'm ' + s + 's';
 	if (m > 0) return m + 'm ' + s + 's';
@@ -48,7 +53,7 @@ function fmtDuration(sec) {
 
 function fmtAgo(ts, now) {
 	if (!ts) return '-';
-	var diff = Math.max(0, Math.floor((now || Math.floor(Date.now() / 1000)) - ts));
+	const diff = Math.max(0, Math.floor((now || Math.floor(Date.now() / 1000)) - ts));
 	if (diff < 5) return '刚刚';
 	if (diff < 60) return diff + '秒前';
 	if (diff < 3600) return Math.floor(diff / 60) + '分钟前';
@@ -56,16 +61,16 @@ function fmtAgo(ts, now) {
 }
 
 function buildSvgPoints(series, maxVal, width, height, pad) {
-	var len = series.length;
+	const len = series.length;
 	if (len === 0) return '';
-	var usableW = width - pad * 2;
-	var usableH = height - pad * 2;
-	var denom = maxVal > 0 ? maxVal : 1;
-	var step = len > 1 ? usableW / (len - 1) : 0;
-	var pts = new Array(len);
-	for (var i = 0; i < len; i++) {
-		var x = pad + i * step;
-		var y = pad + usableH - (Math.min(series[i], denom) / denom) * usableH;
+	const usableW = width - pad * 2;
+	const usableH = height - pad * 2;
+	const denom = maxVal > 0 ? maxVal : 1;
+	const step = len > 1 ? usableW / (len - 1) : 0;
+	const pts = new Array(len);
+	for (let i = 0; i < len; i++) {
+		const x = pad + i * step;
+		const y = pad + usableH - (Math.min(series[i], denom) / denom) * usableH;
 		pts[i] = x.toFixed(1) + ',' + y.toFixed(1);
 	}
 	return pts.join(' ');
@@ -73,17 +78,17 @@ function buildSvgPoints(series, maxVal, width, height, pad) {
 
 function buildAreaPoints(linePts, width, height, pad) {
 	if (!linePts) return '';
-	var parts = linePts.split(' ');
-	var firstX = parts[0].split(',')[0];
-	var lastX = parts[parts.length - 1].split(',')[0];
-	var bottomY = (height - pad).toFixed(1);
+	const parts = linePts.split(' ');
+	const firstX = parts[0].split(',')[0];
+	const lastX = parts[parts.length - 1].split(',')[0];
+	const bottomY = (height - pad).toFixed(1);
 	return firstX + ',' + bottomY + ' ' + linePts + ' ' + lastX + ',' + bottomY;
 }
 
 function createSvgEl(tag, attrs) {
-	var el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+	const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
 	if (attrs) {
-		for (var k in attrs)
+		for (const k in attrs)
 			el.setAttribute(k, attrs[k]);
 	}
 	return el;
@@ -105,7 +110,7 @@ return view.extend({
 	_pollFn: null,
 
 	load: function() {
-		var t0 = performance.now();
+		const t0 = performance.now();
 		return callTelemetry().then(function(data) {
 			return { data: data || {}, rtt: performance.now() - t0 };
 		}).catch(function() {
@@ -114,15 +119,15 @@ return view.extend({
 	},
 
 	_extractFlat: function(d) {
-		var u = d.uarf || {};
-		var nfq = u.nfq || {};
-		var ebpf = u.ebpf || {};
-		var tot = u.totals || {};
-		var nc = (d.nft && d.nft.counters) || {};
-		var c = function(k) { return (nc[k] && nc[k].p) ? Number(nc[k].p) : 0; };
-		var cb = function(k) { return (nc[k] && nc[k].b) ? Number(nc[k].b) : 0; };
+		const u = d.uarf || {};
+		const nfq = u.nfq || {};
+		const ebpf = u.ebpf || {};
+		const tot = u.totals || {};
+		const nc = (d.nft && d.nft.counters) || {};
+		const c = function(k) { return (nc[k] && nc[k].p) ? Number(nc[k].p) : 0; };
+		const cb = function(k) { return (nc[k] && nc[k].b) ? Number(nc[k].b) : 0; };
 
-		var blocks = c('cg_httpdns') + c('cg_quic') + c('cg_stun') + c('cg_dpi_udp') +
+		const blocks = c('cg_httpdns') + c('cg_quic') + c('cg_stun') + c('cg_dpi_udp') +
 			c('cg_dns_tcp') + c('cg_ipv6') + c('cg_icmp') + c('cg_ban') + (Number(tot.quic_blocked) || 0);
 
 		return {
@@ -176,15 +181,15 @@ return view.extend({
 	},
 
 	_rel: function(flat, key) {
-		var v = flat[key] || 0;
+		const v = flat[key] || 0;
 		if (!this._baseline) return v;
-		var b = this._baseline[key] || 0;
+		const b = this._baseline[key] || 0;
 		return v >= b ? (v - b) : v;
 	},
 
 	_injectStyles: function() {
 		if (document.getElementById('cg-stats-css')) return;
-		var st = document.createElement('style');
+		const st = document.createElement('style');
 		st.id = 'cg-stats-css';
 		st.textContent = [
 			'.cg-wrap{--cg-bd:rgba(128,128,128,.2);--cg-bg:rgba(128,128,128,.05);--cg-sub:rgba(128,128,128,.8);font-variant-numeric:tabular-nums;}',
@@ -233,9 +238,9 @@ return view.extend({
 	},
 
 	_makeKpiCard: function(id, title, color) {
-		var valEl = E('div', { 'class': 'cg-card-val', 'style': 'color:' + color }, '0');
-		var rateEl = E('span', { 'class': 'cg-rate' }, '0 /s');
-		var subEl = E('div', { 'class': 'cg-card-sub' }, '-');
+		const valEl = E('div', { 'class': 'cg-card-val', 'style': 'color:' + color }, '0');
+		const rateEl = E('span', { 'class': 'cg-rate' }, '0 /s');
+		const subEl = E('div', { 'class': 'cg-card-sub' }, '-');
 		this._els['kpi_' + id + '_val'] = valEl;
 		this._els['kpi_' + id + '_rate'] = rateEl;
 		this._els['kpi_' + id + '_sub'] = subEl;
@@ -247,24 +252,24 @@ return view.extend({
 	},
 
 	_makeChartCard: function(id, title, leg1, col1, leg2, col2) {
-		var svg = createSvgEl('svg', { 'class': 'cg-svg', 'viewBox': '0 0 400 110', 'preserveAspectRatio': 'none' });
-		for (var g = 1; g <= 3; g++) {
-			var gy = (g * 27.5).toFixed(1);
+		const svg = createSvgEl('svg', { 'class': 'cg-svg', 'viewBox': '0 0 400 110', 'preserveAspectRatio': 'none' });
+		for (let g = 1; g <= 3; g++) {
+			const gy = (g * 27.5).toFixed(1);
 			svg.appendChild(createSvgEl('line', {
 				x1: '0', y1: gy, x2: '400', y2: gy,
 				stroke: 'rgba(128,128,128,0.16)', 'stroke-width': '1', 'stroke-dasharray': '3,3'
 			}));
 		}
-		var area1 = createSvgEl('polygon', { fill: col1, 'fill-opacity': '0.14', points: '' });
-		var line1 = createSvgEl('polyline', { fill: 'none', stroke: col1, 'stroke-width': '2', 'stroke-linejoin': 'round', points: '' });
-		var area2 = createSvgEl('polygon', { fill: col2, 'fill-opacity': '0.12', points: '' });
-		var line2 = createSvgEl('polyline', { fill: 'none', stroke: col2, 'stroke-width': '2', 'stroke-linejoin': 'round', points: '' });
+		const area1 = createSvgEl('polygon', { fill: col1, 'fill-opacity': '0.14', points: '' });
+		const line1 = createSvgEl('polyline', { fill: 'none', stroke: col1, 'stroke-width': '2', 'stroke-linejoin': 'round', points: '' });
+		const area2 = createSvgEl('polygon', { fill: col2, 'fill-opacity': '0.12', points: '' });
+		const line2 = createSvgEl('polyline', { fill: 'none', stroke: col2, 'stroke-width': '2', 'stroke-linejoin': 'round', points: '' });
 		svg.appendChild(area1);
 		svg.appendChild(area2);
 		svg.appendChild(line1);
 		svg.appendChild(line2);
 
-		var peakEl = E('span', { 'style': 'font-size:11.5px;opacity:.7;font-weight:500;' }, '峰值: 0');
+		const peakEl = E('span', { 'style': 'font-size:11.5px;opacity:.7;font-weight:500;' }, '峰值: 0');
 		this._els['ch_' + id + '_a1'] = area1;
 		this._els['ch_' + id + '_l1'] = line1;
 		this._els['ch_' + id + '_a2'] = area2;
@@ -282,28 +287,28 @@ return view.extend({
 	},
 
 	_makeRow: function(prefix, key, label) {
-		var v1 = E('td', { 'class': 'cg-mono', 'style': 'text-align:right;font-weight:600;' }, '0');
-		var v2 = E('td', { 'class': 'cg-mono', 'style': 'text-align:right;opacity:.75;' }, '-');
+		const v1 = E('td', { 'class': 'cg-mono', 'style': 'text-align:right;font-weight:600;' }, '0');
+		const v2 = E('td', { 'class': 'cg-mono', 'style': 'text-align:right;opacity:.75;' }, '-');
 		this._els[prefix + '_' + key + '_1'] = v1;
 		this._els[prefix + '_' + key + '_2'] = v2;
 		return E('tr', {}, [E('td', {}, label), v1, v2]);
 	},
 
 	_renderUaTable: function(samples, now) {
-		var tbody = this._els.ua_tbody;
-		var q = (this._filter || '').toLowerCase();
-		var filtered = [];
-		for (var i = 0; i < samples.length; i++) {
-			var s = samples[i];
+		const tbody = this._els.ua_tbody;
+		const q = (this._filter || '').toLowerCase();
+		const filtered = [];
+		for (let i = 0; i < samples.length; i++) {
+			const s = samples[i];
 			if (q) {
-				var hay = ((s.ip || '') + ' ' + (s.host || '') + ' ' + (s.ua || '')).toLowerCase();
+				const hay = ((s.ip || '') + ' ' + (s.host || '') + ' ' + (s.ua || '')).toLowerCase();
 				if (hay.indexOf(q) === -1) continue;
 			}
 			filtered.push(s);
 		}
 		this._els.ua_count.textContent = filtered.length + ' / ' + samples.length + ' 条特征';
 		if (filtered.length === 0) {
-			tbody.innerHTML = '';
+			tbody.replaceChildren();
 			tbody.appendChild(E('tr', {}, [
 				E('td', { 'colspan': '5', 'class': 'cg-empty' },
 					samples.length === 0
@@ -312,11 +317,11 @@ return view.extend({
 			]));
 			return;
 		}
-		var frag = document.createDocumentFragment();
-		for (var j = 0; j < filtered.length; j++) {
-			var it = filtered[j];
-			var dev = it.host ? (it.host + ' (' + it.ip + ')') : it.ip;
-			var roleCls = it.role === 'PC+MB' ? 'cg-tag' : (it.role === 'MB' ? 'cg-tag mb' : 'cg-tag pc');
+		const frag = document.createDocumentFragment();
+		for (let j = 0; j < filtered.length; j++) {
+			const it = filtered[j];
+			const dev = it.host ? (it.host + ' (' + it.ip + ')') : it.ip;
+			const roleCls = it.role === 'PC+MB' ? 'cg-tag' : (it.role === 'MB' ? 'cg-tag mb' : 'cg-tag pc');
 			frag.appendChild(E('tr', {}, [
 				E('td', { 'class': 'cg-mono', 'style': 'white-space:nowrap;' }, [String(dev)]),
 				E('td', {}, E('span', { 'class': roleCls }, [String(it.role || 'PC')])),
@@ -325,32 +330,32 @@ return view.extend({
 				E('td', { 'style': 'white-space:nowrap;opacity:.75;text-align:right;' }, fmtAgo(it.last_seen, now))
 			]));
 		}
-		tbody.innerHTML = '';
+		tbody.replaceChildren();
 		tbody.appendChild(frag);
 	},
 
 	_updateUI: function(d, rtt) {
 		if (!d || !this._els) return;
 		this._lastRaw = d;
-		var els = this._els;
-		var u = d.uarf || {};
-		var degraded = d.enabled && d.mode === 'dual_split' && (d.degraded || (d.uarf && d.uarf.degraded));
+		const els = this._els;
+		const u = d.uarf || {};
+		const degraded = d.enabled && d.mode === 'dual_split' && (d.degraded || (d.uarf && d.uarf.degraded));
 		// Partial dual totals and unloaded nft counters cannot be compared to a full sample.
-		var valid = d.enabled && u.running && !degraded && u.totals && u.nfq && u.ebpf &&
+		const valid = d.enabled && u.running && !degraded && u.totals && u.nfq && u.ebpf &&
 			d.nft && d.nft.loaded && d.nft.counters && d.ts - u.ts >= -5 && d.ts - u.ts < 15;
-		var flat = this._extractFlat(d);
-		var nowMs = performance.now();
-		var dt = this._prevMs > 0 ? Math.max(0.2, (nowMs - this._prevMs) / 1000) : 0;
+		const flat = this._extractFlat(d);
+		const nowMs = performance.now();
+		const dt = this._prevMs > 0 ? Math.max(0.2, (nowMs - this._prevMs) / 1000) : 0;
 
-		var rEbpf = 0, rNfq = 0, rUa = 0, rIpid = 0, rTtl = 0, rTcp = 0, rBlk = 0, rFast = 0;
+		let rEbpf = 0, rNfq = 0, rUa = 0, rIpid = 0, rTtl = 0, rTcp = 0, rBlk = 0, rFast = 0;
 		if (valid && this._prev && this._baseline) {
-			for (var key in flat) {
+			for (const key in flat) {
 				if (flat[key] < this._prev[key])
 					this._baseline[key] = flat[key];
 			}
 		}
 		if (valid && this._prev && dt > 0) {
-			var diff = function(a, b) { return a >= b ? (a - b) / dt : 0; };
+			const diff = function(a, b) { return a >= b ? (a - b) / dt : 0; };
 			rEbpf = diff(flat.ebpf_pkts, this._prev.ebpf_pkts);
 			rNfq = diff(flat.nfq_pkts, this._prev.nfq_pkts);
 			rUa = diff(flat.ua_rewritten, this._prev.ua_rewritten);
@@ -358,22 +363,19 @@ return view.extend({
 			rTtl = diff(flat.ttl_pkts, this._prev.ttl_pkts);
 			rTcp = diff(flat.tcpts_cleared + flat.tcpwin_norm, this._prev.tcpts_cleared + this._prev.tcpwin_norm);
 			rBlk = diff(flat.blocks_total, this._prev.blocks_total);
-			rFast = diff(
-				flat.ebpf_pkts + flat.game_cdn_pkts + flat.enc_bypass_pkts + flat.non_http_pkts,
-				this._prev.ebpf_pkts + this._prev.game_cdn_pkts + this._prev.enc_bypass_pkts + this._prev.non_http_pkts
-			);
+			rFast = diff(flat.ebpf_pkts, this._prev.ebpf_pkts);
 		}
 		if (valid) {
 			this._prev = flat;
 			this._prevMs = nowMs;
 		}
 
-		var sys = d.system || {};
-		var ebpfOn = !!(u.ebpf && u.ebpf.attached);
+		const sys = d.system || {};
+		const ebpfOn = !!(u.ebpf && u.ebpf.attached);
 
 		// Top bar status badges
 		if (degraded) {
-			var roles = Array.isArray(u.active_roles) ? u.active_roles.join('+') : '';
+			const roles = Array.isArray(u.active_roles) ? u.active_roles.join('+') : '';
 			els.status_pill.className = 'cg-pill warn';
 			els.status_txt.textContent = '双线降级运行 · 在线实例 ' + (d.healthy_instances ?? 1) + '/' +
 				(d.expected_instances ?? 2) + (roles ? ' · ' + roles : '');
@@ -388,7 +390,7 @@ return view.extend({
 			els.status_txt.textContent = '已停用';
 		}
 
-		var modeLabel = d.mode === 'dual_split' ? '双线分流 (PC+MB)' : (d.mode === 'single_mb' ? '单终端 · 手机' : '单终端 · PC');
+		const modeLabel = d.mode === 'dual_split' ? '双线分流 (PC+MB)' : (d.mode === 'single_mb' ? '单终端 · 手机' : '单终端 · PC');
 		els.mode_pill.textContent = modeLabel + ' · TTL ' + (d.ttl_target || 128);
 		els.sys_pill.textContent = 'CPU ' + (Number.isFinite(sys.cpu_pct) ? sys.cpu_pct.toFixed(1) : '0.0') + '% · 内存 ' +
 			(sys.mem && sys.mem.total_kb ? Math.round((sys.mem.used_kb * 100) / sys.mem.total_kb) + '%' : '-') +
@@ -396,25 +398,23 @@ return view.extend({
 		els.rtt_pill.textContent = 'RPC ' + (rtt > 0 ? rtt.toFixed(1) : '<1') + ' ms · 运行 ' + fmtDuration(u.uptime_s || 0);
 
 		// Relative counters (supports instant zero-cost baseline reset)
-		var vUa = this._rel(flat, 'ua_rewritten');
-		var vUaNfq = this._rel(flat, 'ua_nfq');
-		var vUaEbpf = this._rel(flat, 'ua_ebpf');
-		var vIpid = this._rel(flat, 'ipid_zeroed');
-		var vTtl = this._rel(flat, 'ttl_pkts');
-		var vTtlB = this._rel(flat, 'ttl_bytes');
-		var vDscp = this._rel(flat, 'dscp_pkts');
-		var vTs = this._rel(flat, 'tcpts_cleared');
-		var vWin = this._rel(flat, 'tcpwin_norm');
-		var vBlk = this._rel(flat, 'blocks_total');
-		var vEbpf = this._rel(flat, 'ebpf_pkts');
-		var vGame = this._rel(flat, 'game_cdn_pkts');
-		var vEnc = this._rel(flat, 'enc_bypass_pkts');
-		var vNonHttp = this._rel(flat, 'non_http_pkts');
-		var vNfq = this._rel(flat, 'nfq_pkts');
-		var vFastTotal = vEbpf + vGame + vEnc + vNonHttp;
-		var vGrandTotal = vFastTotal + vNfq;
-		var offloadPct = vGrandTotal > 0 ? (vFastTotal * 100 / vGrandTotal).toFixed(1) + '%' : '—';
-
+		const vUa = this._rel(flat, 'ua_rewritten');
+		const vUaNfq = this._rel(flat, 'ua_nfq');
+		const vUaEbpf = this._rel(flat, 'ua_ebpf');
+		const vIpid = this._rel(flat, 'ipid_zeroed');
+		const vTtl = this._rel(flat, 'ttl_pkts');
+		const vTtlB = this._rel(flat, 'ttl_bytes');
+		const vDscp = this._rel(flat, 'dscp_pkts');
+		const vTs = this._rel(flat, 'tcpts_cleared');
+		const vWin = this._rel(flat, 'tcpwin_norm');
+		const vBlk = this._rel(flat, 'blocks_total');
+		const vEbpf = this._rel(flat, 'ebpf_pkts');
+		const vGame = this._rel(flat, 'game_cdn_pkts');
+		const vEnc = this._rel(flat, 'enc_bypass_pkts');
+		const vNonHttp = this._rel(flat, 'non_http_pkts');
+		const vNfq = this._rel(flat, 'nfq_pkts');
+		// eBPF and NFQUEUE can observe the same packet.
+		const offloadPct = coveragePercent(u.offloaded, u.eligible);
 		// KPI Cards
 		els.kpi_ua_val.textContent = fmtNum(vUa);
 		els.kpi_ua_rate.textContent = fmtRate(rUa, '次/s');
@@ -442,26 +442,19 @@ return view.extend({
 		els.kpi_fast_rate.textContent = fmtRate(rFast, 'pps');
 		els.kpi_fast_sub.textContent = '游戏白名单 ' + fmtNum(vGame) + ' · 加密免排队 ' + fmtNum(vEnc) + ' · NFQ ' + fmtNum(vNfq);
 
-		// Stacked Offload Efficiency Bar
-		var denom = vGrandTotal > 0 ? vGrandTotal : 1;
-		var pEbpf = (vEbpf * 100 / denom);
-		var pGame = (vGame * 100 / denom);
-		var pEnc = (vEnc * 100 / denom);
-		var pNon = (vNonHttp * 100 / denom);
-		var pNfq = (vNfq * 100 / denom);
-		els.seg_ebpf.style.width = pEbpf.toFixed(2) + '%';
-		els.seg_game.style.width = pGame.toFixed(2) + '%';
-		els.seg_enc.style.width = pEnc.toFixed(2) + '%';
-		els.seg_non.style.width = pNon.toFixed(2) + '%';
-		els.seg_nfq.style.width = pNfq.toFixed(2) + '%';
-		els.leg_ebpf.textContent = 'eBPF 内核快路径 ' + pEbpf.toFixed(1) + '% (' + fmtNum(vEbpf) + ')';
-		els.leg_game.textContent = '游戏/CDN 白名单 ' + pGame.toFixed(1) + '% (' + fmtNum(vGame) + ')';
-		els.leg_enc.textContent = '443/游戏加密免排队 ' + pEnc.toFixed(1) + '% (' + fmtNum(vEnc) + ')';
-		els.leg_non.textContent = '非HTTP直通 ' + pNon.toFixed(1) + '% (' + fmtNum(vNonHttp) + ')';
-		els.leg_nfq.textContent = 'NFQUEUE 深度解析 ' + pNfq.toFixed(1) + '% (' + fmtNum(vNfq) + ')';
+		els.leg_ebpf.textContent = 'eBPF ' + fmtNum(vEbpf);
+		els.leg_game.textContent = '游戏/CDN ' + fmtNum(vGame);
+		els.leg_enc.textContent = '加密免排队 ' + fmtNum(vEnc);
+		els.leg_non.textContent = '非 HTTP ' + fmtNum(vNonHttp);
+		els.leg_nfq.textContent = 'NFQUEUE ' + fmtNum(vNfq) + ' · ' +
+			Object.entries(u.loss_by_role || {}).map(function(pair) {
+				return pair[0] + ' ' + (pair[1] ? Object.entries(pair[1]).map(function(kv) {
+					return kv[0] + '=' + (kv[1] == null ? '—' : kv[1]);
+				}).join(' · ') : '—');
+			}).join(' / ');
 
 		// Sparkline History
-		var h = this._hist;
+		const h = this._hist;
 		h.ebpf.push(rEbpf);
 		h.nfq.push(rNfq);
 		h.ua.push(rUa);
@@ -470,12 +463,12 @@ return view.extend({
 			h.ebpf.shift(); h.nfq.shift(); h.ua.shift(); h.blk.shift();
 		}
 
-		var observedPeak = 0;
-		for (var i = 0; i < h.ebpf.length; i++)
+		let observedPeak = 0;
+		for (let i = 0; i < h.ebpf.length; i++)
 			observedPeak = Math.max(observedPeak, h.ebpf[i], h.nfq[i]);
-		var maxPps = Math.max(10, observedPeak);
-		var lp1 = buildSvgPoints(h.ebpf, maxPps, 400, 110, 4);
-		var lp2 = buildSvgPoints(h.nfq, maxPps, 400, 110, 4);
+		const maxPps = Math.max(10, observedPeak);
+		const lp1 = buildSvgPoints(h.ebpf, maxPps, 400, 110, 4);
+		const lp2 = buildSvgPoints(h.nfq, maxPps, 400, 110, 4);
 		els.ch_pps_l1.setAttribute('points', lp1);
 		els.ch_pps_a1.setAttribute('points', buildAreaPoints(lp1, 400, 110, 4));
 		els.ch_pps_l2.setAttribute('points', lp2);
@@ -483,11 +476,11 @@ return view.extend({
 		els.ch_pps_peak.textContent = '峰值: ' + fmtRate(observedPeak, 'pps');
 
 		observedPeak = 0;
-		for (var j = 0; j < h.ua.length; j++)
+		for (let j = 0; j < h.ua.length; j++)
 			observedPeak = Math.max(observedPeak, h.ua[j], h.blk[j]);
-		var maxAct = Math.max(5, observedPeak);
-		var la1 = buildSvgPoints(h.ua, maxAct, 400, 110, 4);
-		var la2 = buildSvgPoints(h.blk, maxAct, 400, 110, 4);
+		const maxAct = Math.max(5, observedPeak);
+		const la1 = buildSvgPoints(h.ua, maxAct, 400, 110, 4);
+		const la2 = buildSvgPoints(h.blk, maxAct, 400, 110, 4);
 		els.ch_act_l1.setAttribute('points', la1);
 		els.ch_act_a1.setAttribute('points', buildAreaPoints(la1, 400, 110, 4));
 		els.ch_act_l2.setAttribute('points', la2);
@@ -495,11 +488,11 @@ return view.extend({
 		els.ch_act_peak.textContent = '峰值: ' + fmtRate(observedPeak, '/s');
 
 		// Target UA preview & Top-32 UA samples table (diff-guarded)
-		var targetUa = d.mode === 'single_mb' ? (d.target_ua && d.target_ua.mb) : (d.target_ua && d.target_ua.pc);
+		const targetUa = d.mode === 'single_mb' ? (d.target_ua && d.target_ua.mb) : (d.target_ua && d.target_ua.pc);
 		els.ua_target.textContent = '目标替换 UA: ' + (u.ua_mode === 'repeat-F' ? "等长 'F' 填充模式" : (targetUa || '-'));
-		var samples = u.ua_samples || [];
-		var now = d.ts || Math.floor(Date.now() / 1000);
-		var sig = JSON.stringify(samples.map(function(sm) {
+		const samples = u.ua_samples || [];
+		const now = d.ts || Math.floor(Date.now() / 1000);
+		const sig = JSON.stringify(samples.map(function(sm) {
 			return [sm.ip, sm.host, sm.role, sm.ua, sm.hits, sm.last_seen, fmtAgo(sm.last_seen, now)];
 		}));
 		this._lastSamples = samples;
@@ -524,7 +517,7 @@ return view.extend({
 		els.eng_fallback_2.textContent = ebpfOn ? 'eBPF 在线' : '纯 NFQ';
 
 		// nftables Kernel Detail Matrix
-		var sets = (d.nft && d.nft.sets) || {};
+		const sets = (d.nft && d.nft.sets) || {};
 		els.nft_game_1.textContent = fmtNum(vGame) + ' / ' + fmtNum(this._rel(flat, 'live_cdn_pkts'));
 		els.nft_game_2.textContent = '游戏 ' + (sets.game_cdn_ips || 0) + ' IP · 直播护航 ' + (sets.live_cdn_ips || 0) + ' IP (' + fmtBytes(this._rel(flat, 'live_cdn_bytes')) + ')';
 		els.nft_enc_1.textContent = fmtNum(vEnc);
@@ -536,8 +529,8 @@ return view.extend({
 		els.nft_dpi_1.textContent = fmtNum(this._rel(flat, 'dpi_udp_pkts'));
 		els.nft_dpi_2.textContent = 'IPv6 ' + fmtNum(this._rel(flat, 'ipv6_pkts')) + ' · ICMP ' + fmtNum(this._rel(flat, 'icmp_pkts'));
 		els.nft_sets_1.textContent = 'PC ' + (sets.dhcp_pc_ips || 0) + ' / MB ' + (sets.dhcp_mb_ips || 0);
-		var off = d.offload || {};
-		var offTag = '';
+		const off = d.offload || {};
+		let offTag = '';
 		if (off.backend === 'qca_ppe')
 			offTag = (off.reason === 'hw_flowtable_qos' ? 'PPE+QoS L3 ' : 'PPE L3 ') + fmtNum(off.hw_l3_packets || 0) + ' (' + fmtBytes(off.hw_l3_bytes || 0) + ')';
 		else if (off.backend === 'mtk_ppe' || off.backend === 'mtk_ppe_wed')
@@ -556,14 +549,16 @@ return view.extend({
 			offTag = 'WED安全回退';
 		else if (off.reason === 'auto_strict_ecm')
 			offTag = 'ECM安全回退';
+		if (off.backend && off.backend !== 'none')
+			offTag += off.observed ? ' · 已观测命中' : off.installed ? ' · 已授权，待观测' : ' · 未获路径授权';
 		els.nft_sets_2.textContent = '封禁 ' + (sets.banned_ips || 0) + ' · 入表 ' + fmtNum(this._rel(flat, 'flow_offload_pkts')) +
 			(offTag ? (' · ' + offTag) : '') + (off.macvlan_limit_warn ? ' · 多拨超表' : '');
 
 		// Dual-WAN panel visibility & update
 		if (d.mode === 'dual_split' && d.dual) {
 			els.dual_box.style.display = '';
-			var dpc = d.dual.pc || {};
-			var dmb = d.dual.mb || {};
+			const dpc = d.dual.pc || {};
+			const dmb = d.dual.mb || {};
 			els.dual_pc_val.textContent = 'UA 改写 ' + fmtNum(dpc.ua_rewritten || 0) + ' · 活跃会话 ' + fmtNum(dpc.active_sessions || 0);
 			els.dual_pc_sub.textContent = 'eBPF ' + fmtNum(dpc.ebpf_packets || 0) + ' · NFQ ' + fmtNum(dpc.nfq_packets || 0) + ' · 出站 ' + fmtBytes(this._rel(flat, 'nfq_pc_bytes'));
 			els.dual_mb_val.textContent = 'UA 改写 ' + fmtNum(dmb.ua_rewritten || 0) + ' · 活跃会话 ' + fmtNum(dmb.active_sessions || 0);
@@ -574,7 +569,7 @@ return view.extend({
 	},
 
 	_schedulePoll: function() {
-		var self = this;
+		const self = this;
 		if (this._pollFn)
 			poll.remove(this._pollFn);
 		this._pollFn = function() {
@@ -585,7 +580,7 @@ return view.extend({
 			}
 			if (self._paused || document.hidden)
 				return Promise.resolve();
-			var t0 = performance.now();
+			const t0 = performance.now();
 			return callTelemetry().then(function(data) {
 				self._updateUI(data || {}, performance.now() - t0);
 			}).catch(function() {});
@@ -594,7 +589,7 @@ return view.extend({
 	},
 
 	render: function(initial) {
-		var self = this;
+		const self = this;
 		this._injectStyles();
 		this._els = {};
 		this._hist = { ebpf: [], nfq: [], ua: [], blk: [] };
@@ -603,14 +598,14 @@ return view.extend({
 		this._lastSampleSig = null;
 
 		// Top status bar + controls
-		var statusDot = E('span', { 'class': 'cg-dot' });
-		var statusTxt = E('span', {}, '加载中...');
-		var statusPill = E('span', { 'class': 'cg-pill info' }, [statusDot, statusTxt]);
-		var modePill = E('span', { 'class': 'cg-pill' }, '-');
-		var sysPill = E('span', { 'class': 'cg-pill' }, '-');
-		var rttPill = E('span', { 'class': 'cg-pill info' }, 'RPC - ms');
+		const statusDot = E('span', { 'class': 'cg-dot' });
+		const statusTxt = E('span', {}, '加载中...');
+		const statusPill = E('span', { 'class': 'cg-pill info' }, [statusDot, statusTxt]);
+		const modePill = E('span', { 'class': 'cg-pill' }, '-');
+		const sysPill = E('span', { 'class': 'cg-pill' }, '-');
+		const rttPill = E('span', { 'class': 'cg-pill info' }, 'RPC - ms');
 
-		var pauseBtn = E('button', {
+		const pauseBtn = E('button', {
 			'class': 'cbi-button cbi-button-neutral',
 			'click': function() {
 				self._paused = !self._paused;
@@ -618,7 +613,7 @@ return view.extend({
 			}
 		}, '暂停');
 
-		var intSel = E('select', {
+		const intSel = E('select', {
 			'change': function(ev) {
 				self._interval = Math.max(1, parseInt(ev.target.value, 10) || 2);
 				self._schedulePoll();
@@ -629,7 +624,7 @@ return view.extend({
 			E('option', { 'value': '5' }, '5 秒刷新')
 		]);
 
-		var resetBtn = E('button', {
+		const resetBtn = E('button', {
 			'class': 'cbi-button cbi-button-action',
 			'click': function() {
 				if (self._baseline) {
@@ -651,22 +646,16 @@ return view.extend({
 		this._els.sys_pill = sysPill;
 		this._els.rtt_pill = rttPill;
 
-		// Stacked offload efficiency bar
-		var segEbpf = E('div', { 'class': 'cg-seg', 'style': 'background:#10b981;width:0%' });
-		var segGame = E('div', { 'class': 'cg-seg', 'style': 'background:#3b82f6;width:0%' });
-		var segEnc = E('div', { 'class': 'cg-seg', 'style': 'background:#8b5cf6;width:0%' });
-		var segNon = E('div', { 'class': 'cg-seg', 'style': 'background:#06b6d4;width:0%' });
-		var segNfq = E('div', { 'class': 'cg-seg', 'style': 'background:#f59e0b;width:0%' });
-		var legEbpf = E('span', {}, 'eBPF 内核快路径 0%');
-		var legGame = E('span', {}, '游戏/CDN 白名单 0%');
-		var legEnc = E('span', {}, '443/游戏加密免排队 0%');
-		var legNon = E('span', {}, '非HTTP直通 0%');
-		var legNfq = E('span', {}, 'NFQUEUE 深度解析 0%');
-		this._els.seg_ebpf = segEbpf;
-		this._els.seg_game = segGame;
-		this._els.seg_enc = segEnc;
-		this._els.seg_non = segNon;
-		this._els.seg_nfq = segNfq;
+		const legEbpf = E('span', {}, 'eBPF 内核快路径 —');
+		const legGame = E('span', {}, '游戏/CDN 白名单 —');
+		const legEnc = E('span', {}, '443/游戏加密免排队 —');
+		const legNon = E('span', {}, '非HTTP直通 —');
+		const legNfq = E('span', {}, 'NFQUEUE 深度解析 —');
+
+
+
+
+
 		this._els.leg_ebpf = legEbpf;
 		this._els.leg_game = legGame;
 		this._els.leg_enc = legEnc;
@@ -674,10 +663,10 @@ return view.extend({
 		this._els.leg_nfq = legNfq;
 
 		// Top-32 Rewritten User-Agent table
-		var uaCount = E('span', { 'class': 'cg-pill' }, '0 条特征');
-		var uaTarget = E('div', { 'class': 'cg-ua-target' }, '目标替换 UA: -');
-		var uaTbody = E('tbody', {});
-		var searchInput = E('input', {
+		const uaCount = E('span', { 'class': 'cg-pill' }, '0 条特征');
+		const uaTarget = E('div', { 'class': 'cg-ua-target' }, '目标替换 UA: -');
+		const uaTbody = E('tbody', {});
+		const searchInput = E('input', {
 			'class': 'cg-search',
 			'type': 'text',
 			'placeholder': '搜索设备名 / IP / 原始 UA...',
@@ -691,11 +680,11 @@ return view.extend({
 		this._els.ua_tbody = uaTbody;
 
 		// Dual-WAN summary panel
-		var dualPcVal = E('div', { 'style': 'font-size:16px;font-weight:700;margin:4px 0;' }, '-');
-		var dualPcSub = E('div', { 'style': 'font-size:12px;opacity:.75;' }, '-');
-		var dualMbVal = E('div', { 'style': 'font-size:16px;font-weight:700;margin:4px 0;' }, '-');
-		var dualMbSub = E('div', { 'style': 'font-size:12px;opacity:.75;' }, '-');
-		var dualBox = E('div', { 'class': 'cg-dual-grid', 'style': 'display:none;' }, [
+		const dualPcVal = E('div', { 'style': 'font-size:16px;font-weight:700;margin:4px 0;' }, '-');
+		const dualPcSub = E('div', { 'style': 'font-size:12px;opacity:.75;' }, '-');
+		const dualMbVal = E('div', { 'style': 'font-size:16px;font-weight:700;margin:4px 0;' }, '-');
+		const dualMbSub = E('div', { 'style': 'font-size:12px;opacity:.75;' }, '-');
+		const dualBox = E('div', { 'class': 'cg-dual-grid', 'style': 'display:none;' }, [
 			E('div', { 'class': 'cg-card' }, [
 				E('div', { 'class': 'cg-card-top' }, [E('span', {}, 'PC 出口引擎 (uarf_pc)'), E('span', { 'class': 'cg-tag pc' }, 'WAN 1')]),
 				dualPcVal, dualPcSub
@@ -711,7 +700,7 @@ return view.extend({
 		this._els.dual_mb_val = dualMbVal;
 		this._els.dual_mb_sub = dualMbSub;
 
-		var root = E('div', { 'class': 'cg-wrap' }, [
+		const root = E('div', { 'class': 'cg-wrap' }, [
 			E('div', { 'class': 'cg-topbar', 'style': 'padding:16px 18px;border-radius:12px;' }, [
 				E('div', {}, [
 					E('div', { 'style': 'font-size:18px;font-weight:700;margin-bottom:4px;' }, 'CampusGuard 实时数据看板'),
@@ -735,10 +724,10 @@ return view.extend({
 			]),
 			E('div', { 'class': 'cg-bar-box' }, [
 				E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:600;' }, [
-					E('span', {}, '数据包分层卸载效率（零拷贝内核直通 vs 用户态深度解析）'),
+					E('span', {}, '各处理阶段计数（同一包可能经过多个阶段）'),
 					E('span', { 'style': 'font-size:11.5px;opacity:.7;font-weight:400;' }, 'eBPF + nftables 每核无锁计数器 · tmpfs 零闪存写入')
 				]),
-				E('div', { 'class': 'cg-stack' }, [segEbpf, segGame, segEnc, segNon, segNfq]),
+
 				E('div', { 'class': 'cg-legend' }, [
 					E('span', { 'class': 'cg-leg-item' }, [E('span', { 'class': 'cg-sw', 'style': 'background:#10b981' }), legEbpf]),
 					E('span', { 'class': 'cg-leg-item' }, [E('span', { 'class': 'cg-sw', 'style': 'background:#3b82f6' }), legGame]),

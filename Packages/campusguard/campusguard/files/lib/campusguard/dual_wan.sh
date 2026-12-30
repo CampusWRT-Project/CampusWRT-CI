@@ -6,7 +6,6 @@
 . /lib/functions.sh
 . /lib/functions/network.sh
 
-CG_DUAL_LOCK="/tmp/campusguard-dualwan.lock"
 
 cg_gen_unicast_mac() {
 	# Locally administered unicast MAC (x2:xx:xx:xx:xx:xx)
@@ -28,13 +27,14 @@ cg_add_iface_to_wan_zone() {
 			case " $nets " in
 				*" $iface "*) return 0 ;;
 			esac
-			uci add_list "firewall.@zone[$i].network=${iface}"
-			uci commit firewall
-			/etc/init.d/firewall reload >/dev/null 2>&1 || true
+			uci add_list "firewall.@zone[$i].network=${iface}" || return 1
+			uci commit firewall || return 1
+			/etc/init.d/firewall reload >/dev/null 2>&1 || return 1
 			return 0
 		fi
 		i=$((i + 1))
 	done
+	return 1
 }
 
 cg_has_upper_devs() {
@@ -120,7 +120,7 @@ cg_setup_dual_wan_iface() {
 
 	# Ensure primary wan has explicit metric 10 for clean main-table precedence
 	if [ -z "$(uci -q get "network.${wan_pc_iface}.metric")" ]; then
-		uci set "network.${wan_pc_iface}.metric=10"
+		uci set "network.${wan_pc_iface}.metric=10" || return 1
 		changed=1
 	fi
 
@@ -152,8 +152,8 @@ cg_setup_dual_wan_iface() {
 		local cur_proto
 		cur_proto="$(uci -q get "network.${wan_mb_iface}.proto")"
 		if [ -z "$cur_proto" ]; then
-			uci set "network.${wan_mb_iface}=interface"
-			uci set "network.${wan_mb_iface}.proto=dhcp"
+			uci set "network.${wan_mb_iface}=interface" || return 1
+			uci set "network.${wan_mb_iface}.proto=dhcp" || return 1
 			[ "$was_new" = 0 ] || uci set "network.${wan_mb_iface}.cg_managed=1" || return 1
 			changed=1
 		fi
@@ -162,19 +162,19 @@ cg_setup_dual_wan_iface() {
 			changed=1
 		fi
 		if [ "$(uci -q get "network.${wan_mb_iface}.metric")" != "20" ]; then
-			uci set "network.${wan_mb_iface}.metric=20"
+			uci set "network.${wan_mb_iface}.metric=20" || return 1
 			changed=1
 		fi
 		if [ "$(uci -q get "network.${wan_mb_iface}.peerdns")" != "0" ]; then
-			uci set "network.${wan_mb_iface}.peerdns=0"
+			uci set "network.${wan_mb_iface}.peerdns=0" || return 1
 			changed=1
 		fi
 		network_get_device target_dev "$wan_mb_iface"
 	else
 		if [ -z "$mb_mac" ]; then
 			mb_mac="$(cg_gen_unicast_mac)"
-			uci set "campusguard.dual.wan_mb_mac=${mb_mac}"
-			uci commit campusguard
+			uci set "campusguard.dual.wan_mb_mac=${mb_mac}" || return 1
+			uci commit campusguard || return 1
 		fi
 
 		if [ "$resolved_topo" = "macvlan" ]; then
@@ -183,12 +183,12 @@ cg_setup_dual_wan_iface() {
 			   [ "$(uci -q get network.cg_wan_mb_dev.ifname)" != "$wan_dev" ] || \
 			   [ "$(uci -q get network.cg_wan_mb_dev.mode)" != "private" ] || \
 			   [ "$(uci -q get network.cg_wan_mb_dev.macaddr)" != "$mb_mac" ]; then
-				uci set network.cg_wan_mb_dev=device
-				uci set network.cg_wan_mb_dev.type='macvlan'
-				uci set network.cg_wan_mb_dev.name='cg_wan_mb'
-				uci set "network.cg_wan_mb_dev.ifname=${wan_dev}"
-				uci set network.cg_wan_mb_dev.mode='private'
-				uci set "network.cg_wan_mb_dev.macaddr=${mb_mac}"
+				uci set network.cg_wan_mb_dev=device || return 1
+				uci set network.cg_wan_mb_dev.type='macvlan' || return 1
+				uci set network.cg_wan_mb_dev.name='cg_wan_mb' || return 1
+				uci set "network.cg_wan_mb_dev.ifname=${wan_dev}" || return 1
+				uci set network.cg_wan_mb_dev.mode='private' || return 1
+				uci set "network.cg_wan_mb_dev.macaddr=${mb_mac}" || return 1
 				changed=1
 			fi
 		else
@@ -204,26 +204,28 @@ cg_setup_dual_wan_iface() {
 		   [ "$(uci -q get "network.${wan_mb_iface}.device")" != "$target_dev" ] || \
 		   [ "$(uci -q get "network.${wan_mb_iface}.disabled")" = "1" ] || \
 		   [ "$(uci -q get "network.${wan_mb_iface}.metric")" != "20" ]; then
-			uci set "network.${wan_mb_iface}=interface"
-			uci set "network.${wan_mb_iface}.proto=${eff_proto}"
-			uci set "network.${wan_mb_iface}.device=${target_dev}"
-			uci set "network.${wan_mb_iface}.metric=20"
-			uci set "network.${wan_mb_iface}.peerdns=0"
-			uci -q delete "network.${wan_mb_iface}.disabled" || true
+			uci set "network.${wan_mb_iface}=interface" || return 1
+			uci set "network.${wan_mb_iface}.proto=${eff_proto}" || return 1
+			uci set "network.${wan_mb_iface}.device=${target_dev}" || return 1
+			uci set "network.${wan_mb_iface}.metric=20" || return 1
+			uci set "network.${wan_mb_iface}.peerdns=0" || return 1
+			if [ "$(uci -q get "network.${wan_mb_iface}.disabled")" = 1 ]; then
+				uci -q delete "network.${wan_mb_iface}.disabled" || return 1
+			fi
 			if [ "$was_new" -eq 1 ]; then
-				uci set "network.${wan_mb_iface}.cg_managed=1"
+				uci set "network.${wan_mb_iface}.cg_managed=1" || return 1
 			fi
 			changed=1
 		fi
 	fi
 
 	if [ "$changed" -eq 1 ]; then
-		uci commit network
-		/etc/init.d/network reload >/dev/null 2>&1 || true
+		uci commit network || return 1
+		/etc/init.d/network reload >/dev/null 2>&1 || return 1
 		sleep 2
 	fi
 
-	cg_add_iface_to_wan_zone "$wan_mb_iface"
+	cg_add_iface_to_wan_zone "$wan_mb_iface" || return 1
 	mkdir -p /tmp/campusguard
 	printf '%s\n' "$resolved_topo" > /tmp/campusguard/dual_topology
 	printf '%s\n' "${target_dev:-none}" > /tmp/campusguard/wan_mb_dev
@@ -232,24 +234,27 @@ cg_setup_dual_wan_iface() {
 cg_teardown_managed_dual_wan() {
 	local wan_mb_iface="${1:-wan_mb}"
 	local changed=0
-	local is_managed
+	local is_managed mb_dev
+	mb_dev="$(uci -q get "network.${wan_mb_iface}.device")"
 	is_managed="$(uci -q get "network.${wan_mb_iface}.cg_managed" || echo 0)"
 
 	[ "$is_managed" = 1 ] || return 0
 	if [ "$(uci -q get "network.${wan_mb_iface}.disabled")" != "1" ]; then
 		ifdown "$wan_mb_iface" >/dev/null 2>&1 || true
-		uci set "network.${wan_mb_iface}.disabled=1"
+		uci set "network.${wan_mb_iface}.disabled=1" || return 1
 		changed=1
 	fi
 	if [ -n "$(uci -q get network.cg_wan_mb_dev)" ]; then
-		uci -q delete network.cg_wan_mb_dev || true
+		uci -q delete network.cg_wan_mb_dev || return 1
 		changed=1
 	fi
 	if [ "$changed" -eq 1 ]; then
-		uci commit network
-		/etc/init.d/network reload >/dev/null 2>&1 || true
+		uci commit network || return 1
+		/etc/init.d/network reload >/dev/null 2>&1 || return 1
 	fi
-	ip link del cg_wan_mb 2>/dev/null || true
+	if [ "$is_managed" = 1 ] && [ "$mb_dev" = cg_wan_mb ] && ip link show cg_wan_mb >/dev/null 2>&1; then
+		ip link del cg_wan_mb || return 1
+	fi
 	rm -f /tmp/campusguard/dual_topology /tmp/campusguard/wan_mb_dev
 }
 
@@ -259,164 +264,32 @@ cg_valid_route_tables() {
 	[ "$1" != "$2" ] || return 1
 	for table in "$1" "$2"; do
 		case "$table" in ''|*[!0-9]*|0*|253|254|255|???????????*) return 1 ;; esac
-		[ "$table" -le 4294967295 ] 2>/dev/null || return 1
+		[ "$table" -ge 256 ] && { [ "$table" -lt 1000 ] || [ "$table" -gt 1023 ]; } && [ "$table" -le 4294967295 ] 2>/dev/null || return 1
 	done
 }
 
-CG_RULE_STATE=/tmp/campusguard/policy_rules.state
-
-_cg_keep_rule() {
-	local existing
-	existing="$(ip -4 rule show "$@")" || return 1
-	if [ -z "$existing" ]; then
-		ip -4 rule add "$@" || return 1
-		# Journal immediately in case the other path fails during refresh.
-		grep -Fxq "$*" "$CG_RULE_STATE" 2>/dev/null || printf '%s\n' "$*" >> "$CG_RULE_STATE" || return 1
-	elif [ "$1" = from ] && ! grep -Fxq "$*" "$CG_RULE_STATE" 2>/dev/null; then
-		# An identical pre-existing source rule belongs to another service.
-		return 0
-	fi
-	printf '%s\n' "$*" >> "$CG_RULE_STATE.new"
-}
-
-_cg_flush_routes_match() {
-	local table="$1"
-	shift
-	local error remaining
-	error="$(ip -4 route flush table "$table" "$@" 2>&1)" && return 0
-	case "$error" in
-		*"FIB table does not exist"*) return 0 ;;
-		*"Flush terminated"*)
-			# OpenWrt's ip-full (iproute2 7.3 without extack) prints only
-			# "Flush terminated" / "Dump terminated" when a FIB table does
-			# not exist yet. Verify via `table all` (RC=0 even when custom
-			# tables are absent) that no proto 199 routes remain in $table.
-			if remaining="$(ip -4 route show table all proto 199 2>&1)"; then
-				printf '%s\n' "$remaining" | grep -Eq "(^|[[:space:]])table ${table}([[:space:]]|$)" || return 0
-			else
-				logger -t campusguard "Failed to verify policy table $table ($*): $remaining"
-				return 1
-			fi
-			;;
-	esac
-	logger -t campusguard "Failed to clear policy table $table ($*): $error"
-	return 1
-}
-
-_cg_flush_routes() {
-	_cg_flush_routes_match "$1" proto 199
-}
-
-_cg_prune_rules() {
-	local kind value lookup table pref priority
-	if [ ! -f "$CG_RULE_STATE" ]; then
-		# Legacy installs did not record source addresses. Never guess them.
-		[ -s "$CG_RULE_STATE.new" ] && return 0
-		ip -4 rule del fwmark 0x10000000/0xf0000000 lookup "$pc_table" pref 100 2>/dev/null || :
-		ip -4 rule del fwmark 0x20000000/0xf0000000 lookup "$mb_table" pref 101 2>/dev/null || :
-		return 0
-	fi
-	while read -r kind value lookup table pref priority; do
-		grep -Fxq "$kind $value lookup $table pref $priority" "$CG_RULE_STATE.new" && continue
-		if ! ip -4 rule del "$kind" "$value" lookup "$table" pref "$priority" 2>/dev/null; then
-			local remaining
-			remaining="$(ip -4 rule show "$kind" "$value" lookup "$table" pref "$priority")" || return 1
-			[ -z "$remaining" ] || return 1
-		fi
-		if [ "$table" != "$pc_table" ] && [ "$table" != "$mb_table" ]; then
-			cg_valid_route_tables "$table" "$pc_table" || return 1
-			_cg_flush_routes "$table" || return 1
-		fi
-	done < "$CG_RULE_STATE"
-}
-
-_cg_lock_routes() {
-	mkdir -p /tmp/campusguard || return 1
-	lock "$CG_DUAL_LOCK" || return 1
-	trap 'rm -f "$CG_RULE_STATE.new"; lock -u "$CG_DUAL_LOCK"' EXIT
-	: > "$CG_RULE_STATE.new"
-}
-
-cg_clear_policy_routes() (
-	local pc_table="${1:-1000}"
-	local mb_table="${2:-1001}"
-	cg_valid_route_tables "$pc_table" "$mb_table" || return 1
-	_cg_lock_routes || return 1
-	_cg_prune_rules || return 1
-	_cg_flush_routes "$pc_table" || return 1
-	_cg_flush_routes "$mb_table" || return 1
-	rm -f "$CG_RULE_STATE"
+cg_policy_tx() (
+	umask 077
+	cg_init_runtime || exit 1
+	ucode /lib/campusguard/owner_lease.uc "$@"
 )
 
-_cg_update_path() {
-	local table="$1" dev="$2" gw="$3" addr="$4" mark="$5" priority="$6"
-	local up=0 net="" prefix old rest
-	if [ -n "$dev" ] && [ -n "$addr" ]; then
-		case "$dev" in ppp*|l2tp-*|wg*) up=1 ;; *) [ -z "$gw" ] || up=1 ;; esac
-	fi
-	# Keep a lower-precedence default installed even while the link is up.
-	if [ "$failover" = strict ]; then
-		ip -4 route replace blackhole default metric 9999 proto 199 table "$table" || return 1
-		_cg_keep_rule fwmark "$mark" lookup "$table" pref "$priority" || return 1
-	fi
-	if [ "$up" = 1 ] || [ "$failover" = strict ]; then
-		[ -z "$lan_net" ] || ip -4 route replace "$lan_net" dev "$lan_dev" metric 199 proto 199 table "$table" || return 1
-	else
-		_cg_flush_routes "$table"
-		return $?
-	fi
-	if [ "$up" = 1 ]; then
-		net="$(ip -4 route show dev "$dev" proto kernel scope link | awk 'NR==1 {print $1}')"
-		[ -z "$net" ] || ip -4 route replace "$net" dev "$dev" metric 199 proto 199 table "$table" || return 1
-		set -- default
-		[ -z "$gw" ] || set -- default via "$gw"
-		ip -4 route replace "$@" dev "$dev" metric 199 proto 199 table "$table" || return 1
-	else
-		_cg_flush_routes_match "$table" proto 199 type unicast exact default || return 1
-	fi
-	if [ "$failover" != strict ]; then
-		_cg_keep_rule fwmark "$mark" lookup "$table" pref "$priority" || return 1
-	fi
-	if [ "$up" = 1 ]; then
-		_cg_keep_rule from "$addr" lookup "$table" pref "$((priority + 10))" || return 1
-	fi
-	[ "$failover" = strict ] || _cg_flush_routes_match "$table" proto 199 type blackhole || return 1
-	old="$(ip -4 route show table "$table" proto 199 scope link)" || return 1
-	while read -r prefix rest; do
-		case "$prefix" in ''|default|"$lan_net"|"$net") continue ;; esac
-		ip -4 route del "$prefix" metric 199 proto 199 table "$table" || return 1
-	done <<EOF
-$old
-EOF
+cg_clear_policy_routes() {
+	cg_policy_tx clear
 }
 
-cg_refresh_policy_routes() (
-	local wan_pc_iface="$1"
-	local wan_mb_iface="$2"
-	local pc_table="${3:-1000}"
-	local mb_table="${4:-1001}"
-	cg_valid_route_tables "$pc_table" "$mb_table" || return 1
-	local failover="${5:-fallback}"
-
-	_cg_lock_routes || return 1
+cg_refresh_policy_routes() {
+	local pc_ip pc_dev pc_gw mb_ip mb_dev mb_gw lan_dev
+	cg_valid_route_tables "$3" "$4" || return 1
 	network_flush_cache
-	local pc_ip pc_dev pc_gw mb_ip mb_dev mb_gw lan_dev lan_net
-	network_get_ipaddr pc_ip "$wan_pc_iface"
-	network_get_device pc_dev "$wan_pc_iface"
-	network_get_gateway pc_gw "$wan_pc_iface"
-
-	network_get_ipaddr mb_ip "$wan_mb_iface"
-	network_get_device mb_dev "$wan_mb_iface"
-	network_get_gateway mb_gw "$wan_mb_iface"
-
-	network_get_device lan_dev lan
-	[ -n "$lan_dev" ] || lan_dev="br-lan"
-	lan_net="$(ip -4 route show dev "$lan_dev" proto kernel scope link 2>/dev/null | awk '{print $1; exit}')"
-
+	network_get_ipaddr pc_ip "$1"
+	network_get_device pc_dev "$1"
+	network_get_gateway pc_gw "$1"
+	network_get_ipaddr mb_ip "$2"
+	network_get_device mb_dev "$2"
+	network_get_gateway mb_gw "$2"
+	network_get_device lan_dev lan || return 1
+	cg_policy_tx refresh "$3" "$4" "$5" "$pc_dev" "$pc_ip" "$pc_gw" "$mb_dev" "$mb_ip" "$mb_gw" "$lan_dev" || return 1
 	cg_apply_dual_sysctls "$pc_dev" "$mb_dev"
-
-	_cg_update_path "$pc_table" "$pc_dev" "$pc_gw" "$pc_ip" 0x10000000/0xf0000000 100 || return 1
-	_cg_update_path "$mb_table" "$mb_dev" "$mb_gw" "$mb_ip" 0x20000000/0xf0000000 101 || return 1
-	_cg_prune_rules || return 1
-	mv "$CG_RULE_STATE.new" "$CG_RULE_STATE"
-)
+	return 0
+}

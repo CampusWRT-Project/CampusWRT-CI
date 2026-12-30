@@ -15,7 +15,9 @@ case "$INTERFACE" in
 		stamp="/tmp/wg-stun-sync.want"
 		printf '%s.%s\n' "$(date +%s)" "$$" > "$stamp"
 		(
-			exec 1000>&-
+			# OpenWrt procd passes its lock on fd 1000 to BusyBox ash.
+			# shellcheck disable=SC3023
+			[ ! -e /proc/self/fd/1000 ] || exec 1000>&-
 			hlock="/var/lock/wg-stun-hotplug.lock"
 			if command -v lock >/dev/null 2>&1; then
 				lock -n "$hlock" || exit 0

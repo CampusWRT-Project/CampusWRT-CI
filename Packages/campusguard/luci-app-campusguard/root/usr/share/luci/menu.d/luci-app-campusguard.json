@@ -6,8 +6,9 @@
       "type": "firstchild"
     },
     "depends": {
-      "acl": [ "luci-app-campusguard" ],
-      "uci": { "campusguard": true }
+      "acl": [
+        "campuswrt-read"
+      ]
     }
   },
   "admin/services/campusguard/overview": {
@@ -16,6 +17,11 @@
     "action": {
       "type": "view",
       "path": "campusguard/overview"
+    },
+    "depends": {
+      "acl": [
+        "campuswrt-maintain"
+      ]
     }
   },
   "admin/services/campusguard/stats": {
@@ -24,6 +30,11 @@
     "action": {
       "type": "view",
       "path": "campusguard/stats"
+    },
+    "depends": {
+      "acl": [
+        "campuswrt-diagnose"
+      ]
     }
   },
   "admin/services/campusguard/clients": {
@@ -32,6 +43,11 @@
     "action": {
       "type": "view",
       "path": "campusguard/clients"
+    },
+    "depends": {
+      "acl": [
+        "campuswrt-maintain"
+      ]
     }
   },
   "admin/services/campusguard/verify": {
@@ -40,6 +56,11 @@
     "action": {
       "type": "view",
       "path": "campusguard/verify"
+    },
+    "depends": {
+      "acl": [
+        "campuswrt-diagnose"
+      ]
     }
   },
   "admin/services/campusguard/diag": {
@@ -48,6 +69,19 @@
     "action": {
       "type": "view",
       "path": "campusguard/diag"
+    },
+    "depends": {
+      "acl": [
+        "campuswrt-operate"
+      ]
+    }
+  },
+  "admin/services/campusguard/support": {
+    "title": "运行摘要",
+    "order": 1,
+    "action": {
+      "type": "view",
+      "path": "campusguard/support"
     }
   }
 }

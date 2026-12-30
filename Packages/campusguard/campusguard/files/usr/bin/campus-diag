@@ -14,7 +14,7 @@ list_clients_json() {
 	[ -n "$lan_dev" ] || lan_dev="br-lan"
 
 	ip -4 neigh show dev "$lan_dev" 2>/dev/null | ucode -e '
-		import { open, stdin } from "fs";
+		import { open, stdin, readfile } from "fs";
 
 		const rows = {};
 		function client(ip) {
@@ -22,7 +22,7 @@ list_clients_json() {
 			for (let octet in split(ip, "."))
 				if (+octet > 255) return null;
 			if (!rows[ip])
-				rows[ip] = { ip, mac: "", hostname: "", vendor: "", detected: "unknown", state: "lease" };
+				rows[ip] = { ip, lease_epoch: "", mac: "", hostname: "", vendor: "", detected: "unknown", state: "lease" };
 			return rows[ip];
 		}
 		function scan(fp, source) {
@@ -31,7 +31,7 @@ list_clients_json() {
 			let line;
 			while ((line = fp.read("line"))) {
 				const fields = source == "db" ? split(rtrim(line, "\n"), "\t") : split(trim(line), /\s+/);
-				const ip = fields[source == "lease" ? 2 : 0];
+				const ip = fields[0];
 				if (seen[ip]) continue;
 				const state = fields[length(fields) - 1];
 				if (source == "neigh" && state == "FAILED" && !rows[ip]) continue;
@@ -43,9 +43,6 @@ list_clients_json() {
 					c.hostname = fields[2] || "";
 					c.vendor = fields[3] || "";
 					c.detected = fields[4] || "unknown";
-				} else if (source == "lease") {
-					if (!c.mac) c.mac = fields[1] || "";
-					if (!c.hostname) c.hostname = fields[3] || "";
 				} else {
 					const pos = index(fields, "lladdr");
 					if (pos >= 0 && !c.mac) c.mac = fields[pos + 1] || "";
@@ -55,14 +52,35 @@ list_clients_json() {
 			fp.close();
 		}
 		scan(open("/tmp/campusguard/dhcp_clients.tsv"), "db");
-		scan(open("/tmp/dhcp.leases"), "lease");
+		// Use the same observation and epoch as luci.campusqos. A stale
+		// classifier cache cannot override a current DHCP binding.
+		const leases = readfile("/tmp/dhcp.leases", 65537);
+		if (leases && length(leases) <= 65536) for (let line in split(leases, "\n")) {
+			const p = split(trim(line), /\s+/);
+			if (length(p) < 4 || !match(p[0], /^[0-9]+$/) || (+p[0] && +p[0] <= time()) ||
+			    !match(p[1], /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/)) continue;
+			const c = client(p[2]);
+			if (!c) continue;
+			const epoch = lc(p[1]) + "-" + p[0];
+			if (c.lease_epoch === null || (c.lease_epoch && c.lease_epoch !== epoch)) {
+				c.lease_epoch = null;
+				continue;
+			}
+			if (c.mac && lc(c.mac) !== lc(p[1])) {
+				c.vendor = "";
+				c.detected = "unknown";
+			}
+			c.lease_epoch = epoch;
+			c.mac = p[1];
+			c.hostname = substr(p[3], 0, 64);
+		}
 		scan(stdin, "neigh");
 		const clients = [];
 		for (let ip in sort(keys(rows))) {
 			const c = rows[ip];
 			if (c.hostname == "*") c.hostname = "";
 			for (let key in keys(c))
-				c[key] = replace(c[key], /[[:cntrl:]]/g, " ");
+				if (type(c[key]) == "string") c[key] = replace(c[key], /[[:cntrl:]]/g, " ");
 			push(clients, c);
 		}
 		printf("%J\n", { clients });

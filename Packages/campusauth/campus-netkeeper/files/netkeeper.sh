@@ -120,6 +120,8 @@ proto_netkeeper_setup() {
 	[ "$restore_glob" = 0 ] || set +f
 	local ipv6_opt=""
 	[ "$ipv6" = 1 ] && ipv6_opt="+ipv6"
+	# Split only the filtered option tokens. The filter rejects globs and whitespace.
+	# shellcheck disable=SC2086
 	proto_run_command "$config" /usr/sbin/pppd \
 		nodetach ipparam "$config" \
 		ifname "pppoe-$config" \

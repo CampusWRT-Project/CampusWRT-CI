@@ -13,10 +13,18 @@ resolve_allowed_file() {
 }
 
 run_action() {
-	if "$@" >/dev/null 2>&1; then
-		echo '{"ok":true}'
+	local ok=false prior receipt=/tmp/campusauth/attempt.json
+	prior="$(jsonfilter -i "$receipt" -e '@.attempt_id' 2>/dev/null)"
+	if "$@" >/dev/null 2>&1; then ok=true; fi
+	if [ -s "$receipt" ] && [ "$prior" != "$(jsonfilter -i "$receipt" -e '@.attempt_id')" ]; then
+		ucode -e '
+			import { readfile } from "fs";
+			let a=json(readfile("/tmp/campusauth/attempt.json",4096));
+			printf("%J", {ok:a.outcome=="confirmed",attempt_id:a.attempt_id,
+				outcome:a.outcome,retry_after_s:a.retry_after_s});
+		'
 	else
-		echo '{"ok":false}'
+		printf '{"ok":%s}\n' "$ok"
 	fi
 }
 
@@ -26,6 +34,7 @@ write_allowed_file() {
 	# Check jsonfilter itself before writing. A trailing tr would mask parse errors.
 	content="$(printf '%s' "$input" | jsonfilter -e '@.content')" || return 1
 	mkdir -p /etc/campusauth || return 1
+	[ ! -L /etc/campusauth ] && [ "$(stat -c %u /etc/campusauth)" = 0 ] || return 1
 	tmp="$(mktemp "${path}.XXXXXX")" || return 1
 	if printf '%s\n' "$content" | tr -d '\r' > "$tmp" &&
 	   { [ "$path" != /etc/campusauth/weblogin-custom.sh ] || chmod 700 "$tmp"; } &&
@@ -36,21 +45,66 @@ write_allowed_file() {
 	return 1
 }
 
+# Reject malformed/missing mutating arguments before any privileged job.
+invalid() {
+	printf '{"ok":false,"code":"%s"}\n' "${1:-invalid_request}"
+	exit 0
+}
+umask 077
+[ "$1" = call ] || [ "$1" = list ] || invalid
+if [ "$1" = call ]; then
+	input="$(head -c 65537; printf .)" || invalid
+	input="${input%.}"
+	[ "$(printf %s "$input" | wc -c)" -le 65536 ] || invalid too_large
+	printf %s "$input" | ucode -e '
+		import { stdin } from "fs";
+		const a=json(stdin.read(65537));
+		if (type(a)!="object") exit(1);
+		delete a.ubus_rpc_session;
+		let fields={capture:"seconds",live_audit:"seconds",log:"name",detect_portal:"iface",
+			portalrelay:"action",repair:"action",read_file:"target",write_file:"content,target"};
+		if (join(",",sort(keys(a))) !== (fields[ARGV[0]] || "")) exit(1);
+		for (let k,v in a) {
+			if (k=="seconds") {
+				if(type(v)!="int" || v<1 || v>15) exit(1);
+			} else if (type(v)!="string" || !length(v) ||
+				(k!="content" && !match(v,/^[a-zA-Z0-9_-]{1,32}$/))) exit(1);
+		}
+	' "$2" 2>/dev/null || invalid
+	case "$2" in
+		summary_v2) ;;
+		status|summary|capture|live_audit|diag|clients|log|detect_portal|test_*|read_file)
+			if [ -f /tmp/campuswrt/budget.json ]; then
+				[ "$(jsonfilter -i /tmp/campuswrt/budget.json -e '@.limits.diagnostic_jobs')" = 1 ] || invalid pressure
+			fi
+			exec 9>/var/lock/campuswrt-diagnostic.lock
+			flock -n 9 || invalid busy ;;
+	esac
+fi
+
+dispatch() {
 case "$1" in
 	list)
-		echo '{"status":{},"summary":{},"log":{"name":"weblogin"},"reload":{},"apply_netkeeper":{},"test_weblogin":{},"test_weblogin2":{},"test_esurfing":{},"detect_portal":{"iface":"wan"},"test_notify":{},"portalrelay":{"action":"start"},"apply_schedules":{},"auto_ifdown":{},"auto_ifup":{},"read_file":{"target":"dogcom"},"write_file":{"target":"dogcom","content":""}}'
+		echo '{"summary_v2":{},"status":{},"summary":{},"log":{"name":"weblogin"},"reload":{},"apply_netkeeper":{},"test_weblogin":{},"test_weblogin2":{},"test_esurfing":{},"detect_portal":{"iface":"wan"},"test_notify":{},"portalrelay":{"action":"start"},"apply_schedules":{},"auto_ifdown":{},"auto_ifup":{},"read_file":{"target":"dogcom"},"write_file":{"target":"dogcom","content":""}}'
 		;;
 	call)
 		case "$2" in
+			summary_v2)
+				active=0
+				for adapter in atclient drcom esurfing weblogin netkeeper minieap mentohust; do
+					[ "$(uci -q get "campusauth.$adapter.enabled")" = 1 ] && active=$((active+1))
+				done
+				printf '{"schema_version":2,"configured":%s}\n' "$active"
+				;;
 			status|summary)
 				/usr/bin/campusauth-ctl "$2"
 				;;
 			log)
-				input="$(cat)"
+
 				name="$(printf '%s' "$input" | jsonfilter -e '@.name' 2>/dev/null || echo weblogin)"
 				case "$name" in
 					mentohust1|mentohust2|minieap|drcom|atclient|esurfing|esurfingclient|campusmwan|weblogin|weblogin2|portalrelay|watchdog|notify|pppoe) ;;
-					*) name="weblogin" ;;
+					*) invalid ;;
 				esac
 				txt="$(/usr/bin/campusauth-ctl log "$name" | tr -d '\000-\010\013\014\016-\037')"
 				json_init
@@ -65,25 +119,26 @@ case "$1" in
 				/usr/bin/campusauth-ctl apply-netkeeper
 				;;
 			test_weblogin)
-				run_action /usr/bin/campusauth-ctl test-weblogin
+				run_action timeout 30 /usr/bin/campusauth-ctl test-weblogin
 				;;
 			test_weblogin2)
-				run_action /usr/bin/campusauth-ctl test-weblogin2
+				run_action timeout 30 /usr/bin/campusauth-ctl test-weblogin2
 				;;
 			test_esurfing)
-				run_action /usr/bin/campusauth-ctl test-esurfing
+				run_action timeout 30 /usr/bin/campusauth-ctl test-esurfing
 				;;
 			detect_portal)
-				input="$(cat)"
+
 				ifn="$(printf '%s' "$input" | jsonfilter -e '@.iface' 2>/dev/null || echo wan)"
-				case "$ifn" in ''|*[!A-Za-z0-9_.-]*) ifn="wan" ;; esac
-				/usr/bin/campusauth-ctl detect-portal "$ifn"
+				case "$ifn" in ''|*[!A-Za-z0-9_.-]*) invalid ;; esac
+				[ "$(uci -q get "network.$ifn")" = interface ] || invalid
+				timeout 15 /usr/bin/campusauth-ctl detect-portal "$ifn"
 				;;
 			test_notify)
 				/usr/bin/campusauth-ctl test-notify || true
 				;;
 			portalrelay)
-				input="$(cat)"
+
 				act="$(printf '%s' "$input" | jsonfilter -e '@.action' 2>/dev/null || echo stop)"
 				case "$act" in
 					start|stop) run_action /usr/bin/campusauth-ctl "portalrelay-$act" ;;
@@ -101,7 +156,7 @@ case "$1" in
 				run_action /usr/bin/campusauth-ctl auto-ifup
 				;;
 			read_file)
-				input="$(cat)"
+
 				tgt="$(printf '%s' "$input" | jsonfilter -e '@.target' 2>/dev/null || echo dogcom)"
 				path="$(resolve_allowed_file "$tgt")"
 				if [ -n "$path" ] && [ -f "$path" ] && [ ! -L "$path" ] &&
@@ -116,7 +171,7 @@ case "$1" in
 				fi
 				;;
 			write_file)
-				input="$(cat)"
+
 				tgt="$(printf '%s' "$input" | jsonfilter -e '@.target' 2>/dev/null || echo '')"
 				path="$(resolve_allowed_file "$tgt")"
 				run_action write_allowed_file "$path" "$input"
@@ -124,3 +179,9 @@ case "$1" in
 		esac
 		;;
 esac
+}
+# Limit both elapsed work (individual diagnostic commands) and output.
+if [ "$1" = list ]; then dispatch "$@"; exit $?; fi
+out="$(dispatch "$@" | head -c 65537)" || invalid
+[ -n "$out" ] && [ "$(printf %s "$out" | wc -c)" -le 65536 ] || invalid output_limit
+printf '%s\n' "$out"

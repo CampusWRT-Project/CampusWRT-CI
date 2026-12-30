@@ -28,35 +28,20 @@ case "$interval" in ''|*[!0-9]*) interval=30 ;; esac
 case "$max_fail" in ''|*[!0-9]*) max_fail=3 ;; esac
 [ "$max_fail" -lt 1 ] && max_fail=1
 
+. /lib/functions/network.sh
+config_get iface watchdog iface wan
+config_get sentinel watchdog sentinel ""
 probe_online() {
+	local dev host
+	network_flush_cache
+	network_get_device dev "$iface" || return 1
 	if [ -n "$check_url" ]; then
-		ca_valid_http_url "$check_url" || return 1
-		local code probe_ua cg_mode
-		cg_mode="$(uci -q get campusguard.main.mode || echo single_pc)"
-		if [ "$cg_mode" = "single_mb" ]; then
-			probe_ua="$(uci -q get campusguard.main.mb_ua || echo 'Mozilla/5.0 (Linux; Android 15; 24129PN74C) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36')"
-		elif printf '%s' "$check_url" | grep -qi 'msftconnecttest\|msftncsi'; then
-			probe_ua="Microsoft NCSI"
-		else
-			probe_ua="$(uci -q get campusguard.main.pc_ua || echo 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36')"
-		fi
-		local body
-		body="$(mktemp /tmp/campusauth/probe.XXXXXX)" || return 1
-		code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' -A "$probe_ua" -o "$body" -w '%{http_code}' --max-filesize 4096 --max-time 4 -- "$check_url" 2>/dev/null)" || code=000
-		case "$check_url" in
-			*generate_204*) [ "$code" = 204 ] ;;
-			*msftconnecttest*) [ "$code" = 200 ] && [ "$(cat "$body")" = "Microsoft Connect Test" ] ;;
-			*msftncsi*) [ "$code" = 200 ] && [ "$(cat "$body")" = "Microsoft NCSI" ] ;;
-			*) [ "$code" = 204 ] || [ "$code" = 200 ] ;;
-		esac
-		local rc=$?
-		rm -f "$body"
-		return "$rc"
+		ca_probe "$dev" "$check_url" "$sentinel"
+		return $?
 	fi
 	for host in $targets; do
-		if ping -c 1 -W 3 "$host" >/dev/null 2>&1; then
-			return 0
-		fi
+		ca_valid_ipv4 "$host" || continue
+		ping -I "$dev" -c 1 -W 3 "$host" >/dev/null 2>&1 && return 0
 	done
 	return 1
 }
@@ -64,28 +49,16 @@ probe_online() {
 trigger_recovery() (
 	lock -n /tmp/campusauth/recovery.lock || exit 1
 	trap 'lock -u /tmp/campusauth/recovery.lock' EXIT
-	log_msg "Connectivity lost (${fail_cnt}/${max_fail} failures) -> executing action=${action}"
-	[ -x /lib/campusauth/notify.sh ] && /lib/campusauth/notify.sh outage "校园网断线告警" "看门狗连续 ${fail_cnt} 次探测失败，已自动触发自愈动作：${action}" >/dev/null 2>&1 &
-	case "$action" in
-		reauth)
-			/etc/init.d/campusauth restart >/dev/null 2>&1
-			;;
-		ifup_reauth)
-			/usr/bin/campus-auto-ifup >/dev/null 2>&1
-			;;
-		reboot)
-			local up_s=9999
-			[ -r /proc/uptime ] && up_s="$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 9999)"
-			if [ "${up_s:-0}" -lt 600 ]; then
-				log_msg "Uptime ${up_s}s < 600s boot grace period; downgrading reboot to ifup_reauth to prevent reboot loop"
-				/usr/bin/campus-auto-ifup >/dev/null 2>&1
-			else
-				log_msg "Watchdog triggering scheduled reboot"
-				sleep 3
-				reboot
-			fi
-			;;
-	esac
+	log_msg "Connectivity lost on $iface, checking portal before recovery"
+	if [ -x /lib/campusauth/notify.sh ]; then
+		/lib/campusauth/notify.sh outage "校园网断线告警" "看门狗连续 ${fail_cnt} 次探测失败。" >/dev/null 2>&1 &
+	fi
+	# Only a configured portal adapter may submit after its own captive check.
+	# An ambiguous outage never reboots or cycles the last uplink.
+	if [ "$(uci -q get campusauth.weblogin.enabled)" = 1 ] &&
+	   [ "$(uci -q get campusauth.weblogin.iface || echo wan)" = "$iface" ]; then
+		/lib/campusauth/weblogin_runner.sh primary --once >/dev/null 2>&1 || return 1
+	fi
 )
 
 if [ "$ONCE" = "1" ]; then
@@ -98,9 +71,10 @@ if [ "$ONCE" = "1" ]; then
 	fi
 fi
 
-log_msg "Watchdog started (targets='${targets}' check_url='${check_url}' interval=${interval}s max_fail=${max_fail} action=${action})"
+log_msg "Watchdog started (iface=$iface interval=${interval}s max_fail=${max_fail} action=${action})"
 # Save the next allowed recovery before restarting our own supervisor.
-state=/tmp/campusauth/watchdog.state
+case "$iface" in *[!a-zA-Z0-9_-]*|'') exit 1 ;; esac
+state="/tmp/campusauth/watchdog-$iface.state"
 fail_cnt=0
 backoff=20
 retry_at=0

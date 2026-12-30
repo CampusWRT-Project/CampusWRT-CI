@@ -32,16 +32,16 @@ return view.extend({
 	render: function(loaded) {
 		cgui.injectCss();
 		const st = loaded || {};
-		var m, s, o;
+		let s, o;
 
 		const renderStatusCards = function(cur) {
 			if (!cur.mode) return cgui.pill('warn', _('状态读取失败，正在等待刷新'));
-			var uarfOn = cur.uarf_running === 1;
-			var degraded = cur.degraded || cur.uarf_degraded;
-			var ebpfOn = cur.ebpf_tc_active === 1;
-			var nftOn = cur.nft_campusguard === 1;
-			var fm = cur.effective_offload || cur.flow_offload_mode || 'strict';
-			var reasonMap = {
+			const uarfOn = cur.uarf_running === 1;
+			const degraded = cur.degraded || cur.uarf_degraded;
+			const ebpfOn = cur.ebpf_tc_active === 1;
+			const nftOn = cur.nft_campusguard === 1;
+			const fm = cur.effective_offload || 'none';
+			const reasonMap = {
 				blocked_qos_global: '全局QoS阻塞',
 				blocked_per_packet_l3: '逐包L3阻塞',
 				hw_unsupported_fallback_sw: '已降级软流表',
@@ -52,10 +52,15 @@ return view.extend({
 				blocked_insufficient_devices: '网卡不足',
 				ecm_selective_hw: 'ECM UA-only'
 			};
-			var fmLabel = fm === 'selective_hw' ? '选择性硬件 PPE' : (fm === 'selective_sw' ? '选择性软件流表' : (fm === 'passthrough' ? '不干预' : '严格软件栈'));
-			var offReason = cur.offload_reason || (cur.offload && cur.offload.reason) || '';
+			let fmLabel = fm === 'selective_hw' ? '选择性硬件 PPE' : (fm === 'selective_sw' ? '选择性软件流表' : (fm === 'passthrough' ? '不干预' : '严格软件栈'));
+			const offReason = cur.offload_reason || (cur.offload && cur.offload.reason) || '';
 			if (reasonMap[offReason])
 				fmLabel += ' · ' + reasonMap[offReason];
+			if (fm === 'selective_hw' || fm === 'selective_sw') {
+				const path = cur.offload || {};
+				fmLabel += path.observed ? ' · 已观测命中' : path.installed ? ' · 已授权，待观测' :
+					path.board_qualified ? ' · 已认证，等待路径生效' : ' · 未获路径授权，CPU 处理';
+			}
 			if (cur.offload && cur.offload.macvlan_limit_warn)
 				fmLabel += ' · 超硬件表上限';
 
@@ -114,24 +119,24 @@ return view.extend({
 			]);
 		};
 
-		var statusHost = E('div', { 'id': 'cg-overview-status' }, [
+		const statusHost = E('div', { 'id': 'cg-overview-status' }, [
 			renderStatusCards(st)
 		]);
 
-		var pollFn = function() {
+		const pollFn = function() {
 			if (!document.body.contains(statusHost)) {
 				poll.remove(pollFn);
 				return Promise.resolve();
 			}
 			if (document.hidden) return Promise.resolve();
 			return callSummary().catch(() => ({})).then(function(cur) {
-				statusHost.innerHTML = '';
+				statusHost.replaceChildren();
 				statusHost.appendChild(renderStatusCards(cur || {}));
 			});
 		};
 		poll.add(pollFn, 5);
 
-		m = new form.Map('campusguard');
+		const m = new form.Map('campusguard');
 
 		s = m.section(form.NamedSection, 'main', 'main');
 		s.anonymous = true;
@@ -162,12 +167,12 @@ return view.extend({
 		o.rmempty = false;
 
 		o = s.taboption('basic', form.ListValue, 'flow_offload_mode', _('硬件加速 / Flow Offloading 兼容模式'),
-			_('选择性卸载仅加速已验证的非 HTTP 大流量与游戏 CDN，并自动对齐软件栈出口 TTL 至 127/63；严格校园网建议保持默认的“严格防检测”。'));
+			_('模式仅选择候选后端。只有通过签名板卡认证、实时路径和策略核验的 IPv4 流量才可获准加速。'));
 		o.value('strict', _('严格防检测（关闭全局流卸载，全量走 eBPF/nftables，最稳妥）'));
 		o.value('auto', _('智能自适应（按平台自动选择 PPE 硬件 / 软件流表，遇 WED/ECM 冲突安全回退）'));
 		o.value('selective_hw', _('智能选择性硬件卸载（兼容 MTK PPE 与高通 qca_ppe，仅加速大流量/游戏）'));
 		o.value('selective_sw', _('智能选择性软件卸载（适用于 X86 / Rockchip 等无 PPE 平台）'));
-		o.value('passthrough', _('不干预（跟随系统防火墙 Flow Offloading / NSS 设置）'));
+		o.value('passthrough', _('旧配置（按严格模式处理）'));
 		o.default = 'strict';
 
 		o = s.taboption('basic', form.Value, 'flow_offload_min_bytes', _('选择性卸载触发阈值（字节）'),
@@ -177,6 +182,12 @@ return view.extend({
 		o.depends('flow_offload_mode', 'auto');
 		o.depends('flow_offload_mode', 'selective_hw');
 		o.depends('flow_offload_mode', 'selective_sw');
+		o = s.taboption('basic', form.ListValue, 'ecn_policy', _('共享 LAN 入口 ECN 策略'),
+			_('启用 QoS ECN 后由 QoS 单独管理。清除 ECN 需要所有队列支持，且不能与 QoS ECN 同时启用。'));
+		o.value('preserve', _('保留 ECN'));
+		o.value('qos_managed', _('由 QoS 管理'));
+		o.value('explicit_clear', _('明确清除'));
+		o.default = 'preserve';
 
 		/* Tab 2: L3/L4 协议栈伪装 */
 		o = s.taboption('l3l4', form.Flag, 'ttl_enabled', _('统一出口 TTL / Hop Limit'));
@@ -318,7 +329,7 @@ return view.extend({
 		o.value('0', _('关闭（不拦截 HTTP-DNS / DoH）'));
 		o.default = 'smart';
 		o.cfgvalue = function(section_id) {
-			var v = this.super('cfgvalue', [section_id]);
+			const v = this.super('cfgvalue', [section_id]);
 			if (v === '1' || !v) return 'smart';
 			if (v === '2') return 'strict';
 			return v;

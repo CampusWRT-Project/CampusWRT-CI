@@ -11,8 +11,8 @@ cg_ensure_pc_hostname() {
 		r="$(tr -dc 'A-Z0-9' </dev/urandom | head -c 8)"
 		[ -n "$r" ] || r="A1B2C3D4"
 		h="LAPTOP-${r}"
-		uci set campusguard.main.pc_hostname="$h"
-		uci commit campusguard
+		uci set campusguard.main.pc_hostname="$h" || return 1
+		uci commit campusguard || return 1
 	fi
 	printf '%s' "$h"
 }
@@ -53,7 +53,7 @@ cg_apply_dhcp_profile() {
 	case "$profile" in
 		windows)
 			local tgt_host tgt_vid tgt_req
-			tgt_host="$(cg_ensure_pc_hostname)"
+			tgt_host="$(cg_ensure_pc_hostname)" || return 1
 			tgt_vid="MSFT 5.0"
 			tgt_req="1 3 6 15 31 33 43 44 46 47 119 121 249 252"
 
@@ -61,12 +61,12 @@ cg_apply_dhcp_profile() {
 			   [ "$cur_def" != "0" ] || [ "$cur_cr" != "0" ] || \
 			   [ "$cur_req" != "$tgt_req" ] || [ "$cur_cid" != "hardware" ]; then
 				cg_save_dhcp_options "$iface" || return 1
-				uci set "network.${iface}.hostname=${tgt_host}"
-				uci set "network.${iface}.vendorid=${tgt_vid}"
-				uci set "network.${iface}.sendclientid=hardware"
-				uci set "network.${iface}.defaultreqopts=0"
-				uci set "network.${iface}.classlessroute=0"
-				uci set "network.${iface}.reqopts=${tgt_req}"
+				uci set "network.${iface}.hostname=${tgt_host}" || return 1
+				uci set "network.${iface}.vendorid=${tgt_vid}" || return 1
+				uci set "network.${iface}.sendclientid=hardware" || return 1
+				uci set "network.${iface}.defaultreqopts=0" || return 1
+				uci set "network.${iface}.classlessroute=0" || return 1
+				uci set "network.${iface}.reqopts=${tgt_req}" || return 1
 				changed=1
 			fi
 			;;
@@ -81,12 +81,12 @@ cg_apply_dhcp_profile() {
 			   [ "$cur_def" != "0" ] || [ "$cur_cr" != "0" ] || \
 			   [ "$cur_req" != "$tgt_req" ] || [ "$cur_cid" != "hardware" ]; then
 				cg_save_dhcp_options "$iface" || return 1
-				uci set "network.${iface}.hostname=${tgt_host}"
-				uci set "network.${iface}.vendorid=${tgt_vid}"
-				uci set "network.${iface}.sendclientid=hardware"
-				uci set "network.${iface}.defaultreqopts=0"
-				uci set "network.${iface}.classlessroute=0"
-				uci set "network.${iface}.reqopts=${tgt_req}"
+				uci set "network.${iface}.hostname=${tgt_host}" || return 1
+				uci set "network.${iface}.vendorid=${tgt_vid}" || return 1
+				uci set "network.${iface}.sendclientid=hardware" || return 1
+				uci set "network.${iface}.defaultreqopts=0" || return 1
+				uci set "network.${iface}.classlessroute=0" || return 1
+				uci set "network.${iface}.reqopts=${tgt_req}" || return 1
 				changed=1
 			fi
 			;;
@@ -117,7 +117,9 @@ cg_apply_dhcp_profile() {
 		uci commit network || return 1
 		[ "$profile" != none ] || rm -f "$file" || return 1
 		if [ "$(uci -q get "network.$iface.disabled")" != 1 ]; then
-			( exec 1000>&-; ifup "$iface" ) </dev/null >/dev/null 2>&1 &
+			# OpenWrt procd passes its lock on fd 1000 to BusyBox ash.
+			# shellcheck disable=SC3023
+			( [ ! -e /proc/self/fd/1000 ] || exec 1000>&-; ifup "$iface" ) </dev/null >/dev/null 2>&1 &
 		fi
 	fi
 }

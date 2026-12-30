@@ -23,7 +23,7 @@ Clean-room, open-source, multi-architecture (**x86_64 VM + ARM64 Routers**) clou
     - **China Telecom ESurfing (`adial_yn` / `hubei_web` + Guangdong `ESurfingClient-CVersion`)**: Clean-room WISPr XML Portal engine (`hubei_mac` `!^Mswx0`, `hubei_android` `!^Adcm0`, `yunnan_web` `!^B6EA`, `yunnan_pppoe`, `yunnan_dhcp_pppoe` with `campus-switch-dhcp`/`campus-switch-pppoe`, `generic_wispr`) plus [`BadGhost520/ESurfingClient-CVersion`](https://github.com/BadGhost520/ESurfingClient-CVersion) (`esurfingclient` + `luci-app-esurfingclient`) for Guangdong China Telecom encrypted campus dialer (multi-account & time windows).
     - **NetKeeper / ShanXun / YiXun (`campus-netkeeper`)**: Native `pppd 2.5+` plugin (`campus_netkeeper.so`, PAP + CHAP + `0600` passfile) + `campus-nk-pin` CLI + `netifd` `netkeeper` protocol covering 15 named regional PIN profiles (incl. Hainan hex mode & regional variants) & automatic WAN protocol restoration.
     - **Pluggable WebLogin Engine & Native Srun 4K**: 7 built-in campus portal presets + custom shell script hook. Presets cover **Srun 4000/4K `{SRBX1}`** via native C `campus-srun-sign` XXTEA/HMAC-MD5/SHA1, Ruijie ePortal with URL-encoded `queryString`, Dr.COM Web, Srun 3K, WISPr, generic POST and generic GET. Templates support RFC 3986 URL-encoded `{{USER}}`/`{{PASS}}`/`{{QUERY_ENC}}` expansion.
-    - **PortalRelay**: Timed per-client `nftables` bypass or temporary full-LAN pause for captive-portal login with automatic CampusGuard restoration.
+    - **PortalRelay**: A kernel-timed `portal_lease` grants a single DHCP client access to one approved IPv4 address and TCP port for 15–300 seconds.
     - **Ops & PPPoE Tools (`ops.js`)**: Cron-managed scheduled disconnect/reconnect (`campus-auto-ifdown` / `campus-auto-ifup`), unified multi-protocol outer-network Watchdog, and LuCI-managed `rp-pppoe-server`, `rp-pppoe-relay`, `ppp-mod-pptp`, `xl2tpd`.
   - **Network & Ops**: [`CampusWRT-Project/campus-qos`](https://github.com/CampusWRT-Project/campus-qos) (per-packet Rust + Aya eBPF clsact (SchedClassifier) QoS & Gaming Fast-Lane coexisting on `br-lan` via `clsact`), [`CampusWRT-Project/campus-mwan`](https://github.com/CampusWRT-Project/campus-mwan) (Rust + Aya eBPF Multi-WAN & Single-Line Multi-Dial), `luci-app-arpbind`, `luci-app-nlbwmon`, `luci-app-upnp`, `luci-app-autoreboot`, and live `campusguard-verify` WAN verifier.
 - **Security & persistence**: Strict `wan -> lan` REJECT, `syn_flood=1`, SSH & Failsafe preserved. Temporary runtime state lives in `/tmp`. Configuration and rollback metadata are persistent; `keep.d` entries for `campusguard`, `campusauth` and `campuswrt-defaults` retain listed files across sysupgrades that preserve settings.
@@ -31,7 +31,7 @@ Clean-room, open-source, multi-architecture (**x86_64 VM + ARM64 Routers**) clou
 ## Repository Layout
 
 - `.github/workflows/`:
-  - `PR-Checks.yml` runs host-side preflight checks. Reusable `WRT-CORE.yml` separates the read-only `core` build from the `release` publishing job.
+  - `PR-Checks.yml` runs host-side preflight checks. Reusable `WRT-CORE.yml` runs the read-only `core` build and `sign` job separately from writable `publish`. Publication checks the signature, recovery predecessor and downloaded draft. Protected refs can opt into trusted build caches with `ALLOW_BUILD_CACHE=1`.
   - `X86-BUILD.yml` runs KVM E2E checks covering boot, routing, packet fingerprints, DNS/NTP, authentication, QoS and LuCI. ARM targets use `MTK-ALL.yml`, `QCA-ALL.yml`, `QCB-ALL.yml`, `ROCKCHIP-ALL.yml` or manual single-target `ARM-ALL.yml`.
   - `Auto-Clean.yml` runs daily at 04:00 China Standard Time. `Cache-Clean.yml` is manually dispatched with `prefix` and `dry_run` inputs.
 - `Config/`: `GENERAL.txt`, `X86.txt`, `MEDIATEK-WIFI-YES.txt`, `MEDIATEK-WIFI-NO.txt`, `IPQ60XX-WIFI-YES.txt`, `IPQ60XX-WIFI-NO.txt`, `IPQ807X-WIFI-YES.txt`, `IPQ807X-WIFI-NO.txt`, `IPQ53XX.txt`, `IPQ95XX.txt`, `ROCKCHIP.txt`
@@ -39,12 +39,24 @@ Clean-room, open-source, multi-architecture (**x86_64 VM + ARM64 Routers**) clou
 - `Packages/campusguard/`: `campusguard` + `luci-app-campusguard`
 - `Packages/campusauth/`: `campusauth` + `luci-app-campusauth` + `campus-netkeeper`
 
+## Routing and offload
+
+Guard owns policy tables 1240 and 1241 during dual routing. CampusMWAN reserves
+1000–1023 by slot. OwnerLease serializes changes between routing owners.
+See [handover and staging](docs/guard-handover-and-staging.md) for the
+verification and recovery requirements.
+
+`strict` is the default. `auto` selects a candidate software or hardware
+flowtable and can fall back to CPU handling. The telemetry distinguishes a
+registered flowtable, signed path qualification, installation and observed
+traffic. A QCA PPE upload shaper can coexist with a hardware flowtable.
+Global download shaping and AutoRate prevent that selection.
+
 ## First-boot Wi-Fi
 
-The default build still provisions the shared factory Wi-Fi key for onboarding.
-Set `WRT_WORD` to a unique WPA2 passphrase before building, or change the key immediately after setup.
-A value shorter than eight characters skips Wi-Fi provisioning.
-Retiring the factory key for all builds requires a separate decision and a tested first-access path for Wi-Fi-only devices.
+Fresh units leave unkeyed access points disabled.
+Use wired LAN or console to set the administrator password and a unique wireless key before enabling the AP. Existing keyed APs keep their credentials.
+Wi-Fi-only devices need a verified per-device enrollment path before rollout.
 
 ## Local / Build-Server Quickstart
 

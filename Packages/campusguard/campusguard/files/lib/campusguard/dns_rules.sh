@@ -15,6 +15,8 @@ cg_valid_bootstrap() {
 	local addr
 	case "$1" in ''|*[!0-9.,]*|,*|*,|*,,*) return 1 ;; esac
 	local IFS=,
+	# The validation above limits the split to digits and address separators.
+	# shellcheck disable=SC2086
 	set -- $1
 	for addr in "$@"; do
 		cg_valid_ipv4 "$addr" || return 1

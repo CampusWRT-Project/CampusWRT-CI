@@ -1,7 +1,7 @@
 'use strict';
 'require baseclass';
 
-var CSS = [
+const CSS = [
 	'.cw-page{--cw-bd:rgba(128,128,128,.2);--cw-bg:rgba(128,128,128,.045);--cw-bg2:rgba(128,128,128,.085);--cw-r:12px;font-variant-numeric:tabular-nums;}',
 	'.cw-hero{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:16px 18px;border:1px solid var(--cw-bd);border-radius:var(--cw-r);background:var(--cw-bg);margin-bottom:14px;}',
 	'.cw-hero-title{font-size:18px;font-weight:700;margin:0 0 4px 0;line-height:1.25;}',
@@ -33,14 +33,14 @@ return baseclass.extend({
 	injectCss: function() {
 		if (document.getElementById('cw-auth-css'))
 			return;
-		var el = document.createElement('style');
+		const el = document.createElement('style');
 		el.id = 'cw-auth-css';
 		el.textContent = CSS;
 		document.head.appendChild(el);
 	},
 
 	pill: function(tone, text, dot) {
-		var children = [];
+		const children = [];
 		if (dot !== false)
 			children.push(E('span', { 'class': 'cw-dot' }));
 		children.push(E('span', {}, [String(text ?? '')]));

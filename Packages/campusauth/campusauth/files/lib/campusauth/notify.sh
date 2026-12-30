@@ -16,6 +16,12 @@ FORCE=0
 
 case "$EVENT" in ''|*[!A-Za-z0-9_-]*) exit 1 ;; esac
 ca_init_runtime
+umask 077
+exec 8>/var/lock/campusauth-notify.lock
+flock -n 8 || exit 1
+TS_FILE="/tmp/campusauth/notify_${EVENT}.ts"
+NOW="$(cut -d. -f1 /proc/uptime)" || exit 1
+if [ -s "$TS_FILE.fail" ] && [ "$((NOW - $(cat "$TS_FILE.fail")))" -lt 30 ]; then exit 1; fi
 LOG="/tmp/campusauth/notify.log"
 
 log_msg() {
@@ -42,8 +48,6 @@ if [ "$FORCE" != "1" ]; then
 		auth_fail) [ "$on_auth_fail" = "1" ] || exit 0 ;;
 	esac
 	case "$cooldown" in ''|*[!0-9]*) cooldown=300 ;; esac
-	TS_FILE="/tmp/campusauth/notify_${EVENT}.ts"
-	NOW="$(date +%s)"
 	if [ -f "$TS_FILE" ]; then
 		PREV="$(cat "$TS_FILE" 2>/dev/null || echo 0)"
 		case "$PREV" in ''|*[!0-9]*) PREV=0 ;; esac
@@ -137,19 +141,14 @@ curl_option() {
 }
 
 send_notification() {
-	local protocols='=https'
-	ca_valid_http_url "$URL" || return 1
-	if [ "$channel" = custom ]; then
-		protocols='=http,https'
-	else
-		case "$URL" in https://*) ;; *) return 1 ;; esac
-	fi
+	ca_webhook_destination "$URL" "$channel" || return 1
 	cfg_file="$(mktemp /tmp/campusauth/notify.XXXXXX)" || return 1
 	trap 'rm -f "$cfg_file"' EXIT
 	trap 'exit 1' HUP INT TERM
 	chmod 600 "$cfg_file" || return 1
 	{
 		curl_option url "$URL" || return 1
+		curl_option resolve "$CA_RESOLVE" || return 1
 		if [ "$channel" = serverchan ]; then
 			curl_option data-urlencode "title=$FULL_TITLE" || return 1
 			curl_option data-urlencode "desp=$FULL_BODY" || return 1
@@ -157,8 +156,8 @@ send_notification() {
 			printf '%s\n' 'header = "Content-Type: application/json"' 'data-binary = "@-"' || return 1
 		fi
 	} > "$cfg_file" || return 1
-	HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -q -K "$cfg_file" -s --proto "$protocols" \
-		--proto-redir "$protocols" -o /dev/null -w '%{http_code}' -m 8 2>/dev/null)" || return 1
+	HTTP_CODE="$(printf '%s' "$PAYLOAD" | env -i PATH="$PATH" curl -q --noproxy "*" --proxy "" --max-redirs 0 -4 -K "$cfg_file" -s --proto '=https' \
+		--proto-redir '=https' -o /dev/null -w '%{http_code}' -m 8 2>/dev/null)" || return 1
 	[ -n "$HTTP_CODE" ]
 }
 
@@ -171,13 +170,15 @@ fi
 send_notification || HTTP_CODE="000"
 case "$HTTP_CODE" in
 	2??)
-		[ "$FORCE" = 1 ] || date +%s > "$TS_FILE"
-		log_msg "SENT event=${EVENT} channel=${channel} HTTP=${HTTP_CODE} title=${FULL_TITLE}"
+		[ "$FORCE" = 1 ] || printf "%s\n" "$NOW" > "$TS_FILE" || exit 1
+		rm -f "$TS_FILE.fail"
+		log_msg "SENT event=${EVENT} channel=${channel} HTTP=${HTTP_CODE}"
 		printf '{"ok":true,"channel":"%s","http_code":"%s"}\n' "$(ca_json_esc "$channel")" "$HTTP_CODE"
 		exit 0
 		;;
 	*)
-		log_msg "FAIL event=${EVENT} channel=${channel} HTTP=${HTTP_CODE} title=${FULL_TITLE}"
+		printf "%s\n" "$NOW" > "$TS_FILE.fail" || exit 1
+		log_msg "FAIL event=${EVENT} channel=${channel} HTTP=${HTTP_CODE}"
 		printf '{"ok":false,"channel":"%s","http_code":"%s","error":"HTTP %s"}\n' "$(ca_json_esc "$channel")" "$HTTP_CODE" "$HTTP_CODE"
 		exit 1
 		;;

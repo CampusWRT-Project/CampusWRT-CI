@@ -14,7 +14,6 @@ WRT_BRANCH="${WRT_BRANCH:-owrt}"
 export WRT_THEME="${WRT_THEME:-maofan}"
 export WRT_NAME="${WRT_NAME:-CampusWRT}"
 export WRT_SSID="${WRT_SSID:-CampusWRT}"
-export WRT_WORD="${WRT_WORD:-12345678}"
 export WRT_IP="${WRT_IP:-192.168.100.1}"
 export WRT_MARK="${WRT_MARK:-CampusWRT}"
 export WRT_DATE="${WRT_DATE:-$(TZ=UTC-8 date +"%y.%m.%d-%H.%M")}"
@@ -27,7 +26,7 @@ fi
 WRT_TARGET="$(grep -m 1 -oP '^CONFIG_TARGET_\K[^=_]+(?=\=y)' "$CI_ROOT/Config/$WRT_CONFIG.txt")"
 WRT_SUBTARGET="$(grep -m 1 -oP "^CONFIG_TARGET_${WRT_TARGET}_\K[^=_]+(?=\=y)" "$CI_ROOT/Config/$WRT_CONFIG.txt" || true)"
 WRT_WIFI="$(grep -oE 'WIFI-(YES|NO)$' <<< "${WRT_CONFIG^^}" || true)"
-export WRT_TARGET WRT_SUBTARGET WRT_WIFI
+export WRT_CONFIG WRT_TARGET WRT_SUBTARGET WRT_WIFI
 
 echo "=== CampusWRT Local Build ==="
 echo "Config : $WRT_CONFIG"
@@ -66,11 +65,14 @@ cat "$CI_ROOT/Config/$WRT_CONFIG.txt" "$CI_ROOT/Config/GENERAL.txt" > .config
 "$CI_ROOT/.github/scripts/prepare-build-host.sh"
 
 make defconfig -j"$JOBS"
+. "$CI_ROOT/Scripts/target.sh"
+resolve_target .config
+python3 "$CI_ROOT/Scripts/release.py" lock .
 
 # Use the resolved target even when the profile leaves the subtarget implicit.
 BOARD="$(sed -n 's/^CONFIG_TARGET_BOARD="\([^"]*\)"$/\1/p' .config)"
 SUBTARGET="$(sed -n 's/^CONFIG_TARGET_SUBTARGET="\([^"]*\)"$/\1/p' .config)"
-if [[ "$BOARD" != "$WRT_TARGET" || ! "$BOARD" =~ ^[A-Za-z0-9_-]+$ || ! "$SUBTARGET" =~ ^[A-Za-z0-9_-]+$ ]]; then
+if [[ "$BOARD" != "$WRT_TARGET" || ! "$BOARD" =~ ^[A-Za-z0-9_-]+$ || "$SUBTARGET" != "$WRT_SUBTARGET" || ! "$SUBTARGET" =~ ^[A-Za-z0-9_-]+$ ]]; then
 	echo "Missing or mismatched target in .config for $WRT_CONFIG" >&2
 	exit 1
 fi
@@ -94,22 +96,24 @@ if ! make -j"$JOBS"; then
 	make -j1 V=s
 fi
 
+verify_kernel_target
 "$CI_ROOT/.github/scripts/collect-build-reports.sh"
 
 TARGET_DIR="./bin/targets/$BOARD/$SUBTARGET"
 [ -d "$TARGET_DIR" ] || { echo "Missing build output: $TARGET_DIR" >&2; exit 1; }
 
 OUT_DIR="$CI_ROOT/dist/$WRT_CONFIG"
+[[ ! -L "$CI_ROOT/dist" && ! -L "$OUT_DIR" ]] || exit 1
 mkdir -p "$OUT_DIR"
-rm -f "$OUT_DIR"/*
+rm -f -- "$OUT_DIR"/*
 
 # Copy target images and manifests
 find "$TARGET_DIR" -maxdepth 1 -type f \( -name '*.img.gz' -o -name '*.img' -o -name '*.qcow2' -o -name '*.vmdk' -o -name '*.bin' -o -name '*.ubi' -o -name '*.itb' -o -name '*.fip' -o -name '*.trx' -o -name '*.tar' -o -name '*.manifest' \) -exec cp -f -t "$OUT_DIR/" -- {} +
 
 # Ensure qcow2 & vmdk are present for x86_64 VM builds
 if [[ "$BOARD/$SUBTARGET" == x86/64 ]]; then
-	IMG_GZ=$(find "$OUT_DIR" -type f -name '*squashfs-combined-efi.img.gz' | head -n 1 || true)
-	[ -n "$IMG_GZ" ] || IMG_GZ=$(find "$OUT_DIR" -type f -name '*squashfs-combined.img.gz' | head -n 1 || true)
+	IMG_GZ=$(find "$OUT_DIR" -type f -name '*squashfs-combined-efi.img.gz' -print -quit)
+	[ -n "$IMG_GZ" ] || IMG_GZ=$(find "$OUT_DIR" -type f -name '*squashfs-combined.img.gz' -print -quit)
 	QCOW2=$(find "$OUT_DIR" -type f -name '*.qcow2' -print -quit)
 	VMDK=$(find "$OUT_DIR" -type f -name '*.vmdk' -print -quit)
 	if [[ -n "$IMG_GZ" && ( -z "$QCOW2" || -z "$VMDK" ) ]]; then

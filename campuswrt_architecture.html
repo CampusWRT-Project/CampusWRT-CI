@@ -680,7 +680,7 @@
     <button class="tab-btn" role="tab" tabindex="0" data-tab="cicd">⑤ 硬件矩阵 &amp; CI/CD 流水线</button>
   </nav>
 
-  <!-- ==================== TAB 1: OVERVIEW ==================== -->
+  <!-- TAB 1: OVERVIEW -->
   <section class="panel active" id="tab-overview">
     <div class="sec-header">
       <h2 class="sec-title">系统五层功能架构</h2>
@@ -843,7 +843,7 @@
     </div>
   </section>
 
-  <!-- ==================== TAB 2: PACKET PIPELINE ==================== -->
+  <!-- TAB 2: PACKET PIPELINE -->
   <section class="panel" id="tab-pipeline">
     <div class="sec-header">
       <h2 class="sec-title">数据包全生命周期处理流水线</h2>
@@ -983,7 +983,7 @@
         <!-- WAN 1 -->
         <g class="svg-node" data-stage="egress">
           <rect class="node-box" x="825" y="196" width="194" height="72" rx="10" fill="var(--indigo-bg)" stroke="var(--indigo)" stroke-width="1.8"/>
-          <text x="922" y="221" text-anchor="middle" fill="var(--indigo)" font-size="12" font-weight="700">WAN1 · PC 主出口 (表 1000)</text>
+          <text x="922" y="221" text-anchor="middle" fill="var(--indigo)" font-size="12" font-weight="700">WAN1 · PC 主出口 (表 1240)</text>
           <text x="922" y="241" text-anchor="middle" fill="var(--text)" font-size="12">TTL=128 · MSFT 5.0 指纹</text>
           <text x="922" y="257" text-anchor="middle" fill="var(--text-muted)" font-size="10.5">路由位 0x10000000</text>
         </g>
@@ -991,7 +991,7 @@
         <!-- WAN 2 -->
         <g class="svg-node" data-stage="egress">
           <rect class="node-box" x="825" y="290" width="194" height="72" rx="10" fill="var(--amber-bg)" stroke="var(--amber)" stroke-width="1.8"/>
-          <text x="922" y="315" text-anchor="middle" fill="var(--amber)" font-size="12" font-weight="700">WAN2 · Mobile 出口 (表 1001)</text>
+          <text x="922" y="315" text-anchor="middle" fill="var(--amber)" font-size="12" font-weight="700">WAN2 · Mobile 出口 (表 1241)</text>
           <text x="922" y="335" text-anchor="middle" fill="var(--text)" font-size="12">TTL=64 · android-dhcp-16</text>
           <text x="922" y="351" text-anchor="middle" fill="var(--text-muted)" font-size="10.5">路由位 0x20000000</text>
         </g>
@@ -1013,7 +1013,7 @@
     </div>
   </section>
 
-  <!-- ==================== TAB 3: DUAL WAN & DNS ==================== -->
+  <!-- TAB 3: DUAL WAN & DNS -->
   <section class="panel" id="tab-dualwan">
     <div class="sec-header">
       <h2 class="sec-title">双终端异构分流 &amp; DNS / DoH 架构</h2>
@@ -1037,8 +1037,8 @@
           </div>
         </div>
         <ul class="inspector-list">
-          <li>CampusMWAN 使用 <code>0xfc000000</code>，与 CampusGuard 路由掩码 <code>0xf0000000</code> 重叠。双终端路由值为 PC <code>0x10000000</code>（表 1000）和 Mobile <code>0x20000000</code>（表 1001）。</li>
-          <li>CampusQoS 媒体位为 <code>0x01000000</code>。PortalRelay 使用报文标记 <code>meta mark 0x200cf</code>，按低 20 位匹配。</li>
+          <li>CampusMWAN 使用 <code>0xfc000000</code>，与 CampusGuard 路由掩码 <code>0xf0000000</code> 重叠。双终端路由值为 PC <code>0x10000000</code>（表 1240）和 Mobile <code>0x20000000</code>（表 1241）。</li>
+          <li>CampusQoS 媒体位为 <code>0x01000000</code>。PortalRelay 按入接口、MAC、客户端与目标 IPv4 地址及 TCP 端口匹配限时集合。</li>
           <li><strong>4 级终端判定优先级</strong>：① 手动指定 (<code>@manual_pc/mb_ips</code>) → ② 域名强制绑定 (<code>@pc/mobile_only_ips</code>) → ③ DHCP Option 60/Hostname 识别 (<code>50-campusguard-classify</code>) → ④ 首包 TTL 兜底 (<code>&le;64</code> 手机 / <code>&gt;64</code> 电脑)。</li>
           <li><strong>防泄露策略</strong>：<code>fallback</code>（副线断开回退主线保连通）或 <code>strict</code>（副线断开插入 <code>blackhole</code> 路由，杜绝手机流量串入 PC 口触发防共享检测）。</li>
         </ul>
@@ -1092,7 +1092,7 @@
     </div>
   </section>
 
-  <!-- ==================== TAB 4: CAMPUSAUTH & ECOSYSTEM ==================== -->
+  <!-- TAB 4: CAMPUSAUTH & ECOSYSTEM -->
   <section class="panel" id="tab-auth">
     <div class="sec-header">
       <h2 class="sec-title">CampusAuth 校园认证矩阵与生态运维</h2>
@@ -1147,7 +1147,7 @@
           <tr>
             <td><strong>PortalRelay</strong></td>
             <td>图形验证码 / 微信扫码认证</td>
-            <td>单客户端限时豁免使用 <code>meta mark 0x200cf</code>；也可临时暂停全 LAN 防护，完成认证后恢复。</td>
+            <td>内核对 <code>portal_lease</code> 的单个客户端和已批准目标端口限时放行 15–300 秒。</td>
           </tr>
         </tbody>
       </table>
@@ -1181,7 +1181,7 @@
     </div>
   </section>
 
-  <!-- ==================== TAB 5: HARDWARE & CI/CD ==================== -->
+  <!-- TAB 5: HARDWARE & CI/CD -->
   <section class="panel" id="tab-cicd">
     <div class="sec-header">
       <h2 class="sec-title">多架构硬件支持矩阵 &amp; GitHub Actions CI/CD</h2>
@@ -1228,7 +1228,7 @@
     </div>
 
     <h3 style="font-size:16px; margin-bottom:12px;">WRT-CORE.yml 自动化构建与发布流水线</h3>
-    <p>PR-Checks.yml 在宿主机执行预检。WRT-CORE.yml 的 core 作业以只读仓库权限构建，release 作业单独获得发布权限。</p>
+    <p>PR-Checks.yml 在宿主机执行预检。WRT-CORE.yml 的 core 作业以只读仓库权限构建，sign 作业独立签名，publish 作业核验后发布。</p>
     <div class="ci-flow">
       <div class="ci-step">
         <div class="ci-step-num">STEP 01 · 初始化</div>
@@ -1243,7 +1243,7 @@
       <div class="ci-step">
         <div class="ci-step-num">STEP 03 · 源码修补</div>
         <h4>Settings.sh &amp; Handles.sh</h4>
-        <p>配置 <code>192.168.100.1</code> / <code>CST-8</code>。<code>Patches/</code> 下有 3 个补丁，按目标与源码条件应用于内核 macvlan、高通 PPE 和 NSS Wi-Fi 驱动。</p>
+        <p>配置 <code>192.168.100.1</code> / <code>CST-8</code>。<code>Patches/</code> 下有 5 个补丁，按目标与源码条件应用于内核 macvlan、高通 PPE 和 NSS Wi-Fi 驱动。</p>
       </div>
       <div class="ci-step">
         <div class="ci-step-num">STEP 04 · 编译与测试</div>
@@ -1270,7 +1270,7 @@
 </div>
 
 <script>
-// ==================== MODULE DATA (TAB 1) ====================
+// MODULE DATA (TAB 1)
 const MODULES = {
   "luci-overview": {
     layer: "L5 · LuCI 交互层",
@@ -1342,7 +1342,7 @@ const MODULES = {
   "dual-wan-ctrl": {
     layer: "L4 · 策略编排层",
     title: "双终端拓扑适配器 (dual_wan.sh)",
-    summary: "自动适配三种物理/虚拟双 WAN 拓扑，独立维护 PC (表 1000) 与 Mobile (表 1001) 两张策略路由表。",
+    summary: "自动适配三种物理/虚拟双 WAN 拓扑，独立维护 PC (表 1240) 与 Mobile (表 1241) 两张策略路由表。",
     points: [
       "自动识别 wifi_sta (wwan/trm_wwan)、dual_nic (双物理口) 或 macvlan (cg_wan_mb private 模式、持久化 MAC)",
       "联动 DHCP 分类钩子 50-campusguard-classify 实时写入 @dhcp_pc_ips / @dhcp_mb_ips",
@@ -1434,10 +1434,10 @@ const MODULES = {
   "conntrack-engine": {
     layer: "L3 · 核心数据面引擎",
     title: "连接跟踪与流卸载",
-    summary: "flow_offload_mode 提供 4 种模式，默认 strict。",
+    summary: "flow_offload_mode 默认 strict，auto 可选择候选流表。",
     points: [
-      "strict 关闭全局 fw4 流卸载和传统 ECM；passthrough 保留系统卸载设置",
-      "selective_hw 与 selective_sw 分别选择硬件或软件卸载",
+      "strict 关闭全局 fw4 流卸载和传统 ECM，旧 passthrough 也按严格模式处理",
+      "selective_hw 与 selective_sw 分别请求硬件或软件流表。硬件探测和上行 QoS 共存不能代替签名认证",
       "使用选择性 flowtable 时，forward_offload 在 fw4 之后（filter + 5）执行准入检查"
     ],
     files: ["Packages/campusguard/campusguard/files/lib/campusguard/nft_rules.sh"]
@@ -1513,7 +1513,7 @@ const MODULES = {
   "hw-ci": {
     layer: "L1 · 内核与硬件底座",
     title: "GitHub Actions CI/CD 与 KVM E2E",
-    summary: "PR-Checks.yml 在宿主机预检；WRT-CORE.yml 分离只读 core 构建与 release 发布作业。",
+    summary: "PR-Checks.yml 在宿主机预检；WRT-CORE.yml 分离只读 core 构建、sign 签名与 publish 发布作业。",
     points: [
       "X86 编译产物自动拉起 KVM 虚拟机执行端到端检查 (Scripts/test-x86-vm.sh)",
       "WRT-CORE.yml 自动归档 Bootloader 压缩包，并使用节流重试逻辑上传 GitHub Release"
@@ -1581,7 +1581,7 @@ function bindTabs(selector, selectedClass, panelFor, render) {
 bindTabs(".mod-card", "selected", () => document.getElementById("modInspector"),
   card => renderInspector(card.dataset.mod));
 
-// ==================== PACKET PIPELINE STAGES (TAB 2) ====================
+// PACKET PIPELINE STAGES (TAB 2)
 const STAGES = {
   client: {
     title: "LAN 终端接入层 (br-lan / ppp*)",
@@ -1606,7 +1606,7 @@ const STAGES = {
   classify: {
     title: "prerouting_classify — 终端管控与 4 级 OS 分类",
     pills: [{text: "Hook: prerouting", cls: "indigo"}, {text: "Priority: mangle - 10", cls: ""}],
-    desc: "在路由决策前执行禁网拦截，并为每个新连接写入高 4 位 ct mark，决定数据包归属 PC 路由表 (1000) 还是 Mobile 路由表 (1001)。",
+    desc: "在路由决策前执行禁网拦截，并为每个新连接写入高 4 位 ct mark，决定数据包归属 PC 路由表 (1240) 还是 Mobile 路由表 (1241)。",
     rules: [
       "优先丢弃命中 @banned_ips 与 @banned_macs 的违规/禁用终端流量",
       "4 级优先级判定：① @manual_pc/mb_ips → ② @pc/mobile_only_ips → ③ @dhcp_pc/mb_ips → ④ TTL 兜底 (≤64 手机 / >64 PC)",
@@ -1638,7 +1638,7 @@ const STAGES = {
     title: "forward_offload — 选择性流卸载",
     pills: [{text: "Hook: forward", cls: ""}, {text: "Priority: filter + 5", cls: "indigo"}],
     desc: "fw4 完成转发过滤后，CampusGuard 才检查连接是否满足 flowtable 准入条件。",
-    rules: ["仅在启用选择性 flowtable 时创建", "PortalRelay 豁免流量跳过准入检查"]
+    rules: ["仅在启用选择性 flowtable 时创建", "流量须通过 cg_admitted 限时路径与终态类别检查"]
   },
   nat66: {
     title: "postrouting_nat66 — IPv6 地址转换",
@@ -1660,7 +1660,7 @@ const STAGES = {
     pills: [{text: "Hook: postrouting", cls: ""}, {text: "Priority: mangle - 5", cls: "indigo"}],
     desc: "在数据包离开路由器前，智能筛选真正需要 L7 HTTP 检测的流量送入 Rust 引擎，其余大流量全部直通内核。",
     rules: [
-      "PortalRelay 豁免 (meta mark 0x200cf) 与 eBPF 标记同步 (0x2002c/d/e)",
+      "PortalRelay 限时五元组豁免 与 eBPF 标记同步 (0x2002c/d/e)",
       "命中 @game_cdn_ips（腾讯/米哈游/Steam/B站/网易等）直接放行，彻底解决手游下载失败",
       "关闭逐包 L3 处理时，非 HTTP 流 (ct mark & 0x000fffff == 43) 跳过队列",
       "双 WAN 拆分独立队列池 (PC: 10010-10011 / Mobile: 10020-10021) 并开启 bypass 防故障断网"
@@ -1691,8 +1691,8 @@ const STAGES = {
     pills: [{text: "WAN1 PC (128)", cls: "indigo"}, {text: "WAN2 Mobile (64)", cls: "amber"}],
     desc: "经过全链路整形后，PC 与手机流量分别携带高度一致的操作系统画像进入校园网网关，在 DPI 与计费系统视角下等同于两台合规单终端。",
     rules: [
-      "WAN1 (表 1000)：TTL=128 + MSFT 5.0 DHCP 指纹 + 独立 PC 账号",
-      "WAN2 (表 1001)：TTL=64 + android-dhcp-16 DHCP 指纹 + 独立手机账号"
+      "WAN1 (表 1240)：TTL=128 + MSFT 5.0 DHCP 指纹 + 独立 PC 账号",
+      "WAN2 (表 1241)：TTL=64 + android-dhcp-16 DHCP 指纹 + 独立手机账号"
     ]
   }
 };
@@ -1735,7 +1735,7 @@ document.querySelectorAll(".svg-node").forEach(node => {
 });
 renderStage("ebpf");
 
-// ==================== DNS MODE SWITCHER (TAB 3) ====================
+// DNS MODE SWITCHER (TAB 3)
 const DNS_MODES = {
   doh: `
     <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap:14px;">
@@ -1783,13 +1783,13 @@ document.querySelectorAll(".mode-btn").forEach(btn => {
 });
 renderDnsMode("doh");
 
-// ==================== MAIN TABS ====================
+// MAIN TABS
 bindTabs(".tab-btn", "active", btn => document.getElementById("tab-" + btn.dataset.tab),
   (btn, panel) => {
     document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p === panel));
   });
 
-// ==================== THEME TOGGLE ====================
+// THEME TOGGLE
 const themeBtn = document.getElementById("themeToggle");
 themeBtn.addEventListener("click", () => {
   document.body.classList.toggle("light");

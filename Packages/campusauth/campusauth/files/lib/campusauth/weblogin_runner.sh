@@ -43,8 +43,8 @@ log_msg() {
 config_load campusauth
 config_get preset weblogin preset "generic_get"
 config_get iface weblogin iface "wan"
-config_get username weblogin username ""
-config_get password weblogin password ""
+username="$(ca_credential weblogin username)" || exit 1
+password="$(ca_credential weblogin password)" || exit 1
 config_get login_url weblogin login_url ""
 config_get srun_ac_id weblogin srun_ac_id "1"
 config_get post_data weblogin post_data ""
@@ -250,7 +250,7 @@ do_srun4k_login() {
 	local chal_url="${origin}/cgi-bin/get_challenge?callback=jQuery1124001&username=${u_enc}&ip=${WAN_IP}&_=${ts}000"
 	ca_valid_http_url "$origin" || { log_msg "ERROR: invalid Srun origin"; return 1; }
 	: > "$chal_file"
-	curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 8 -A "$ua" -o "$chal_file" -- "$chal_url" 2>/dev/null || return 1
+	ca_private_curl "$chal_url" -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 8 -A "$ua" -o "$chal_file" 2>/dev/null || return 1
 
 	local token srv_ip
 	token="$(sed -n 's/.*"challenge"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$chal_file" | head -n 1)"
@@ -273,7 +273,8 @@ do_srun4k_login() {
 
 	local portal_url="${origin}/cgi-bin/srun_portal?callback=jQuery1124001&action=login&username=${u_enc}&password=%7BMD5%7D${hmd5}&os=${os_name}&name=${dev_name}&double_stack=0&chksum=${chksum}&info=${info_enc}&ac_id=${ac_id}&ip=${srv_ip}&n=200&type=1&_=${ts}001"
 	: > "$resp_file"
-	curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" -o "$resp_file" -- "$portal_url" 2>/dev/null || return 1
+	CA_SUBMITTED=true
+	ca_private_curl "$portal_url" -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" -o "$resp_file" 2>/dev/null || return 1
 	log_msg "Srun 4K ({SRBX1}) response (ac_id=${ac_id}, ip=${srv_ip})"
 	grep -qiE '"error"[[:space:]]*:[[:space:]]*"ok"|"res"[[:space:]]*:[[:space:]]*"ok"|login_ok|suc_msg' "$resp_file"
 }
@@ -300,40 +301,22 @@ do_login() {
 	local pbody="$WL_TMP/pbody"
 	local resp="$WL_TMP/resp"
 
+	trap 'rm -f "/tmp/campusauth/${TAG}_hdr.txt" "/tmp/campusauth/${TAG}_probe.txt" "/tmp/campusauth/${TAG}_resp.txt"' EXIT
 	# Bind probe strictly to this WAN interface so dual-WAN (Wired + Campus Wi-Fi) checks each link independently
 	local code
 	ca_valid_http_url "$check_url" || { log_msg "ERROR: invalid check_url"; return 1; }
 	: > "$hdr"
 	: > "$pbody"
 	: > "$resp"
-	code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -D "$hdr" -o "$pbody" -w '%{http_code}' -A "$ua" --max-time 5 -- "$check_url" 2>/dev/null || true)"
+	code="$(curl -q --noproxy '*' -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -D "$hdr" -o "$pbody" -w '%{http_code}' -A "$ua" --max-time 5 -- "$check_url" 2>/dev/null || true)"
 	[ -n "$code" ] || code="000"
-	if [ "$code" = "000" ] && [ "$ONCE" != "1" ]; then
-		# Confirm transient timeout once before triggering portal re-login to avoid false alarms on brief link jitter
-		sleep 2
-		: > "$hdr"
-		: > "$pbody"
-		code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -D "$hdr" -o "$pbody" -w '%{http_code}' -A "$ua" --max-time 5 -- "$check_url" 2>/dev/null || true)"
-		[ -n "$code" ] || code="000"
-	fi
-	if [ "$code" = "000" ]; then
-		# Zero-DNS fallback: before campus login, local DoH (https-dns-proxy) is often blocked by the portal.
-		: > "$hdr"
-		: > "$pbody"
-		code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -D "$hdr" -o "$pbody" -w '%{http_code}' -A "$ua" --connect-timeout 2 --max-time 3 "http://1.1.1.1/" 2>/dev/null || true)"
-		[ -n "$code" ] || code="000"
-		case "$code" in
-			301|302|303|307|308)
-				_fb_loc="$(grep -i '^Location:' "$hdr" | head -n 1 | sed 's/^[Ll]ocation:[[:space:]]*//; s/\r$//')"
-				case "$_fb_loc" in
-					https://1.1.1.1*|https://one.one.one.one*) code="000" ;;
-				esac
-				;;
-		esac
-	fi
-	if [ "$code" = "204" ] && [ "$ONCE" != "1" ]; then
-		return 0
-	fi
+	if ca_sentinel "$code" "$pbody" "$(uci -q get campusauth.watchdog.sentinel)"; then return 0; fi
+	case "$code" in
+		000) CA_RESULT=timeout; return 1 ;;
+		30[12378]|200) ;;
+		*) return 1 ;;
+	esac
+	ca_valid_http_url "$login_url" || { CA_RESULT=invalid_config; return 1; }
 
 	# Capture portal Location or JS redirect for {{REDIRECT_URL}} / {{QUERY}}
 	case "$code" in
@@ -349,16 +332,21 @@ do_login() {
 		*)    QUERY="" ;;
 	esac
 
+	# Never derive the credential destination from discovery alone.
+	[ -n "$REDIRECT_URL" ] || return 1
+	origin="$(printf %s "$login_url" | cut -d/ -f1-3)"
+	case "$REDIRECT_URL" in "$origin"/*) ;; *) return 1 ;; esac
 	log_msg "Triggering login (preset=${preset}, iface=${iface}, dev=${WAN_DEV}, ip=${WAN_IP}, probe=${code}, query_len=${#QUERY})"
 
 	local lcode=""
 	case "$preset" in
 		custom_script)
 			if [ -x "$custom_script" ]; then
+				CA_SUBMITTED=true
 				CG_USER="$username" CG_PASS="$password" CG_WAN_IP="$WAN_IP" \
 				CG_WAN_MAC="$WAN_MAC" CG_WAN_DEV="$WAN_DEV" CG_IFACE="$iface" \
 				CG_REDIRECT_URL="$REDIRECT_URL" CG_QUERY="$QUERY" CG_UA="$ua" \
-				"$custom_script" >> "$LOG" 2>&1
+				"$custom_script" >/dev/null 2>&1
 				return $?
 			else
 				log_msg "ERROR: custom script not executable: ${custom_script}"
@@ -370,10 +358,11 @@ do_login() {
 			tpl="$(build_drcom_url "$login_url" "$ua" "$REDIRECT_URL")"
 			target="$(render_tpl "$tpl")"
 			ca_valid_http_url "$target" || { log_msg "ERROR: invalid drcom_web URL"; return 1; }
-			lcode="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" -o "$resp" -w '%{http_code}' -- "$target" 2>/dev/null || true)"
+			CA_SUBMITTED=true
+			lcode="$(ca_private_curl "$target" -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" -o "$resp" -w '%{http_code}' 2>/dev/null || true)"
 			[ -n "$lcode" ] || lcode="000"
 			log_msg "Dr.COM Web response (HTTP ${lcode})"
-			case "$lcode" in 2??|3??) ;; *) return 1 ;; esac
+			case "$lcode" in 2??|3??) ;; 401|403) CA_RESULT=rejected; return 1 ;; *) return 1 ;; esac
 			if grep -qiE '"result"[[:space:]]*:[[:space:]]*0|"ret_code"[[:space:]]*:[[:space:]]*"?[1-9-]|Dr\.COMWebLoginID_[02]\.htm|password error|认证失败|密码错误|账号不存在|余额不足|在线数.*上限|超过.*终端' "$resp" 2>/dev/null; then
 				return 1
 			fi
@@ -395,10 +384,11 @@ do_login() {
 			dtpl="$post_data"
 			[ -n "$dtpl" ] || dtpl='userId={{USER}}&password={{PASS}}&service=&queryString={{QUERY_ENC}}&operatorPwd=&operatorUserId=&validcode=&passwordEncrypt=false'
 			data="$(render_tpl "$dtpl")"
-			lcode="$(printf '%s' "$data" | curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" -X POST --data-binary @- -o "$resp" -w '%{http_code}' -- "$target" 2>/dev/null || true)"
+			CA_SUBMITTED=true
+			lcode="$(printf '%s' "$data" | ca_private_curl "$target" -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" -X POST --data-binary @- -o "$resp" -w '%{http_code}' 2>/dev/null || true)"
 			[ -n "$lcode" ] || lcode="000"
 			log_msg "Ruijie ePortal response (HTTP ${lcode})"
-			case "$lcode" in 2??|3??) ;; *) return 1 ;; esac
+			case "$lcode" in 2??|3??) ;; 401|403) CA_RESULT=rejected; return 1 ;; *) return 1 ;; esac
 			if grep -qiE '"result"[[:space:]]*:[[:space:]]*"fail"|password error|认证失败|密码错误' "$resp" 2>/dev/null; then
 				return 1
 			fi
@@ -414,53 +404,55 @@ do_login() {
 			dtpl="$post_data"
 			[ -n "$dtpl" ] || dtpl='action=login&username={{USER}}&password={{PASS}}&ac_id=1&ip={{WAN_IP}}'
 			data="$(render_tpl "$dtpl")"
-			lcode="$(printf '%s' "$data" | curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" -X POST --data-binary @- -o "$resp" -w '%{http_code}' -- "$target" 2>/dev/null || true)"
+			CA_SUBMITTED=true
+			lcode="$(printf '%s' "$data" | ca_private_curl "$target" -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" -X POST --data-binary @- -o "$resp" -w '%{http_code}' 2>/dev/null || true)"
 			[ -n "$lcode" ] || lcode="000"
 			log_msg "Srun Portal response (HTTP ${lcode})"
-			case "$lcode" in 2??|3??) ;; *) return 1 ;; esac
+			case "$lcode" in 2??|3??) ;; 401|403) CA_RESULT=rejected; return 1 ;; *) return 1 ;; esac
 			if grep -qiE '"error"[[:space:]]*:[[:space:]]*"([^o"]|o[^k]|ok[^"])|password error|认证失败|密码错误' "$resp" 2>/dev/null; then
 				return 1
 			fi
-			;;
-		wispr)
-			ESURFING_OVERRIDE_PROFILE="generic_wispr" \
-			ESURFING_OVERRIDE_USER="$username" \
-			ESURFING_OVERRIDE_PASS="$password" \
-			ESURFING_OVERRIDE_PROBE_URL="$check_url" \
-			ESURFING_OVERRIDE_UA="$ua" \
-				/lib/campusauth/esurfing_runner.sh --once --iface "$iface"
-			return $?
 			;;
 		generic_post)
 			local target data
 			target="$(render_tpl "$login_url")"
 			data="$(render_tpl "$post_data")"
 			ca_valid_http_url "$target" || { log_msg "ERROR: login_url is empty or invalid"; return 1; }
-			lcode="$(printf '%s' "$data" | curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" ${extra_headers:+-H "$extra_headers"} -X POST --data-binary @- -o "$resp" -w '%{http_code}' -- "$target" 2>/dev/null || true)"
+			CA_SUBMITTED=true
+			lcode="$(printf '%s' "$data" | ca_private_curl "$target" -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" ${extra_headers:+-H "$extra_headers"} -X POST --data-binary @- -o "$resp" -w '%{http_code}' 2>/dev/null || true)"
 			[ -n "$lcode" ] || lcode="000"
 			log_msg "POST login response (HTTP ${lcode})"
-			case "$lcode" in 2??|3??) ;; *) return 1 ;; esac
+			case "$lcode" in 2??|3??) ;; 401|403) CA_RESULT=rejected; return 1 ;; *) return 1 ;; esac
 			;;
 		generic_get|*)
 			local target
 			target="$(render_tpl "$login_url")"
 			ca_valid_http_url "$target" || { log_msg "ERROR: login_url is empty or invalid"; return 1; }
-			lcode="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" ${extra_headers:+-H "$extra_headers"} -o "$resp" -w '%{http_code}' -- "$target" 2>/dev/null || true)"
+			CA_SUBMITTED=true
+			lcode="$(ca_private_curl "$target" -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$WAN_DEV" -m 10 -A "$ua" ${extra_headers:+-H "$extra_headers"} -o "$resp" -w '%{http_code}' 2>/dev/null || true)"
 			[ -n "$lcode" ] || lcode="000"
 			log_msg "GET login response (HTTP ${lcode})"
-			case "$lcode" in 2??|3??) ;; *) return 1 ;; esac
+			case "$lcode" in 2??|3??) ;; 401|403) CA_RESULT=rejected; return 1 ;; *) return 1 ;; esac
 			;;
 	esac
 	return 0
 }
 
+# Delegate before taking the recovery lease. WISPr owns its own attempt.
+if [ "$preset" = wispr ]; then
+	export ESURFING_OVERRIDE_PROFILE=generic_wispr ESURFING_OVERRIDE_USER="$username"
+	export ESURFING_OVERRIDE_PASS="$password" ESURFING_OVERRIDE_PROBE_URL="$check_url" ESURFING_OVERRIDE_UA="$ua"
+	if [ "$ONCE" = 1 ]; then exec /lib/campusauth/esurfing_runner.sh --once --iface "$iface"; fi
+	exec /lib/campusauth/esurfing_runner.sh --iface "$iface"
+fi
+case "$preset" in srun*) adapter=srun ;; drcom*) adapter=drcom ;; *) adapter=portal ;; esac
 if [ "$ONCE" = "1" ]; then
-	do_login
+	ca_attempt "$adapter" "$iface" "$check_url" do_login
 	exit $?
 fi
 
 while true; do
-	if ! do_login; then
+	if ! ca_attempt "$adapter" "$iface" "$check_url" do_login; then
 		[ -x /lib/campusauth/notify.sh ] && /lib/campusauth/notify.sh auth_fail "网页认证失败 (${iface})" "WebLogin (${preset}) 在接口 ${iface} 登录失败，请检查账号密码、校园网余额或日志。" >/dev/null 2>&1 &
 	fi
 	sleep "$interval" &

@@ -1,3 +1,4 @@
+* text=auto eol=lf
 # Keep build inputs and extensionless OpenWrt scripts usable from WSL.
 .gitattributes text eol=lf
 *.sh text eol=lf

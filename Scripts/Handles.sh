@@ -8,6 +8,9 @@ PACKAGE_PATH="./package"
 CI_ROOT="${GITHUB_WORKSPACE:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}"
 PATCHES_DIR="$CI_ROOT/Patches"
 
+. "$CI_ROOT/Scripts/target.sh"
+resolve_target "$CI_ROOT/Config/${WRT_CONFIG:-}.txt" || { echo "Unresolved or conflicting target" >&2; exit 1; }
+
 FIX() {
 	local NAME=$1
 	local GUARD=$2
@@ -222,29 +225,10 @@ $(eval $(call BuildPackage,luci-app-esurfingclient))
     with open(luci_mk, "w", encoding="utf-8", newline="\n") as f:
         f.write(clean_mk)
 
-# (e) luci-app-esurfingclient ACL: ensure uci/bin helpers used by esurfingclient.js are granted
+# Upstream helper ACLs include file execution. Keep this legacy UI root-only.
 acl_path = os.path.join(root, "luci-app-esurfingclient", "rootfs", "usr", "share", "rpcd", "acl.d", "luci-app-esurfingclient.json")
-if os.path.isfile(acl_path):
-    with open(acl_path, "r", encoding="utf-8") as f:
-        acl = json.load(f)
-    entry = acl.setdefault("luci-app-esurfingclient", {})
-    r = entry.setdefault("read", {})
-    w = entry.setdefault("write", {})
-    r_uci = r.setdefault("uci", [])
-    if "esurfingclient" not in r_uci:
-        r_uci.append("esurfingclient")
-    w_uci = w.setdefault("uci", [])
-    if "esurfingclient" not in w_uci:
-        w_uci.append("esurfingclient")
-    wf = w.get("file")
-    if isinstance(wf, dict):
-        wf.pop("/bin/cp", None)
-        wf.pop("/bin/mkdir", None)
-        if not wf:
-            w.pop("file", None)
-    with open(acl_path, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(acl, f, ensure_ascii=False, indent=4)
-        f.write("\n")
+with open(acl_path, "w", encoding="utf-8") as f:
+    json.dump({"luci-app-esurfingclient": {"description": "Local administrator only", "read": {}, "write": {}}}, f)
 
 # (f) luci-app-esurfingclient menu: fold into CampusAuth Center (admin/services/campusauth/esurfingclient)
 menu_path = os.path.join(root, "luci-app-esurfingclient", "rootfs", "usr", "share", "luci", "menu.d", "luci-app-esurfingclient.json")
@@ -408,7 +392,7 @@ fi
 
 # 4. Enable Qualcomm NSS ECM MACVLAN hardware offload when kernel/patch support is present
 ECM_MK="./feeds/nss/qca-nss-ecm/Makefile"
-if [ -f "$ECM_MK" ]; then
+if [[ "$WRT_TARGET" == qualcommax && -f "$ECM_MK" ]]; then
 	if ls ./feeds/nss/qca-nss-ecm/patches/*macvlan*.patch >/dev/null 2>&1 || \
 	   grep -rq 'macvlan_get_mode' ./target/linux/ 2>/dev/null; then
 		echo "=== Enabling qca-nss-ecm MACVLAN offload for multi-dial NSS compatibility ==="
@@ -441,7 +425,11 @@ done
 # does not prove that every hunk was applied.
 apply_driver_patch() (
 	local source="$1" patch_file="$2" tmp
-	[[ -f "$source" ]] || return 0
+	if [[ ! -f "$source" ]]; then
+		echo "Driver source unavailable: $source" >&2
+		[[ "${WRT_PRODUCTION:-0}" != 1 ]] || return 1
+		return 0
+	fi
 	tmp="$(mktemp)"
 	trap 'rm -f "$tmp"' EXIT
 	tr -d '\r' < "$patch_file" > "$tmp"
@@ -456,17 +444,17 @@ apply_driver_patch() (
 	fi
 )
 
-if [[ "${WRT_TARGET:-qualcommax}" == qualcommax ]]; then
+if [[ "$WRT_TARGET" == qualcommax ]]; then
 	apply_driver_patch ./target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/qca_ppe_flow_offload.c \
 		"$PATCHES_DIR/qualcommax/990-qca-ppe-macvlan-offload.patch"
-	if [[ "${WRT_WIFI:-}" != WIFI-NO ]]; then
+	if [[ "$WRT_WIFI" == WIFI-YES ]]; then
 		apply_driver_patch ./package/qca-nss/nss-wifi-drv/src/nss_flow.c \
 			"$PATCHES_DIR/qualcommax/991-nss-wifi-drv-macvlan-src-mac.patch"
 	fi
 
 	# (d) Cap IPQ6000 boards without cpu-supply at the rated 1.2 GHz OPP.
 	IPQ6000_OPP_PATCH="$PATCHES_DIR/qualcommax/992-cpufreq-ipq6000-cap-unregulated-1200mhz.patch"
-	if [ -f "$IPQ6000_OPP_PATCH" ]; then
+	if [[ "$WRT_SUBTARGET" == ipq60xx && -f "$IPQ6000_OPP_PATCH" ]]; then
 		for QCA_PDIR in ./target/linux/qualcommax/patches-6.*; do
 			[ -d "$QCA_PDIR" ] || continue
 			if grep -rq --include='*.patch' --exclude="${IPQ6000_OPP_PATCH##*/}" 'opp-1512000000' "$QCA_PDIR"; then
@@ -476,24 +464,9 @@ if [[ "${WRT_TARGET:-qualcommax}" == qualcommax ]]; then
 		done
 	fi
 
-	# (e) Relax nss-wifi-drv log polling from 200us (5000Hz) to 50ms (20Hz).
-	NSS_WIFI_RING_C="./package/qca-nss/nss-wifi-drv/src/nss_ring.c"
-	NSS_POLL_PATCH="$PATCHES_DIR/qualcommax/993-nss-wifi-drv-log-poll-interval.patch"
-	if [ -f "$NSS_WIFI_RING_C" ] && [ -f "$NSS_POLL_PATCH" ]; then
-		if grep -q 'nss_log_poll_us = 50000;' "$NSS_WIFI_RING_C"; then
-			echo "=== Qualcomm nss-wifi-drv log_poll_us patch already applied ==="
-		else
-			echo "=== Applying Qualcomm nss-wifi-drv log_poll_us 50ms patch ==="
-			TMP_POLL_PATCH="$(mktemp)"
-			tr -d '\r' < "$NSS_POLL_PATCH" > "$TMP_POLL_PATCH"
-			if patch -p1 --dry-run --forward --batch -i "$TMP_POLL_PATCH" >/dev/null 2>&1; then
-				patch -p1 --forward --batch --no-backup-if-mismatch -i "$TMP_POLL_PATCH"
-				echo "Qualcomm nss-wifi-drv log_poll_us patch applied cleanly."
-			else
-				echo "WARNING: Qualcomm nss-wifi-drv log_poll_us patch did not apply cleanly; skipping."
-			fi
-			rm -f "$TMP_POLL_PATCH"
-		fi
+	if [[ "$WRT_WIFI" == WIFI-YES ]]; then
+		apply_driver_patch ./package/qca-nss/nss-wifi-drv/src/nss_ring.c \
+			"$PATCHES_DIR/qualcommax/993-nss-wifi-drv-log-poll-interval.patch"
 	fi
 
 	# (f) Enable the IPQ60xx/IPQ807x ramoops@4ed00000 panic log across reboots.

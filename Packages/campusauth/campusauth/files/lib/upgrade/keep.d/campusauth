@@ -1,2 +1,3 @@
 /etc/campusauth/multidial.prev_state
+/etc/campusauth/line-slots.json
 /etc/campusauth/esurfing.guid

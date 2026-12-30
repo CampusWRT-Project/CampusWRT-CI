@@ -17,7 +17,8 @@ while [ $# -gt 0 ]; do
 	shift
 done
 
-ca_init_runtime
+umask 077
+ca_init_runtime || exit 1
 LOG="/tmp/campusauth/esurfing.log"
 GUID_FILE="/etc/campusauth/esurfing.guid"
 
@@ -51,9 +52,9 @@ config_get profile esurfing profile "hubei_mac"
 config_get iface esurfing iface "wan"
 [ -n "$OVERRIDE_IFACE" ] && iface="$OVERRIDE_IFACE"
 case "$iface" in ''|*[!A-Za-z0-9_-]*) exit 1 ;; esac
-config_get username esurfing username ""
-config_get password esurfing password ""
-config_get probe_url esurfing probe_url "http://www.baidu.com/"
+username="$(ca_credential esurfing username)" || exit 1
+password="$(ca_credential esurfing password)" || exit 1
+config_get probe_url esurfing probe_url "http://connect.rom.miui.com/generate_204"
 [ -n "${ESURFING_OVERRIDE_PROFILE:-}" ] && profile="$ESURFING_OVERRIDE_PROFILE"
 [ -n "${ESURFING_OVERRIDE_USER:-}" ] && username="$ESURFING_OVERRIDE_USER"
 [ -n "${ESURFING_OVERRIDE_PASS:-}" ] && password="$ESURFING_OVERRIDE_PASS"
@@ -101,7 +102,7 @@ do_wispr_login() {
 	: > "$hdr"
 	: > "$body"
 	: > "$resp"
-	code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -D "$hdr" -o "$body" -w '%{http_code}' -A "$ua" --max-time 8 -- "$probe_url" 2>/dev/null)" || {
+	code="$(curl -q --noproxy "*" -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -D "$hdr" -o "$body" -w '%{http_code}' -A "$ua" --max-time 8 -- "$probe_url" 2>/dev/null)" || {
 		log_msg "Probe transfer failed"
 		rm -f "$hdr" "$body" "$resp"
 		return 1
@@ -114,7 +115,7 @@ do_wispr_login() {
 		return 0
 	fi
 
-	local loc=""
+	local loc="" approved
 	case "$code" in
 		301|302|303|307|308)
 			loc="$(grep -i '^Location:' "$hdr" | head -n 1 | sed 's/^[^:]*:[[:space:]]*//; s/\r$//')"
@@ -125,7 +126,10 @@ do_wispr_login() {
 	if [ -n "$loc" ] && ca_valid_http_url "$loc"; then
 		log_msg "Portal redirect detected (${code})"
 		: > "$body"
-		curl -4 -fs --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -L --max-redirs 3 -o "$body" -A "$ua" --max-time 8 -- "$loc" 2>/dev/null || {
+		approved="$(uci -q get campusauth.esurfing.approved_origin)"
+		[ -n "$approved" ] || { CA_RESULT=invalid_config; return 1; }
+		case "$loc" in "$approved"/*) ;; *) CA_RESULT=invalid_config; return 1 ;; esac
+		ca_private_curl "$loc" -4 -fs --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -o "$body" -A "$ua" --max-time 8 2>/dev/null || {
 			rm -f "$hdr" "$body" "$resp"
 			return 1
 		}
@@ -134,11 +138,7 @@ do_wispr_login() {
 	local login_url
 	login_url="$(extract_xml_tag "LoginURL" "$body")"
 	if [ -z "$login_url" ]; then
-		if [ "$code" = "200" ] && ! grep -qi "WISPAccessGatewayParam\|LoginURL" "$body"; then
-			log_msg "Probe returned HTTP 200 without portal redirect (already online)"
-			rm -f "$hdr" "$body" "$resp"
-			return 0
-		fi
+		if ca_sentinel "$code" "$body" "$(uci -q get campusauth.watchdog.sentinel)"; then return 0; fi
 		log_msg "No WISPr LoginURL found in response (HTTP ${code})"
 		rm -f "$hdr" "$body" "$resp"
 		return 1
@@ -149,6 +149,10 @@ do_wispr_login() {
 		return 1
 	fi
 
+	approved="$(uci -q get campusauth.esurfing.approved_origin)"
+	[ -n "$approved" ] || { CA_RESULT=invalid_config; return 1; }
+	case "$login_url" in "$approved"/*) ;; *) CA_RESULT=invalid_config; return 1 ;; esac
+	CA_SUBMITTED=true
 	log_msg "Posting WISPr login (${profile}, dev=${wan_dev:-auto})"
 	# URL-encode and pass form fields via stdin (--data-binary @-) so password never appears in /proc/<pid>/cmdline.
 	local post_body
@@ -166,10 +170,10 @@ do_wispr_login() {
 		for (i = 1; i <= 255; i++) ord[sprintf("%c", i)] = i
 		printf "UserName=%s&Password=%s&button=Login&FNAME=0&OriginatingServer=%s&nkcguid=%s",
 			enc(ENVIRON["_u"]), enc(ENVIRON["_p"]), enc(ENVIRON["_s"]), enc(ENVIRON["_g"])
-	}')"
-	: > "$resp"
-	printf '%s' "$post_body" | curl -4 -fs --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -o "$resp" -A "$ua" --max-time 10 \
-		--data-binary @- -- "$login_url" 2>/dev/null || {
+	}')" || return 1
+	: > "$resp" || return 1
+	printf '%s' "$post_body" | ca_private_curl "$login_url" -4 -fs --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 --interface "$wan_dev" -o "$resp" -A "$ua" --max-time 10 \
+		--data-binary @- 2>/dev/null || {
 		rm -f "$hdr" "$body" "$resp"
 		return 1
 	}
@@ -180,7 +184,7 @@ do_wispr_login() {
 	rmsg="$(extract_xml_tag "ReplyMessage" "$resp")"
 	logoff_url="$(extract_xml_tag "LogoffURL" "$resp")"
 	[ -n "$logoff_url" ] && ca_valid_http_url "$logoff_url" && printf '%s\n' "$logoff_url" > /tmp/campusauth/esurfing_logoff_url
-	log_msg "WISPr login result: ResponseCode=${rcode:-unknown}"
+	case "$rcode" in 100) CA_RESULT=rejected ;; 102) CA_RESULT=expired ;; esac
 
 	if [ "$rcode" = "50" ] || { [ -z "$rcode" ] && printf '%s' "$rmsg" | grep -qiE 'success|login.*ok|已登录'; }; then
 		ok=0
@@ -227,7 +231,7 @@ if [ "$profile" = "yunnan_dhcp_pppoe" ]; then
 	profile="yunnan_web"
 	prefixed_user="!^B6EA${username}"
 	if /usr/bin/campus-switch-dhcp "$iface" 20 &&
-	   do_wispr_login &&
+	   ca_attempt esurfing "$iface" "$probe_url" do_wispr_login &&
 	   ESURFING_PASS="$password" /usr/bin/campus-switch-pppoe "$iface" "$prefixed_user" "" "pppoe" 25; then
 		unset restore_batch
 	else
@@ -244,12 +248,12 @@ if [ "$profile" = "yunnan_dhcp_pppoe" ]; then
 fi
 
 if [ "$ONCE" = "1" ]; then
-	do_wispr_login
+	ca_attempt esurfing "$iface" "$probe_url" do_wispr_login
 	exit $?
 fi
 
 while true; do
-	do_wispr_login || true
+	ca_attempt esurfing "$iface" "$probe_url" do_wispr_login || true
 	[ "$auto_reconnect" = "1" ] || break
 	sleep "$interval"
 done

@@ -12,6 +12,8 @@ cg_valid_ipv4() {
 	local octet
 	case "$1" in ''|*[!0-9.]*|.*|*.|*..*) return 1 ;; esac
 	local IFS=.
+	# The validation above limits the split to digits and address separators.
+	# shellcheck disable=SC2086
 	set -- $1
 	[ "$#" -eq 4 ] || return 1
 	for octet in "$@"; do
@@ -70,23 +72,23 @@ cg_uarf_ebpf_attached() {
 
 # Keep empty TSV columns. The newest record for an address wins.
 cg_dhcp_sets() {
-	awk -F '\t' '
+	awk -v now="$(date +%s)" -F '\t' '
 		function valid(ip, oct, i) {
 			if (split(ip, oct, /[.]/) != 4) return 0
 			for (i = 1; i <= 4; i++)
 				if (oct[i] !~ /^[0-9]+$/ || oct[i] ~ /^0./ || oct[i]+0 > 255) return 0
 			return 1
 		}
-		NF >= 5 && valid($1) {
+		NF >= 9 && $7 > now && valid($1) {
 			if (!($1 in cls)) order[++n] = $1
-			cls[$1] = $5
+			cls[$1] = $5; ttl[$1]=$7-now
 		}
 		END {
 			for (i = 1; i <= n; i++) {
 				ip = order[i]
 				c = cls[ip]
 				if (c == "pc" || c == "mobile")
-					ips[c] = ips[c] (ips[c] ? ", " : "") ip
+					ips[c] = ips[c] (ips[c] ? ", " : "") ip " timeout " ttl[ip] "s"
 			}
 			print ips["pc"] "|" ips["mobile"]
 		}

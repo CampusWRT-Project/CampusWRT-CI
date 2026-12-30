@@ -15,19 +15,17 @@ import socket
 import struct
 import sys
 import time
-from typing import Optional
-
 
 STOP = False
 TCP_OPTION_LENGTHS = {2: 4, 3: 3, 4: 2, 8: 10}
 
 
-def _handle_signal(_signum, _frame):
+def _handle_signal(_signum: int, _frame: object) -> None:
     global STOP
     STOP = True
 
 
-def _parse_tcp_options(opts: bytes):
+def _parse_tcp_options(opts: bytes) -> tuple:
     mss = None
     ws_scale = None
     sack_ok = False
@@ -49,7 +47,11 @@ def _parse_tcp_options(opts: bytes):
             options_valid = False
             break
         olen = opts[i + 1]
-        if olen < 2 or i + olen > n or olen != TCP_OPTION_LENGTHS.get(kind, olen):
+        if (
+            olen < 2
+            or i + olen > n
+            or olen != TCP_OPTION_LENGTHS.get(kind, olen)
+        ):
             options_valid = False
             break
         data = opts[i + 2 : i + olen]
@@ -71,9 +73,13 @@ def _parse_tcp_options(opts: bytes):
     return mss, ws_scale, sack_ok, ts_present, option_order, options_valid
 
 
-def _parse_dhcp(payload: bytes):
+def _parse_dhcp(payload: bytes) -> tuple | None:
     # BOOTP fixed header (236B) + DHCP magic cookie (4B: 63 82 53 63)
-    if len(payload) < 240 or payload[0] not in (1, 2) or payload[236:240] != b"\x63\x82\x53\x63":
+    if (
+        len(payload) < 240
+        or payload[0] not in (1, 2)
+        or payload[236:240] != b"\x63\x82\x53\x63"
+    ):
         return None
     opts = {}
     opts_all = []
@@ -109,7 +115,7 @@ def _parse_dhcp(payload: bytes):
     return msg_type, opts, opts_all
 
 
-def parse_frame(frame: bytes, ts: float) -> Optional[dict]:
+def parse_frame(frame: bytes, ts: float) -> dict | None:
     """Return one probe record, ignoring incomplete or unsupported datagrams."""
     if len(frame) < 14:
         return None
@@ -149,8 +155,8 @@ def parse_frame(frame: bytes, ts: float) -> Optional[dict]:
         doff = (off_rsv >> 4) * 4
         if doff < 20 or ip_end < l4_off + doff:
             return None
-        mss, ws_scale, sack_ok, ts_present, option_order, options_valid = _parse_tcp_options(
-            frame[l4_off + 20 : l4_off + doff]
+        mss, ws_scale, sack_ok, ts_present, option_order, options_valid = (
+            _parse_tcp_options(frame[l4_off + 20 : l4_off + doff])
         )
         return {
             "type": "tcp_syn",
@@ -172,7 +178,9 @@ def parse_frame(frame: bytes, ts: float) -> Optional[dict]:
         }
 
     if proto == 17 and ip_end >= l4_off + 8:
-        sport, dport, udp_len = struct.unpack("!HHH", frame[l4_off : l4_off + 6])
+        sport, dport, udp_len = struct.unpack(
+            "!HHH", frame[l4_off : l4_off + 6]
+        )
         if (sport, dport) in ((68, 67), (67, 68)):
             udp_end = l4_off + udp_len
             if udp_len < 8 or udp_end > ip_end:
@@ -216,11 +224,16 @@ def parse_frame(frame: bytes, ts: float) -> Optional[dict]:
 
 
 def main() -> int:
+    """Open the capture socket and stop cleanly at the requested deadline."""
     parser = argparse.ArgumentParser(
         description="Adversarial raw-socket fingerprint probe (TCP SYN, DHCP, ICMP)"
     )
-    parser.add_argument("--iface", required=True, help="Interface to capture on")
-    parser.add_argument("--out", required=True, help="Output JSON Lines file path")
+    parser.add_argument(
+        "--iface", required=True, help="Interface to capture on"
+    )
+    parser.add_argument(
+        "--out", required=True, help="Output JSON Lines file path"
+    )
     parser.add_argument(
         "--duration",
         type=float,
@@ -234,7 +247,9 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
 
-    with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0003)) as sock:
+    with socket.socket(
+        socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0003)
+    ) as sock:
         sock.bind((args.iface, 0))
         sock.settimeout(0.25)
         return _capture(sock, args.out, args.duration)
@@ -249,7 +264,7 @@ def _capture(sock: socket.socket, path: str, duration: float) -> int:
                 break
             try:
                 frame = sock.recv(65560)
-            except socket.timeout:
+            except TimeoutError:
                 continue
             rec = parse_frame(frame, time.time())
             if rec is not None:

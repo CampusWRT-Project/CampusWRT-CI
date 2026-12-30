@@ -23,7 +23,11 @@
 | IPv6 Hop Limit / NAT66 | `ipv6_guard.sh`、`nft_rules.sh` | 是 | 可选开启 | 手动：关闭 `ipv6_guard` 并启用 `ipv6_nat66`，在原生 IPv6 网络核对 ULA、出口地址、Hop Limit 和 DSCP。 |
 | WAN MAC OUI | `multidial-ctl` | 部分 | 多拨可选开启 | 手动：多拨虚拟口默认使用厂商 OUI，物理主 WAN 保留原 MAC，兼容端口及账号绑定。 |
 | JA3/JA4 | 未实现 | 否 | 不在范围 | 自动测试仅验证启用 Desync 后的 HTTP 回显与零 `nf_ct_seqadj` 告警，未校验 TLS 指纹。 |
-| PortalRelay | `portalrelay.sh`、`nft_rules.sh` | 临时豁免 | 可选开启 | 加固：创建 15 秒会话，确认 `campusauth_relay` 表包含客户端 IP，等待自然到期并断言 22 秒内自动移除该表。 |
+| PortalRelay | `portalrelay.sh`、`nft_rules.sh` | 临时豁免 | 可选开启 | 加固：创建 15 秒会话，确认 `inet campusguard` 的 `portal_lease` 集合包含客户端 IP，并在 22 秒内验证该临时元素自然过期。 |
+
+### 流表与硬件计数
+
+`auto` 可选择软件或硬件流表。`effective_offload` 表示已配置的后端，不能单独证明已授权或实际命中。`board_qualified`、`installed`、`observed` 分别报告签名资格、限时授权和独立命中证据。虚拟机中的故障切换测试使用专用 UDP 五元组构造流表条目，不能作为硬件认证结果。
 
 ### 验证边界
 

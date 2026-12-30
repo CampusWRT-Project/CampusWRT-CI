@@ -47,56 +47,62 @@ fi
 
 [ "$interval" -ge 10 ] 2>/dev/null || interval=60
 
-valid_http_url "$check_url" || check_url="http://connect.rom.miui.com/generate_204"
-host="${check_url#*://}"
-host="${host%%[/?#]*}"
-logger -t campusguard-portal "Portal keepalive started (interval=${interval}s, host=${host##*@})"
-body="$(mktemp /tmp/campusguard/check.XXXXXX)" || exit 1
-trap 'rm -f "$body"' EXIT
-delay="$interval"
-
-probe_online() {
-	code="$(curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -A "$probe_ua" -o "$body" -w '%{http_code}' --max-time 5 -- "$check_url" 2>/dev/null)" || code=000
-	[ -n "$code" ] || code=000
-	case "${check_url%%[?#]*}" in
-		*generate_204*) [ "$code" = 204 ] ;;
-		*msftconnecttest*) [ "$code" = 200 ] && grep -qF 'Microsoft Connect Test' "$body" ;;
-		*msftncsi.com/ncsi.txt) [ "$code" = 200 ] && grep -qF 'Microsoft NCSI' "$body" ;;
-		*)
-			[ "$code" = 204 ] && return 0
-			[ "$code" = 200 ] || return 1
-			# Captive gateways often return a login form or a client-side redirect.
-			tr '\r\n' '  ' < "$body" | grep -Eiq \
-				'<form[^>]*(login|portal|auth)|<input[^>]*password|<meta[^>]*refresh|(^|[^[:alnum:]_])location([.]href)?[[:space:]]*=|location[.](replace|assign)[[:space:]]*\('
-			[ "$?" = 1 ]
-			;;
-	esac
-}
-
-while true; do
-	if probe_online; then
-		delay="$interval"
+. /lib/functions/network.sh
+config_get iface portal iface wan
+umask 077
+portal_tick() (
+	local dev idx code body retry now
+	[ ! -f /tmp/campusauth/owners ] || ! grep -Fxq "$iface" /tmp/campusauth/owners || exit 0
+	network_flush_cache
+	network_get_device dev "$iface" || exit 1
+	read -r idx < "/sys/class/net/$dev/ifindex" || exit 1
+	exec 6>"/var/lock/campuswrt-recovery-$idx.lock"
+	flock -n 6 || exit 0
+	now="$(cut -d. -f1 /proc/uptime)"
+	retry="/tmp/campusguard/retry-$idx"
+	[ ! -s "$retry" ] || [ "$now" -ge "$(cat "$retry")" ] || exit 0
+	valid_http_url "$check_url" || exit 1
+	body="$(mktemp /tmp/campusguard/probe.XXXXXX)" || exit 1
+	trap 'rm -f "$body"' EXIT
+	probe_online() {
+		code="$(curl -q -4 --noproxy '*' --interface "$dev" --max-filesize 512 -s -A "$probe_ua" -o "$body" -w '%{http_code}' --max-time 5 -- "$check_url")" || return 2
+		case "$code:${check_url%%[?#]*}" in
+			204:*) [ ! -s "$body" ] ;;
+			200:*msftconnecttest*) printf %s 'Microsoft Connect Test' | cmp -s - "$body" ;;
+			200:*msftncsi*) printf %s 'Microsoft NCSI' | cmp -s - "$body" ;;
+			200:*)
+				tr '\r\n' '  ' < "$body" | grep -Eiq \
+					'<form[^>]*(login|portal|auth)|<input[^>]*password|<meta[^>]*refresh|(^|[^[:alnum:]_])location([.]href)?[[:space:]]*=|location[.](replace|assign)[[:space:]]*\(' && return 1
+				case "$check_url" in *generate_204*) return 2 ;; *) return 0 ;; esac ;;
+			301:*|302:*|303:*|307:*|308:*) return 1 ;;
+			*) return 2 ;;
+		esac
+	}
+	probe_online && exit 0
+	[ "$?" = 1 ] || exit 1
+	printf '%s\n' "$((now+120))" > "$retry" || exit 1
+	[ ! -f /tmp/campusauth/owners ] || ! grep -Fxq "$iface" /tmp/campusauth/owners || exit 0
+	if { [ "$use_custom_script" = 1 ] || [ "$custom_script" = "$FIXED_CUSTOM_SCRIPT" ]; } &&
+	   [ -f "$FIXED_CUSTOM_SCRIPT" ] && [ -x "$FIXED_CUSTOM_SCRIPT" ]; then
+		"$FIXED_CUSTOM_SCRIPT" > "$PORTAL_LOG" 2>&1 && probe_online
+		exit $?
+	fi
+	valid_http_url "$login_url" || exit 1
+	printf 'url = "%s"\n' "$login_url" > "$body" || exit 1
+	if [ "$login_method" = POST ]; then
+		printf %s "$login_data" | curl -q --noproxy "*" --proto "=http,https" --max-filesize 262144 -A "$login_ua" -K "$body" --interface "$dev" -s -m 10 --data-binary @- -o /dev/null
 	else
-		logger -t campusguard-portal "Connectivity check returned HTTP ${code}; attempting portal login"
-		if { [ "$use_custom_script" = "1" ] || [ "$custom_script" = "$FIXED_CUSTOM_SCRIPT" ]; } && [ -f "$FIXED_CUSTOM_SCRIPT" ] && [ -x "$FIXED_CUSTOM_SCRIPT" ]; then
-			( umask 077 && "$FIXED_CUSTOM_SCRIPT" >"$PORTAL_LOG" 2>&1 ) || true
-		elif valid_http_url "$login_url"; then
-			if [ "$login_method" = "POST" ]; then
-				( umask 077 && printf '%s' "$login_data" | curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -A "$login_ua" -m 10 -X POST --data-binary @- -- "$login_url" >"$PORTAL_LOG" 2>&1 ) || true
-			else
-				( umask 077 && curl -4 -s --proto '=http,https' --proto-redir '=http,https' --max-filesize 262144 -A "$login_ua" -m 10 -- "$login_url" >"$PORTAL_LOG" 2>&1 ) || true
-			fi
-		else
-			sleep "$interval"
-			continue
-		fi
-		# A login page can itself return 200. Confirm through the probe.
-		if probe_online; then
-			delay="$interval"
-		elif [ "$delay" -lt 900 ]; then
-			delay=$((delay * 2))
-			[ "$delay" -le 900 ] || delay=900
-		fi
+		curl -q --noproxy "*" --proto "=http,https" --max-filesize 262144 -A "$login_ua" -K "$body" --interface "$dev" -s -m 10 -o /dev/null
+	fi || exit 1
+	probe_online
+)
+delay="$interval"
+while true; do
+	if portal_tick; then
+		delay="$interval"
+	elif [ "$delay" -lt 900 ]; then
+		delay=$((delay * 2))
+		[ "$delay" -le 900 ] || delay=900
 	fi
 	sleep "$delay"
 done

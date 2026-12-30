@@ -22,7 +22,9 @@ _cg_snapshot_option() {
 _cg_save_orig_ipv6() {
 	[ -f "$CG_IPV6_BACKUP" ] && return 0
 	[ -f "$CG_IPV6_BACKUP_LEGACY" ] && return 0
-	mkdir -p /etc/campusguard 2>/dev/null || true
+	umask 077
+	mkdir -p /etc/campusguard || return 1
+	chmod 700 /etc/campusguard || return 1
 	local tmp target
 	for target in "$CG_IPV6_BACKUP" "$CG_IPV6_BACKUP_LEGACY"; do
 		tmp="$(mktemp "${target}.XXXXXX" 2>/dev/null)" || continue
@@ -131,7 +133,7 @@ cg_apply_ipv6_policy() {
 	fi
 	if [ "$dhcp_changed" -eq 1 ]; then
 		uci commit dhcp || return 1
-		[ ! -x /etc/init.d/odhcpd ] || /etc/init.d/odhcpd reload >/dev/null 2>&1 || return 1
+		if [ -x /etc/init.d/odhcpd ]; then /etc/init.d/odhcpd reload >/dev/null 2>&1 || return 1; fi
 	fi
 }
 
@@ -227,11 +229,13 @@ cg_restore_ipv6_policy() {
 	_cg_restore_option dhcp.lan.ra_default "$HAS_RA_DEF" "$ORIG_RA_DEF" || return 1
 	_cg_restore_option network.lan.ip6class "$HAS_IP6CLASS" "$ORIG_IP6CLASS" || return 1
 	# Unversioned and BACKUP_VERSION=2 snapshots never recorded ULA.
-	[ -z "$HAS_ULA" ] || _cg_restore_option network.globals.ula_prefix "$HAS_ULA" "$ORIG_ULA" || return 1
+	if [ -n "$HAS_ULA" ] && [ "$(uci -q get network.globals.ula_prefix)" = 'fd00:ca10::/48' ]; then
+		_cg_restore_option network.globals.ula_prefix "$HAS_ULA" "$ORIG_ULA" || return 1
+	fi
 
-	# Retry reloads even after a previous attempt committed successfully.
+	# Retry the reload even after a previous commit succeeded.
 	uci commit network && uci commit dhcp || return 1
 	ubus call network reload >/dev/null 2>&1 || return 1
-	[ ! -x /etc/init.d/odhcpd ] || /etc/init.d/odhcpd reload >/dev/null 2>&1 || return 1
+	if [ -x /etc/init.d/odhcpd ]; then /etc/init.d/odhcpd reload >/dev/null 2>&1 || return 1; fi
 	rm -f "$CG_IPV6_BACKUP" "$CG_IPV6_BACKUP_LEGACY"
 }

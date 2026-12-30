@@ -5,12 +5,12 @@
 'require ui';
 'require campusauth.ui as caui';
 
-var callApplySched = rpc.declare({ object: 'luci.campusauth', method: 'apply_schedules', expect: {} });
-var callAutoDown = rpc.declare({ object: 'luci.campusauth', method: 'auto_ifdown', expect: {} });
-var callAutoUp = rpc.declare({ object: 'luci.campusauth', method: 'auto_ifup', expect: {} });
-var callTestNotify = rpc.declare({ object: 'luci.campusauth', method: 'test_notify', expect: {} });
+const callApplySched = rpc.declare({ object: 'luci.campusauth', method: 'apply_schedules', expect: {} });
+const callAutoDown = rpc.declare({ object: 'luci.campusauth', method: 'auto_ifdown', expect: {} });
+const callAutoUp = rpc.declare({ object: 'luci.campusauth', method: 'auto_ifup', expect: {} });
+const callTestNotify = rpc.declare({ object: 'luci.campusauth', method: 'test_notify', expect: {} });
 
-var OPS_TABS = [
+const OPS_TABS = [
 	{ id: 'watchdog', label: '断网自愈看门狗' },
 	{ id: 'notify',   label: '手机推送通知' },
 	{ id: 'schedule', label: '定时断网 / 上线计划' },
@@ -20,24 +20,24 @@ var OPS_TABS = [
 return view.extend({
 	render: function() {
 		caui.injectCss();
-		var m, s, o;
-		var activeTab = 'watchdog';
-		var tabBtns = {};
-		var tabNodes = {};
+		let s, o;
+		let activeTab = 'watchdog';
+		const tabBtns = {};
+		const tabNodes = {};
 
-		var selectTab = function(tid) {
+		const selectTab = function(tid) {
 			activeTab = tid;
 			OPS_TABS.forEach(function(t) {
 				if (tabBtns[t.id])
 					tabBtns[t.id].className = 'cw-segbtn' + (t.id === tid ? ' active' : '');
-				var nodes = tabNodes[t.id] || [];
-				for (var j = 0; j < nodes.length; j++)
+				const nodes = tabNodes[t.id] || [];
+				for (let j = 0; j < nodes.length; j++)
 					nodes[j].style.display = (t.id === tid) ? '' : 'none';
 			});
 		};
 
-		var bindTabSection = function(tid, sec) {
-			var origRender = sec.render.bind(sec);
+		const bindTabSection = function(tid, sec) {
+			const origRender = sec.render.bind(sec);
 			sec.render = function() {
 				return Promise.resolve(origRender.apply(this, arguments)).then(function(el) {
 					if (!tabNodes[tid]) tabNodes[tid] = [];
@@ -49,7 +49,7 @@ return view.extend({
 			};
 		};
 
-		var headerNode = E('div', { 'class': 'cw-page' }, [
+		const headerNode = E('div', { 'class': 'cw-page' }, [
 			E('div', { 'class': 'cw-hero' }, [
 				E('div', {}, [
 					E('div', { 'class': 'cw-hero-title' }, _('运维自动化：看门狗 / 推送通知 / 定时计划 / PPPoE')),
@@ -59,7 +59,7 @@ return view.extend({
 					E('button', {
 						'class': 'cbi-button cbi-button-apply',
 						'click': function(ev) {
-							var btn = ev.currentTarget;
+							const btn = ev.currentTarget;
 							if (btn.disabled) return;
 							btn.disabled = true;
 							return m.save().then(function() {
@@ -98,7 +98,7 @@ return view.extend({
 				])
 			]),
 			E('div', { 'class': 'cw-segbar' }, OPS_TABS.map(function(t) {
-				var btn = E('button', {
+				const btn = E('button', {
 					'type': 'button',
 					'class': 'cw-segbtn' + (t.id === activeTab ? ' active' : ''),
 					'click': function() { selectTab(t.id); }
@@ -108,7 +108,7 @@ return view.extend({
 			}))
 		]);
 
-		m = new form.Map('campusauth');
+		const m = new form.Map('campusauth');
 
 		s = m.section(form.NamedSection, 'watchdog', '_hdr');
 		s.anonymous = true;
@@ -151,6 +151,10 @@ return view.extend({
 		o.placeholder = 'https://open.feishu.cn/open-apis/bot/v2/hook/...';
 		o.depends('channel', 'feishu');
 		o.depends('channel', 'dingtalk');
+		o.depends('channel', 'custom');
+		o = s.option(form.Value, 'allowed_host', _('自定义 HTTPS 目标主机（仅 443 端口）'));
+		o.depends('channel', 'custom');
+		o = s.option(form.Flag, 'local_relay', _('仅允许指定的内网 IPv4 中继，仍需受信任的 HTTPS 证书'));
 		o.depends('channel', 'custom');
 		o = s.option(form.Value, 'cooldown', _('同事件防刷屏冷却时间（秒）'));
 		o.datatype = 'range(30,86400)'; o.default = '300';

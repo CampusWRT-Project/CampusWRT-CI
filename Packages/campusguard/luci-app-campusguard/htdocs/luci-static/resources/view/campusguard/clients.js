@@ -6,7 +6,7 @@
 'require ui';
 'require campusguard.ui as cgui';
 
-var callClients = rpc.declare({
+const callClients = rpc.declare({
 	object: 'luci.campusguard',
 	method: 'clients',
 	expect: { clients: [] }
@@ -15,7 +15,7 @@ var callClients = rpc.declare({
 const callQosSetPriority = rpc.declare({
 	object: 'luci.campusqos',
 	method: 'set_client_priority',
-	params: ['ip', 'priority']
+	params: ['ip', 'priority', 'lease_epoch']
 });
 
 function clsPill(cls) {
@@ -34,21 +34,21 @@ return view.extend({
 
 	render: function(data) {
 		cgui.injectCss();
-		var clients = data[0] || [];
-		var m, s, o;
+		const clients = data[0] || [];
+		let s, o;
 
-		var quickBusy = false;
-		var quickAssign = function(c, routeVal, banVal, httpdnsVal) {
+		let quickBusy = false;
+		const quickAssign = function(c, routeVal, banVal, httpdnsVal) {
 			if (quickBusy) return;
 			quickBusy = true;
-			var macMatch, ipMatch;
+			let macMatch, ipMatch;
 			uci.sections('campusguard', 'client', function(sec) {
 				if (!macMatch && c.mac && sec.mac && sec.mac.toLowerCase() === c.mac.toLowerCase())
 					macMatch = sec['.name'];
 				if (!ipMatch && c.ip && sec.ip === c.ip && (!c.mac || !sec.mac))
 					ipMatch = sec['.name'];
 			});
-			var sid = macMatch || ipMatch;
+			let sid = macMatch || ipMatch;
 			if (!sid) {
 				sid = uci.add('campusguard', 'client');
 				if (c.hostname) uci.set('campusguard', sid, 'comment', c.hostname);
@@ -70,11 +70,16 @@ return view.extend({
 			});
 		};
 
-		var quickQosVip = function(c) {
-			if (!c.ip) return;
-			callQosSetPriority(c.ip, 'gaming').then(function(r) {
+		const quickQosVip = function(c) {
+			if (!c.ip || !c.lease_epoch) return;
+			callQosSetPriority(c.ip, 'gaming', c.lease_epoch).then(function(r) {
 				if (r && r.ok) {
 					ui.addNotification(null, E('p', {}, [_('已将 %s (%s) 的 CampusQoS 优先级设为电竞，保留原有限速和启用状态。').format(c.hostname || c.ip, c.ip)]), 'info');
+				} else if (r && r.code === 'lease_changed') {
+					return callClients().then(function(fresh) {
+						renderList(fresh);
+						ui.addNotification(null, E('p', _('租约已变更，已刷新终端列表，请重新选择。')), 'warning');
+					});
 				} else {
 					ui.addNotification(null, E('p', _('同步 CampusQoS 失败，请确认已安装并启用 CampusQoS。')), 'warning');
 				}
@@ -83,9 +88,9 @@ return view.extend({
 			});
 		};
 
-		var listHost = E('div', {});
-		var renderList = function(list) {
-			var pcCnt = 0, mbCnt = 0, ruleCnt = 0, banCnt = 0;
+		const listHost = E('div', {});
+		const renderList = function(list) {
+			let pcCnt = 0, mbCnt = 0, ruleCnt = 0, banCnt = 0;
 			list.forEach(function(c) {
 				if (c.detected === 'pc') pcCnt++;
 				else if (c.detected === 'mobile') mbCnt++;
@@ -97,7 +102,7 @@ return view.extend({
 				}
 			});
 
-			var rows = [];
+			const rows = [];
 			if (!list.length) {
 				rows.push(E('tr', {}, [
 					E('td', { 'colspan': '5', 'class': 'cw-empty' }, _('当前暂无在线局域网终端记录。'))
@@ -113,7 +118,7 @@ return view.extend({
 						E('td', { 'class': 'cw-mono', 'style': 'opacity:.8;max-width:200px;word-break:break-all;' }, [String(c.vendor || '-')]),
 						E('td', {}, clsPill(c.detected)),
 						E('td', { 'style': 'text-align:right;' }, E('div', { 'class': 'cw-btn-group', 'style': 'justify-content:flex-end;' }, [
-							E('button', { 'class': 'cbi-button cbi-button-apply cw-btn-xs', 'click': function() { quickQosVip(c); } }, _('QoS VIP')),
+							E('button', { 'class': 'cbi-button cbi-button-apply cw-btn-xs', 'disabled': !c.lease_epoch, 'click': function() { quickQosVip(c); } }, _('QoS VIP')),
 							E('button', { 'class': 'cbi-button cbi-button-action cw-btn-xs', 'click': function() { quickAssign(c, null, null, true); } }, _('放行DoH')),
 							E('button', { 'class': 'cbi-button cbi-button-action cw-btn-xs', 'click': function() { quickAssign(c, 'pc', null, null); } }, _('PC口')),
 							E('button', { 'class': 'cbi-button cbi-button-action cw-btn-xs', 'click': function() { quickAssign(c, 'mobile', null, null); } }, _('手机口')),
@@ -124,7 +129,7 @@ return view.extend({
 				});
 			}
 
-			listHost.innerHTML = '';
+			listHost.replaceChildren();
 			listHost.appendChild(E('div', { 'class': 'cw-page' }, [
 				E('div', { 'class': 'cw-hero' }, [
 					E('div', {}, [
@@ -170,7 +175,7 @@ return view.extend({
 		};
 		renderList(clients);
 
-		m = new form.Map('campusguard');
+		const m = new form.Map('campusguard');
 
 		s = m.section(form.NamedSection, 'dual', 'dual');
 		s.anonymous = true;

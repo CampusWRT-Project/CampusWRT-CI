@@ -8,8 +8,6 @@ CI_ROOT="${GITHUB_WORKSPACE:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && p
 WRT_IP="${WRT_IP:-192.168.100.1}"
 WRT_NAME="${WRT_NAME:-CampusWRT}"
 WRT_THEME="${WRT_THEME:-maofan}"
-WRT_SSID="${WRT_SSID:-CampusWRT}"
-WRT_WORD="${WRT_WORD:-12345678}"
 WRT_MARK="${WRT_MARK:-CampusWRT}"
 WRT_DATE="${WRT_DATE:-$(TZ=UTC-8 date +"%y.%m.%d-%H.%M")}"
 
@@ -87,58 +85,22 @@ find ./feeds/luci/modules/luci-mod-system/ -type f -name "flash.js" -exec sed -i
 find ./feeds/luci/modules/luci-mod-status/ -type f -name "10_system.js" \
 	-exec sed -i "s/(\(luciversion || ''\))/(\1) + (' \/ ${MARK_ESC}-${DATE_ESC}')/g" {} + 2>/dev/null || true
 
-# Default Wi-Fi SSID / WPA2-PSK key via deterministic uci-defaults (modern ImmortalWrt mac80211.uc
-# is a ucode script that does not use UCI `ssid '...'` / `key '...'` syntax and defaults to encryption='none').
+# Enroll over wired LAN or console. Do not seed a recoverable fleet PSK.
 mkdir -p ./package/base-files/files/etc/uci-defaults
-SSID_SQ="$(sh_sq_escape "$WRT_SSID")"
-WORD_SQ="$(sh_sq_escape "$WRT_WORD")"
-cat > ./package/base-files/files/etc/uci-defaults/98-campuswrt-wifi <<EOF
+cat > ./package/base-files/files/etc/uci-defaults/98-campuswrt-wifi <<'EOF'
 #!/bin/sh
-SSID='${SSID_SQ}'
-KEY='${WORD_SQ}'
-
-# Reject an unusable PSK before changing either the SSID or the radio.
-[ "\${#KEY}" -ge 8 ] || exit 0
-if [ -f /etc/config/router-tool ]; then
-	uci -q set router-tool.defaults.ssid="\$SSID"
-	uci -q set router-tool.defaults.key="\$KEY"
-	uci -q commit router-tool
-fi
-
-if [ -f /etc/config/wireless ] && [ ! -f /etc/campuswrt_wifi_initialized ]; then
-	changed=0
-	idx=0
-	while uci -q get "wireless.@wifi-iface[\$idx]" >/dev/null 2>&1; do
-		if [ "\$(uci -q get "wireless.@wifi-iface[\$idx].mode" || echo ap)" = "ap" ]; then
-			cur_ssid="\$(uci -q get "wireless.@wifi-iface[\$idx].ssid" || true)"
-			cur_enc="\$(uci -q get "wireless.@wifi-iface[\$idx].encryption" || true)"
-			cur_key="\$(uci -q get "wireless.@wifi-iface[\$idx].key" || true)"
-			# Only write factory default SSID/key on fresh stock OpenWrt/ImmortalWrt installs
-			# (never clobber customized Wi-Fi credentials during keep-settings sysupgrade).
-			if [ -z "\$cur_key" ] && { [ -z "\$cur_enc" ] || [ "\$cur_enc" = "none" ]; }; then
-				iface="wireless.@wifi-iface[\$idx]"
-				case "\$cur_ssid" in
-					""|OpenWrt|OpenWrt-*|ImmortalWrt|ImmortalWrt-*|LEDE|LEDE-*)
-						uci -q set "\$iface.ssid=\$SSID" || exit 1
-						;;
-				esac
-				uci -q set "\$iface.encryption=psk2+ccmp" || exit 1
-				uci -q set "\$iface.key=\$KEY" || exit 1
-				changed=1
-				radio="\$(uci -q get "\$iface.device" || true)"
-				if [ -n "\$radio" ] && [ "\$(uci -q get "wireless.\$radio.disabled")" = 1 ]; then
-					uci -q set "wireless.\$radio.disabled=0" || exit 1
-				fi
-			fi
-		fi
-		idx=\$((idx + 1))
-	done
-	if [ "\$changed" -eq 1 ]; then
-		uci -q commit wireless || exit 1
+[ -f /etc/config/wireless ] || exit 0
+idx=0
+while uci -q get "wireless.@wifi-iface[$idx]" >/dev/null; do
+	iface="wireless.@wifi-iface[$idx]"
+	if [ "$(uci -q get "$iface.mode")" = ap ] && [ -z "$(uci -q get "$iface.key")" ]; then
+		case "$(uci -q get "$iface.encryption")" in
+			none|'') uci -q set "$iface.disabled=1" || exit 1 ;;
+		esac
 	fi
-	touch /etc/campuswrt_wifi_initialized
-fi
-exit 0
+	idx=$((idx+1))
+done
+uci -q commit wireless || exit 1
 EOF
 chmod 0755 ./package/base-files/files/etc/uci-defaults/98-campuswrt-wifi
 
@@ -181,7 +143,7 @@ fi
 DTS_PATH="./target/linux/qualcommax/dts/"
 WRT_TARGET_UP="${WRT_TARGET:-}"
 WRT_TARGET_UP="${WRT_TARGET_UP^^}"
-if [[ "$WRT_TARGET_UP" == *"QUALCOMMAX"* && "${WRT_WIFI:-}" == "WIFI-NO" ]]; then
+if [[ "$WRT_TARGET_UP" == "QUALCOMMAX" && "${WRT_WIFI:-}" == "WIFI-NO" ]]; then
 	if [[ -z "$(find "$DTS_PATH" -type f -name '*-nowifi.dtsi' -print -quit)" ]]; then
 		echo "ERROR: no *-nowifi.dtsi found under $DTS_PATH" >&2
 		exit 1

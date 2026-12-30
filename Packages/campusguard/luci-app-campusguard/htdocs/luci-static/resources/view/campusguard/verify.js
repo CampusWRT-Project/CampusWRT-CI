@@ -4,20 +4,20 @@
 'require ui';
 'require campusguard.ui as cgui';
 
-var callStatus = rpc.declare({
+const callStatus = rpc.declare({
 	object: 'luci.campusguard',
 	method: 'status',
 	expect: {}
 });
 
-var callCapture = rpc.declare({
+const callCapture = rpc.declare({
 	object: 'luci.campusguard',
 	method: 'capture',
 	params: [ 'seconds' ],
 	expect: {}
 });
 
-var callReload = rpc.declare({
+const callReload = rpc.declare({
 	object: 'luci.campusguard',
 	method: 'reload',
 	expect: {}
@@ -44,26 +44,28 @@ return view.extend({
 	},
 
 	_buildFlowBadge: function(st) {
-		var fm = st.flow_offload_mode || 'strict';
-		var eff = st.effective_offload || fm;
-		var ft = st.cg_flowtable_state || 0;
-		var fw4Off = (st.flow_offloading_sw === 0 && st.flow_offloading_hw === 0);
+		const fm = st.flow_offload_mode || 'strict';
+		const eff = st.effective_offload || fm;
+		const ft = st.cg_flowtable_state || 0;
+		const fw4Off = (st.flow_offloading_sw === 0 && st.flow_offloading_hw === 0);
 		if (fm === 'selective_hw' || fm === 'selective_sw' || fm === 'auto') {
-			var label = ft === 2 ? '选择性 PPE 硬件卸载' : (ft === 1 ? '选择性软件流表' : (eff === 'none' ? '严格关闭 (安全回退)' : '等待 WAN 就绪'));
+			let label = ft === 2 ? '选择性 PPE 硬件卸载' : (ft === 1 ? '选择性软件流表' : (eff === 'none' ? '严格关闭 (安全回退)' : '等待 WAN 就绪'));
 			if (st.offload_reason === 'hw_flowtable_qos') label = 'PPE 硬件卸载 + 上行 QoS';
 			if (fm === 'auto') label = '自适应 · ' + label;
+			if (ft) label += st.offload?.observed ? ' · 已观测命中' :
+				st.offload?.installed ? ' · 已授权，待观测' : ' · 未获路径授权';
 			return cgui.pill(fw4Off ? 'ok' : 'err', fw4Off ? label : '警告：全局 fw4 卸载未关闭');
 		}
 		if (fm === 'passthrough')
-			return cgui.pill('info', '不干预 (fw4=' + (st.flow_offloading_sw || 0) + '/' + (st.flow_offloading_hw || 0) + ')');
+			return cgui.pill('info', '旧配置，按严格模式处理 (fw4=' + (st.flow_offloading_sw || 0) + '/' + (st.flow_offloading_hw || 0) + ')');
 		return cgui.pill(fw4Off ? 'ok' : 'err', fw4Off ? '严格关闭 (安全)' : '全局卸载开启 (有风险)');
 	},
 
 	_renderBody: function(st) {
 		st = st || {};
-		var allOk = (st.enabled === 1 && st.uarf_running === 1 && st.nft_campusguard === 1);
-		var hasCap = !!(st.capture && st.capture !== 'skipped');
-		var capText = hasCap
+		const allOk = (st.enabled === 1 && st.uarf_running === 1 && st.nft_campusguard === 1);
+		const hasCap = !!(st.capture && st.capture !== 'skipped');
+		const capText = hasCap
 			? st.capture
 			: '尚未执行抓包抽样 — 点击右上角“WAN 侧 5 秒抓包验真”按钮，直接采样 5 秒真实出站报文并核验 TTL / IPID。';
 
@@ -103,10 +105,10 @@ return view.extend({
 					cgui.pill(st.wan_pc_ip && st.wan_pc_ip !== 'none' ? 'ok' : 'warn', st.wan_pc_ip || '无 WAN IP'), [
 						[_('PC 主出口网卡'), st.wan_pc_dev || '-'],
 						[_('PC 主出口 IP'), st.wan_pc_ip || '-'],
-						[_('PC 策略表 (table 1000)'), cgui.pill(st.table_1000_default ? 'ok' : 'muted', st.table_1000_default ? '已就绪' : '单线无需')],
+						[_('PC 策略表 (IPv4)'), cgui.pill(st.table_1000_default ? 'ok' : 'muted', st.table_1000_default ? '已就绪' : '单线无需')],
 						[_('移动副出口网卡'), st.wan_mb_dev || 'none'],
 						[_('移动副出口 IP'), st.wan_mb_ip || 'none'],
-						[_('移动策略表 (table 1001)'), cgui.pill(st.table_1001_default ? 'ok' : 'muted', st.table_1001_default ? '已就绪' : '未启用')]
+						[_('移动策略表 (IPv4)'), cgui.pill(st.table_1001_default ? 'ok' : 'muted', st.table_1001_default ? '已就绪' : '未启用')]
 					])
 			]),
 			E('div', { 'class': 'cw-card' }, [
@@ -121,20 +123,20 @@ return view.extend({
 
 	render: function(st) {
 		cgui.injectCss();
-		var self = this;
-		var bodyHost = E('div', {}, [self._renderBody(st)]);
+		const self = this;
+		const bodyHost = E('div', {}, [self._renderBody(st)]);
 
-		var btnRefresh = E('button', {
+		const btnRefresh = E('button', {
 			'class': 'cbi-button cbi-button-action',
 			'click': function() {
 				callStatus().then(function(res) {
-					bodyHost.innerHTML = '';
+					bodyHost.replaceChildren();
 					bodyHost.appendChild(self._renderBody(res));
 				});
 			}
 		}, _('刷新核验'));
 
-		var btnCapture = E('button', {
+		const btnCapture = E('button', {
 			'class': 'cbi-button cbi-button-apply',
 			'click': function() {
 				ui.showModal(_('正在 WAN 侧抓包验真'), [
@@ -142,7 +144,7 @@ return view.extend({
 				]);
 				callCapture(5).then(function(res) {
 					ui.hideModal();
-					bodyHost.innerHTML = '';
+					bodyHost.replaceChildren();
 					bodyHost.appendChild(self._renderBody(res));
 				}).catch(function(err) {
 					ui.hideModal();
@@ -151,19 +153,19 @@ return view.extend({
 			}
 		}, _('WAN 侧 5 秒抓包验真'));
 
-		var btnReload = E('button', {
+		const btnReload = E('button', {
 			'class': 'cbi-button cbi-button-reset',
 			'click': function() {
 				if (btnReload.disabled) return;
 				btnReload.disabled = true;
-				var failure = _('CampusGuard 重载失败');
+				let failure = _('CampusGuard 重载失败');
 				return callReload().then(function(res) {
 					if (!(res && res.ok === true))
 						throw new Error((res && res.error) || _('请检查服务日志。'));
 					failure = _('重载成功，但状态刷新失败');
 					return callStatus();
 				}).then(function(res) {
-					bodyHost.innerHTML = '';
+					bodyHost.replaceChildren();
 					bodyHost.appendChild(self._renderBody(res));
 					ui.addNotification(null, E('p', _('CampusGuard 防检测引擎已重新加载。')), 'info');
 				}).catch(function(err) {

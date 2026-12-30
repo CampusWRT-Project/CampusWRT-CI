@@ -4,15 +4,50 @@
 'require ui';
 'require campusguard.ui as cgui';
 
-var callDiag = rpc.declare({ object: 'luci.campusguard', method: 'diag', expect: {} });
-var callAudit = rpc.declare({ object: 'luci.campusguard', method: 'live_audit', params: [ 'seconds' ], expect: {} });
-var callRepair = rpc.declare({ object: 'luci.campusguard', method: 'repair', params: [ 'action' ], expect: {} });
-var callWizard = rpc.declare({
-	object: 'luci.campusguard',
-	method: 'apply_wizard',
-	params: [ 'mode', 'auth', 'username', 'password', 'province', 'esurfing_profile' ],
-	expect: {}
-});
+const callDiag = rpc.declare({ object: 'luci.campusguard', method: 'diag', expect: {} });
+const callAudit = rpc.declare({ object: 'luci.campusguard', method: 'live_audit', params: [ 'seconds' ], expect: {} });
+const callRepair = rpc.declare({ object: 'luci.campusguard', method: 'repair', params: [ 'action' ], expect: {} });
+function op(method, params) {
+	return rpc.declare({ object: 'luci.campusguard.ops', method: method, params: params, expect: {} });
+}
+const preview = op('preview_v2', ['intent', 'base_generation']);
+const apply = op('apply_v2', ['plan_id', 'request_id']);
+const operation = op('operation_v2', ['operation_id']);
+const confirmOperation = op('confirm_v2', ['operation_id', 'desired_generation']);
+const replaceSecret = rpc.declare({ object: 'luci.campusauth.secrets', method: 'replace_v2',
+	params: ['account','action','username','password'], expect: {} });
+
+async function callWizard(mode, auth, username, password, province, profile) {
+	const intent = { mode: mode, auth: auth, province: province, esurfing_profile: profile };
+	let p = await preview(intent, 0);
+	if (p.code === 'stale_base') p = await preview(intent, p.desired_generation);
+	if (!p.ok) return p;
+	if (username || password) {
+		const saved = await replaceSecret(auth, 'replace', username, password);
+		if (!saved.ok) return saved;
+	}
+	const bytes = window.crypto.getRandomValues(new Uint8Array(16));
+	const request = Array.from(bytes, function(v) { return v.toString(16).padStart(2, '0'); }).join('');
+	let r = await apply(p.plan_id, request);
+	if (r.accepted !== true) return r;
+	const id = r.operation_id;
+	const generation = r.desired_generation;
+	if (!/^[0-9a-f]{32}$/.test(id) || r.request_id !== request || !Number.isInteger(generation) || generation < 1)
+		throw new Error(_('操作回执无效。'));
+	ui.addNotification(null, E('p', _('请求已接受，正在核验服务状态。')), 'info');
+	for (let i = 0; i < 90 && ['applying','verifying','rolling_back','unverified'].includes(r.phase); i++) {
+		await new Promise(function(resolve) { setTimeout(resolve, 1000); });
+		r = await operation(id);
+		if (r.operation_id !== id || r.request_id !== request)
+			throw new Error(_('操作回执不匹配。'));
+	}
+	if (r.phase === 'applied') {
+		r = await confirmOperation(id, generation);
+		if (r.operation_id !== id || r.request_id !== request || r.desired_generation !== generation)
+			throw new Error(_('配置版本不匹配。'));
+	}
+	return r;
+}
 
 function stepPill(st) {
 	if (st === 'pass') return cgui.pill('ok', '正常');
@@ -29,13 +64,13 @@ return view.extend({
 	render: function(diagData) {
 		cgui.injectCss();
 
-		var modeSel = E('select', { 'class': 'cbi-input-select' }, [
+		const modeSel = E('select', { 'class': 'cbi-input-select' }, [
 			E('option', { 'value': 'single_pc' }, '单终端伪装 - Windows PC（推荐默认）'),
 			E('option', { 'value': 'single_mb' }, '单终端伪装 - Android 手机'),
 			E('option', { 'value': 'dual_split' }, '双终端分流（PC→WAN1 / 手机→WAN2）')
 		]);
 
-		var authSel = E('select', { 'class': 'cbi-input-select' }, [
+		const authSel = E('select', { 'class': 'cbi-input-select' }, [
 			E('option', { 'value': 'none' }, '无需客户端（纯 DHCP / 网页手动登录）'),
 			E('option', { 'value': 'weblogin' }, '开源网页自动登录 (WebLogin / 深澜 / 锐捷)'),
 			E('option', { 'value': 'mentohust' }, 'MentoHUST（锐捷 / 赛尔 802.1X）'),
@@ -46,7 +81,7 @@ return view.extend({
 			E('option', { 'value': 'netkeeper' }, 'NetKeeper / 闪讯 PPPoE 多省拨号')
 		]);
 
-		var esSel = E('select', { 'class': 'cbi-input-select', 'style': 'display:none' }, [
+		const esSel = E('select', { 'class': 'cbi-input-select', 'style': 'display:none' }, [
 			E('option', { 'value': 'hubei_mac' }, '湖北飞Young Mac (!^Mswx0)'),
 			E('option', { 'value': 'hubei_android' }, '湖北飞Young Android (!^Adcm0)'),
 			E('option', { 'value': 'yunnan_web' }, '云南天翼 Web (!^B6EA)'),
@@ -54,7 +89,7 @@ return view.extend({
 			E('option', { 'value': 'yunnan_dhcp_pppoe' }, '云南先切DHCP认证再切PPPoE')
 		]);
 
-		var nkSel = E('select', { 'class': 'cbi-input-select', 'style': 'display:none' }, [
+		const nkSel = E('select', { 'class': 'cbi-input-select', 'style': 'display:none' }, [
 			E('option', { 'value': 'chongqing' }, '重庆 (cqxinliradius002)'),
 			E('option', { 'value': 'hubei' }, '湖北 (hubtxinli01)'),
 			E('option', { 'value': 'zhejiang_xiaoyuan' }, '浙江校园闪讯'),
@@ -65,10 +100,10 @@ return view.extend({
 			E('option', { 'value': 'hainan' }, '海南')
 		]);
 
-		var userInp = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': '校园网账号（可选）' });
-		var passInp = E('input', { 'type': 'password', 'class': 'cbi-input-text', 'placeholder': '校园网密码（可选）' });
+		const userInp = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': '校园网账号（可选）' });
+		const passInp = E('input', { 'type': 'password', 'class': 'cbi-input-text', 'placeholder': '校园网密码（可选）' });
 
-		var webHint = E('small', { 'style': 'display:none' },
+		const webHint = E('small', { 'style': 'display:none' },
 			_('首次使用 WebLogin，请先在 CampusAuth 中配置学校预设和登录 URL。'));
 		authSel.addEventListener('change', function() {
 			webHint.style.display = authSel.value === 'weblogin' ? 'block' : 'none';
@@ -76,19 +111,19 @@ return view.extend({
 			nkSel.style.display = (authSel.value === 'netkeeper') ? '' : 'none';
 		});
 
-		var summaryHost = E('div', {});
-		var diagContainer = E('div', {});
+		const summaryHost = E('div', {});
+		const diagContainer = E('div', {});
 
-		var renderDiagTable = function(d) {
-			var steps = (d && d.steps) || [];
-			var okCnt = 0, warnCnt = 0, failCnt = 0;
+		const renderDiagTable = function(d) {
+			const steps = (d && d.steps) || [];
+			let okCnt = 0, warnCnt = 0, failCnt = 0;
 			steps.forEach(function(it) {
 				if (it.status === 'pass') okCnt++;
 				else if (it.status === 'warn') warnCnt++;
 				else if (it.status === 'fail') failCnt++;
 			});
 
-			summaryHost.innerHTML = '';
+			summaryHost.replaceChildren();
 			summaryHost.appendChild(E('div', { 'class': 'cw-btn-group' }, [
 				cgui.pill('ok', '正常 ' + okCnt),
 				cgui.pill(warnCnt > 0 ? 'warn' : 'muted', '提醒 ' + warnCnt),
@@ -96,7 +131,7 @@ return view.extend({
 				E('span', { 'style': 'font-size:12px;opacity:.68;margin-left:4px;' }, [_('时间：') + ((d && d.timestamp) || '-')])
 			]));
 
-			var rows = [];
+			const rows = [];
 			if (!steps.length) {
 				rows.push(E('tr', {}, [E('td', { 'colspan': '3', 'class': 'cw-empty' }, _('暂无诊断结果。'))]));
 			} else {
@@ -109,7 +144,7 @@ return view.extend({
 				});
 			}
 
-			diagContainer.innerHTML = '';
+			diagContainer.replaceChildren();
 			diagContainer.appendChild(E('div', { 'style': 'overflow-x:auto;' }, [
 				E('table', { 'class': 'cw-tbl' }, [
 					E('thead', {}, E('tr', {}, [
@@ -123,44 +158,46 @@ return view.extend({
 		};
 		renderDiagTable(diagData);
 
-		var runRepair = function(action, label) {
+		const runRepair = function(action, label) {
 			return callRepair(action).then(function(r) {
-				ui.addNotification(null, E('p', r.ok ? (label + ' 已触发执行。') : (label + ' 执行失败。')), r.ok ? 'info' : 'error');
+				ui.addNotification(null, E('p', [label + (r?.ok === true ? ' 已执行。' : ' 执行失败。')]), r?.ok === true ? 'info' : 'error');
 				setTimeout(function() {
 					callDiag().then(renderDiagTable);
 				}, 1500);
+			}).catch(function(err) {
+				ui.addNotification(null, E('p', {}, [label + ' 执行失败。' + String(err)]), 'error');
 			});
 		};
 
 		/* Live WAN anti-detection audit UI */
-		var auditSecSel = E('select', { 'class': 'cbi-input-select', 'style': 'height:30px;font-size:12px;' }, [
+		const auditSecSel = E('select', { 'class': 'cbi-input-select', 'style': 'height:30px;font-size:12px;' }, [
 			E('option', { 'value': '3' }, '3 秒快速抓包'),
 			E('option', { 'value': '5', 'selected': 'selected' }, '5 秒标准体检'),
 			E('option', { 'value': '10' }, '10 秒深度体检')
 		]);
-		var auditScoreHost = E('div', { 'class': 'cw-btn-group' }, [cgui.pill('muted', '待体检', false)]);
-		var auditTrapBanner = E('div', { 'style': 'display:none;margin-bottom:10px;padding:10px 14px;border-radius:8px;border:1px solid rgba(239,68,68,.45);background:rgba(239,68,68,.1);font-size:12.5px;' });
-		var auditTableHost = E('div', {}, [
+		const auditScoreHost = E('div', { 'class': 'cw-btn-group' }, [cgui.pill('muted', '待体检', false)]);
+		const auditTrapBanner = E('div', { 'style': 'display:none;margin-bottom:10px;padding:10px 14px;border-radius:8px;border:1px solid rgba(239,68,68,.45);background:rgba(239,68,68,.1);font-size:12.5px;' });
+		const auditTableHost = E('div', {}, [
 			E('div', { 'style': 'font-size:12.5px;opacity:.72;padding:8px 2px;' },
 				'点击右侧「开始防检测体检」，路由器将实时检查硬件卸载旁路陷阱、IPv6 泄漏并抓包验证出站 TTL / IPID / DSCP / SYN TS 归一率。')
 		]);
-		var auditRunning = false;
+		let auditRunning = false;
 
-		var renderAudit = function(res) {
+		const renderAudit = function(res) {
 			if (!res || !res.ok) {
-				auditScoreHost.innerHTML = '';
+				auditScoreHost.replaceChildren();
 				auditScoreHost.appendChild(cgui.pill('err', '体检失败'));
 				return;
 			}
-			var sc = Number(res.score) || 0;
-			var tone = sc >= 90 ? 'ok' : (sc >= 75 ? 'warn' : 'err');
-			auditScoreHost.innerHTML = '';
+			const sc = Number(res.score) || 0;
+			const tone = sc >= 90 ? 'ok' : (sc >= 75 ? 'warn' : 'err');
+			auditScoreHost.replaceChildren();
 			auditScoreHost.appendChild(cgui.pill(tone, '防检测得分 ' + sc + ' / 100 · ' + (res.grade || '-')));
 			auditScoreHost.appendChild(E('span', { 'style': 'font-size:12px;opacity:.68;' }, ['时间：' + (res.timestamp || '-')]));
 
 			if (res.offload_trap) {
 				auditTrapBanner.style.display = '';
-				auditTrapBanner.innerHTML = '';
+				auditTrapBanner.replaceChildren();
 				auditTrapBanner.appendChild(E('div', { 'style': 'display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;' }, [
 					E('span', {}, ['⚠ 检测到硬件卸载旁路陷阱：' + (res.offload_issues || []).join('、') + '（可能绕过 eBPF/NFQUEUE 导致校园网检测特征漏出）']),
 					E('button', {
@@ -177,7 +214,7 @@ return view.extend({
 				auditTrapBanner.style.display = 'none';
 			}
 
-			var rows = (res.checks || []).map(function(it) {
+			const rows = (res.checks || []).map(function(it) {
 				return E('tr', {}, [
 					E('td', { 'style': 'font-weight:600;white-space:nowrap;' }, [String(it.name || it.id)]),
 					E('td', { 'style': 'width:86px;' }, stepPill(it.status)),
@@ -185,7 +222,7 @@ return view.extend({
 					E('td', { 'class': 'cw-mono', 'style': 'opacity:.88;' }, [String(it.detail || '')])
 				]);
 			});
-			auditTableHost.innerHTML = '';
+			auditTableHost.replaceChildren();
 			auditTableHost.appendChild(E('div', { 'style': 'overflow-x:auto;' }, [
 				E('table', { 'class': 'cw-tbl' }, [
 					E('thead', {}, E('tr', {}, [
@@ -199,17 +236,17 @@ return view.extend({
 			]));
 		};
 
-		var auditBtn = E('button', {
+		const auditBtn = E('button', {
 			'type': 'button',
 			'class': 'cbi-button cbi-button-apply',
 			'click': function() { startAudit(); }
 		}, _('开始防检测体检'));
 
-		var startAudit = function() {
+		const startAudit = function() {
 			if (auditRunning) return;
 			auditRunning = true;
 			auditBtn.disabled = true;
-			var sec = parseInt(auditSecSel.value, 10) || 5;
+			const sec = parseInt(auditSecSel.value, 10) || 5;
 			auditBtn.textContent = '正在抓包体检 (' + sec + 's)...';
 			callAudit(sec).then(function(res) {
 				auditRunning = false;
@@ -245,18 +282,18 @@ return view.extend({
 					E('button', {
 						'class': 'cbi-button cbi-button-apply',
 						'click': function(ev) {
-							var btn = ev.currentTarget;
+							const btn = ev.currentTarget;
 							if (btn.disabled) return;
 							btn.disabled = true;
 							return callWizard(modeSel.value, authSel.value, userInp.value, passInp.value, nkSel.value, esSel.value).then(function(res) {
-								if (!(res && res.ok === true))
-									throw new Error(res && res.error === 'campusauth_missing'
-										? _('请先安装 CampusAuth 或选择「无需客户端」。') : _('请检查配置和服务日志。'));
-								ui.addNotification(null, E('p', _('向导配置已应用，正在重载服务。')), 'info');
+								const verified = res && res.ok === true && res.ready === true && res.operation_id && res.applied_generation > 0 && res.phase === 'applied' && res.applied_generation === res.desired_generation;
+								ui.addNotification(null, E('p', verified ? _('服务状态已核验。') :
+									_('尚未核验生效') + ' · ' + (res?.phase || res?.code || 'unknown')), verified ? 'info' : 'warning');
 								setTimeout(function() { callDiag().then(renderDiagTable); }, 1500);
 							}).catch(function(err) {
 								ui.addNotification(null, E('p', {}, [_('向导应用失败：') + String(err)]), 'error');
 							}).finally(function() {
+								passInp.value = '';
 								btn.disabled = false;
 							});
 						}
@@ -277,8 +314,8 @@ return view.extend({
 						nkSel
 					]),
 					E('div', { 'class': 'cw-step' }, [
-						E('div', { 'class': 'cw-step-hd' }, [E('span', { 'class': 'cw-step-num' }, '3'), _('填写认证凭据')]),
-						E('div', { 'style': 'font-size:12px;opacity:.72;' }, _('无需认证可留空直接应用')),
+						E('div', { 'class': 'cw-step-hd' }, [E('span', { 'class': 'cw-step-num' }, '3'), _('更新本机认证凭据')]),
+						E('div', { 'style': 'font-size:12px;opacity:.72;' }, _('留空保留原凭据。凭据单独保存，配置回滚时不会撤销。')),
 						userInp,
 						passInp
 					])

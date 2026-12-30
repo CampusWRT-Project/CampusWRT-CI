@@ -232,11 +232,11 @@ static int nk_read_passfile(char *out, size_t out_sz) {
 	struct stat st;
 	ssize_t n = -1;
 	if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == 0 &&
-	    !(st.st_mode & 077) && st.st_size > 0 && (uintmax_t)st.st_size <= out_sz) {
+	    (st.st_mode & 0777) == 0600 && st.st_nlink == 1 && st.st_size > 0 && (uintmax_t)st.st_size <= out_sz) {
 		n = read(fd, out, out_sz);
 	}
 	close(fd);
-	if (n <= 0 || n != st.st_size) return 0;
+	if (n <= 0 || n != st.st_size || memchr(out, '\0', (size_t)n)) return 0;
 	if (out[n - 1] == '\n') n--;
 	if (n > 0 && out[n - 1] == '\r') n--;
 	if (!n || (size_t)n == out_sz) return 0;
@@ -282,7 +282,8 @@ static int nk_fill_credentials(char *u, char *p, const char *proto_tag) {
 		if (!opt_passfile[0] && passwd[0] != '\0') {
 			memmove(p, passwd, strlen(passwd) + 1);
 		} else if (!nk_read_passfile(p, MAXSECRETLEN)) {
-			p[0] = '\0';
+			for (size_t i = 0; i < MAXSECRETLEN; i++)
+				((volatile char *)p)[i] = 0;
 			error("campus_netkeeper: missing or unreadable password");
 			goto cleanup;
 		}

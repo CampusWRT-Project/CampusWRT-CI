@@ -65,7 +65,7 @@ if nft list flowtable inet campusguard cg_ft >/dev/null 2>&1; then
 	fi
 fi
 EFFECTIVE_OFFLOAD="$(cat /tmp/campusguard/effective_offload 2>/dev/null || true)"
-[ -n "$EFFECTIVE_OFFLOAD" ] || EFFECTIVE_OFFLOAD="$FLOW_MODE"
+[ -n "$EFFECTIVE_OFFLOAD" ] || EFFECTIVE_OFFLOAD=none
 OFFLOAD_REASON="$(cat /tmp/campusguard/offload_reason 2>/dev/null || true)"
 NFT_UARF=0
 if nft list table inet campusguard 2>/dev/null | grep -q "chain postrouting_uarf"; then
@@ -126,8 +126,8 @@ DPI_MB_IPS="$(_cg_nft_set_count mobile_only_ips)"
 DPI_DROP_IPS="$(_cg_nft_set_count dpi_drop_udp_ips)"
 PKT_STEER="$(uci -q get network.@globals[0].packet_steering || echo 0)"
 
-PC_TABLE="$(uci -q get campusguard.dual.pc_table || echo 1000)"
-MB_TABLE="$(uci -q get campusguard.dual.mb_table || echo 1001)"
+PC_TABLE="$(uci -q get campusguard.dual.pc_table || echo 1240)"
+MB_TABLE="$(uci -q get campusguard.dual.mb_table || echo 1241)"
 T1000_DEF="$(ip -4 route show table "$PC_TABLE" 2>/dev/null | grep -c '^default' || true)"
 T1001_DEF="$(ip -4 route show table "$MB_TABLE" 2>/dev/null | grep -c '^default' || true)"
 
@@ -152,6 +152,10 @@ if [ "$CAP_SECS" -gt 0 ] && [ -n "$WAN_PC_DEV" ] && command -v tcpdump >/dev/nul
 fi
 
 if [ "$JSON_OUT" -eq 1 ]; then
+	GRANT="$(ucode -e '
+		import { offload_grant } from "/lib/campusguard/evidence.uc";
+		print(sprintf("%J", offload_grant(ARGV[0])));
+	' "$EFFECTIVE_OFFLOAD")" || exit 1
 	cat <<EOF
 {
   "arch": "$(cg_json_esc "$ARCH")",
@@ -167,6 +171,7 @@ if [ "$JSON_OUT" -eq 1 ]; then
   "flow_offload_mode": "$(cg_json_esc "$FLOW_MODE")",
   "effective_offload": "$(cg_json_esc "$EFFECTIVE_OFFLOAD")",
   "offload_reason": "$(cg_json_esc "$OFFLOAD_REASON")",
+  "offload": $GRANT,
   "cg_flowtable_state": $(_json_int "${CG_FLOWTABLE:-0}" 0),
   "flow_offloading_sw": $(_json_int "${FLOW_SW:-0}" 0),
   "flow_offloading_hw": $(_json_int "${FLOW_HW:-0}" 0),
@@ -216,7 +221,7 @@ EOF
 	exit 0
 fi
 
-echo "================ CampusGuard Verification ================"
+echo "---------------- CampusGuard Verification ----------------"
 echo "System      : $ARCH | Kernel $KVER | CC=$CC_ALGO"
 echo "Status      : enabled=$ENABLED | mode=$MODE"
 echo "eBPF / UARF : bpf_jit=$BPF_JIT | tcx_ebpf=$EBPF_TC_ACTIVE | uarf_running=$UARF_RUNNING (pid=${UARF_PID:-none}) | nfq_queues=$NFQ_BOUND"
@@ -230,4 +235,4 @@ echo "DHCP Spoof  : vendorid='${WAN_VID:-none}' hostname='${WAN_HOST:-none}'"
 echo "DHCP Opt55  : ${WAN_REQ:-none}"
 echo "DNS / NTP   : blocklist=$DNS_CONF | httpdns_block=$DNS_BLOCK_HTTPDNS_MODE | filter_aaaa=$FILTER_AAAA | filter_https=$FILTER_HTTPS | ntp_server=$NTP_SRV"
 echo "WAN Capture : $CAP_SUMMARY"
-echo "=========================================================="
+echo "----------------------------------------------------------"

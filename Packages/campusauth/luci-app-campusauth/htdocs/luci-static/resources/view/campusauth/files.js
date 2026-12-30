@@ -5,9 +5,9 @@
 'require poll';
 'require campusauth.ui as caui';
 
-var callReadFile = rpc.declare({ object: 'luci.campusauth', method: 'read_file', params: [ 'target' ], expect: {} });
-var callWriteFile = rpc.declare({ object: 'luci.campusauth', method: 'write_file', params: [ 'target', 'content' ], expect: {} });
-var callLog = rpc.declare({ object: 'luci.campusauth', method: 'log', params: [ 'name' ], expect: {} });
+const callReadFile = rpc.declare({ object: 'luci.campusauth', method: 'read_file', params: [ 'target' ], expect: {} });
+const callWriteFile = rpc.declare({ object: 'luci.campusauth', method: 'write_file', params: [ 'target', 'content' ], expect: {} });
+const callLog = rpc.declare({ object: 'luci.campusauth', method: 'log', params: [ 'name' ], expect: {} });
 
 return view.extend({
 	_autoRefresh: false,
@@ -22,13 +22,13 @@ return view.extend({
 
 	render: function(data) {
 		caui.injectCss();
-		var self = this;
+		const self = this;
 
-		var logReqId = 0;
-		var logPre = E('pre', { 'class': 'cw-term' }, [String((data[2] && data[2].log) || '(当前日志文件为空)')]);
-		var linePill = caui.pill('info', '日志就绪', false);
+		let logReqId = 0;
+		const logPre = E('pre', { 'class': 'cw-term' }, [String((data[2] && data[2].log) || '(当前日志文件为空)')]);
+		const linePill = caui.pill('info', '日志就绪', false);
 
-		var logSel = E('select', { 'class': 'cbi-input-select' }, [
+		const logSel = E('select', { 'class': 'cbi-input-select' }, [
 			E('option', { 'value': 'weblogin' }, 'WebLogin 主口日志'),
 			E('option', { 'value': 'weblogin2' }, 'WebLogin 副口 (Wi-Fi/WAN2) 日志'),
 			E('option', { 'value': 'esurfing' }, '天翼 / 飞Young (WISPr) 日志'),
@@ -45,14 +45,14 @@ return view.extend({
 			E('option', { 'value': 'pppoe' }, 'PPPoE Server 日志')
 		]);
 
-		var refreshLog = function() {
-			var id = ++logReqId;
+		const refreshLog = function() {
+			const id = ++logReqId;
 			return callLog(logSel.value).then(function(res) {
 				if (id !== logReqId) return;
-				var txt = (res && res.log) || '(当前日志文件为空)';
+				const txt = (res && res.log) || '(当前日志文件为空)';
 				logPre.textContent = txt;
 				logPre.scrollTop = logPre.scrollHeight;
-				var lines = txt ? txt.split('\n').length : 0;
+				const lines = txt ? txt.split('\n').length : 0;
 				linePill.textContent = lines + ' 行';
 			}).catch(function() {
 				if (id !== logReqId) return;
@@ -62,7 +62,7 @@ return view.extend({
 		};
 		logSel.addEventListener('change', refreshLog);
 
-		var autoBtn = E('button', {
+		const autoBtn = E('button', {
 			'class': 'cbi-button cbi-button-neutral',
 			'click': function() {
 				self._autoRefresh = !self._autoRefresh;
@@ -71,7 +71,7 @@ return view.extend({
 			}
 		}, '开启 3s 自动跟踪');
 
-		var pollFn = function() {
+		const pollFn = function() {
 			if (!document.body.contains(logPre)) {
 				poll.remove(pollFn);
 				return Promise.resolve();
@@ -81,7 +81,7 @@ return view.extend({
 		};
 		poll.add(pollFn, 3);
 
-		var paneLog = E('div', { 'class': 'cw-card' }, [
+		const paneLog = E('div', { 'class': 'cw-card' }, [
 			E('div', { 'class': 'cw-toolbar' }, [
 				E('div', { 'class': 'cw-chips' }, [
 					logSel,
@@ -94,10 +94,10 @@ return view.extend({
 		]);
 
 		function editor(res, target, title, label, saved) {
-			var loaded = !!(res && res.ok === true && typeof res.content === 'string');
-			var text = E('textarea', { 'class': 'cw-code', 'spellcheck': 'false' });
+			const loaded = !!(res && res.ok === true && typeof res.content === 'string');
+			const text = E('textarea', { 'class': 'cw-code', 'spellcheck': 'false' });
 			if (loaded) text.value = res.content;
-			var save = E('button', {
+			const save = E('button', {
 				'class': 'cbi-button cbi-button-apply',
 				'click': function() {
 					if (!loaded) return;
@@ -117,18 +117,18 @@ return view.extend({
 			]);
 		}
 
-		var paneDog = editor(data[0], 'dogcom', _('Dr.COM 配置文件 (/etc/campusauth/dogcom.conf)'),
+		const paneDog = editor(data[0], 'dogcom', _('Dr.COM 配置文件 (/etc/campusauth/dogcom.conf)'),
 			_('保存 dogcom.conf'), _('dogcom.conf 已保存。'));
-		var paneWl = editor(data[1], 'weblogin', _('自定义网页登录脚本 (/etc/campusauth/weblogin-custom.sh)'),
+		const paneWl = editor(data[1], 'weblogin', _('自定义网页登录脚本 (/etc/campusauth/weblogin-custom.sh)'),
 			_('保存 weblogin-custom.sh'), _('weblogin-custom.sh 已保存并赋予执行权限。'));
 
-		var tabs = [
+		const tabs = [
 			{ id: 'log', label: '实时认证日志控制台', pane: paneLog },
 			{ id: 'dog', label: 'Dr.COM 配置 (dogcom.conf)', pane: paneDog },
 			{ id: 'wl',  label: 'WebLogin 自定义脚本', pane: paneWl }
 		];
-		var tBtns = {};
-		var switchTab = function(tid) {
+		const tBtns = {};
+		const switchTab = function(tid) {
 			tabs.forEach(function(t) {
 				t.pane.style.display = (t.id === tid) ? '' : 'none';
 				tBtns[t.id].className = 'cw-segbtn' + (t.id === tid ? ' active' : '');
@@ -143,7 +143,7 @@ return view.extend({
 				])
 			]),
 			E('div', { 'class': 'cw-segbar' }, tabs.map(function(t, idx) {
-				var b = E('button', {
+				const b = E('button', {
 					'type': 'button',
 					'class': 'cw-segbtn' + (idx === 0 ? ' active' : ''),
 					'click': function() { switchTab(t.id); }
