@@ -138,7 +138,7 @@ def inventory(root, tested):
                 p.name.endswith(tuple('.'+ext for ext in OUTPUT)) or
                 (p.name.startswith('bootloaders-') and p.name.endswith('.tar.gz')), 'undeclared asset')
         sha = digest(p)
-        require(p.stat().st_size and p.stat().st_mode & 0o777 == 0o644, 'empty or unsafe mode')
+        require(p.stat().st_size and p.stat().st_nlink == 1 and p.stat().st_mode & 0o7777 == 0o644, 'empty or unsafe mode')
         entry = dict(path=p.name, bytes=p.stat().st_size, sha256=sha, mode='0644',
                      kind=p.suffix[1:], qualification='tested' if sha in tested else 'untested')
         if p.name.endswith('.tar.gz'):
@@ -172,6 +172,49 @@ def manifest(root):
     (root/'release.json').write_bytes(encode(result))
 
 
+def ed25519(key, payload, signature, sign=False):
+    """Check the algorithm too. pkeyutl -rawin alone also accepts other keys."""
+    for path in [key, payload] + ([] if sign else [signature]):
+        require(path.is_file() and not path.is_symlink(), 'unsafe signature input')
+    options = [] if sign else ['-pubin']
+    spki = subprocess.check_output(['openssl', 'pkey', *options, '-in', key,
+                                    '-pubout', '-outform', 'DER'])
+    require(len(spki) == 44 and spki[:12] == bytes.fromhex('302a300506032b6570032100'),
+            'Ed25519 required')
+    subprocess.run(['openssl', 'pkeyutl', '-sign' if sign else '-verify', '-rawin',
+                    *options, '-inkey', key, '-in', payload,
+                    '-out' if sign else '-sigfile', signature], check=True)
+
+
+def preflight(root, trust):
+    """Offline check against independently provisioned device state. Never advance the floor."""
+    require(not root.is_symlink() and root.is_dir(), 'unsafe bundle')
+    policy = json.loads((trust/'device.json').read_bytes())
+    ed25519(trust/'image.pem', root/'release.json', root/'release.sig')
+    raw = (root/'release.json').read_bytes()
+    result = json.loads(raw)
+    require(raw == encode(result) and len(raw) <= 131072 and result['schema_version'] == 1,
+            'invalid manifest')
+    require(policy['clock_trusted'] is True and result['role'] == 'image', 'no trusted clock or role')
+    for key in ('role', 'channel', 'key_id', 'board', 'subtarget', 'arch', 'kernel', 'abi'):
+        require(isinstance(policy.get(key), str) and policy[key] and result[key] == policy[key],
+                'incompatible ' + key)
+    floor = policy['release_floor']
+    require(type(floor) is int and floor >= 0 and type(result['release_counter']) is int
+            and result['release_counter'] > floor, 'rollback')
+    require(policy['recovery_verified'] is True and result['recovery']['predecessor_required'] is True,
+            'unverified recovery')
+    verify(root)
+    require(result['build_lock_sha256'] == digest(root/'build-lock.json'), 'build lock mismatch')
+    required = sum(p.stat().st_size for p in root.iterdir())
+    usage = shutil.disk_usage(root.parent)
+    erase = policy.get('erase_block_bytes', 1)
+    require(type(erase) is int and 0 < erase <= usage.total, 'invalid erase size')
+    reserve = max(1048576, (usage.total + 9)//10)
+    reserve = ((reserve + erase - 1)//erase)*erase
+    require(usage.free - required >= reserve, 'insufficient reserve')
+
+
 def verify(root):
     result = json.loads((root/'release.json').read_bytes())
     require(result['issued_at'] <= time.time() < result['expires_at'], 'expired inventory')
@@ -181,4 +224,7 @@ def verify(root):
 
 if __name__ == '__main__':
     modes = {'prepare': prepare, 'lock': lock, 'stage': stage, 'manifest': manifest, 'verify': verify}
-    modes[sys.argv[1]](Path(sys.argv[2]).resolve(strict=True))
+    if sys.argv[1] == 'preflight':
+        preflight(Path(sys.argv[2]), Path(sys.argv[3]))
+    else:
+        modes[sys.argv[1]](Path(sys.argv[2]).resolve(strict=True))

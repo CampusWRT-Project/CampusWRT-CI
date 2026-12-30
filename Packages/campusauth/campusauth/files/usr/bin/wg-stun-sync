@@ -93,16 +93,20 @@ stale() {
 }
 stale || { [ "$?" = 1 ] && exit 0; exit 1; }
 cur="$(peer_value endpoints)" || exit 1
-[ "$(uci -q get campusmwan.main.enabled)" != 1 ] || exit 1
+route_mode=single
+if [ "$(uci -q get campusmwan.main.enabled)" = 1 ]; then
+	[ "$(uci -q get wg_stun.main.allow_mwan_local_out)" = 1 ] || exit 1
+	route_mode=mwan
+fi
 [ "$(uci -q get campusguard.main.mode)" != dual_split ] || exit 1
 case "$host" in
-	*:*) ;;
+	*:*) [ "$route_mode" = single ] || exit 1 ;;
 	*)
 		# An explicit delegated device authorizes initial repair. Subsequent
 		# changes additionally accept the exact tuple recorded by this writer.
 		. /lib/campusauth/common.sh
 		ca_init_runtime || exit 1
-		ucode /lib/campusauth/wg-route.uc "$host" "$IFACE" "$(uci -q get wg_stun.main.route_device)" || exit 1 ;;
+		ucode /lib/campusauth/wg-route.uc "$host" "$IFACE" "$(uci -q get wg_stun.main.route_device)" "$route_mode" || exit 1 ;;
 esac
 [ "$cur" = "$(peer_value endpoints)" ] && stale || exit 1
 wg set "$IFACE" peer "$PUB" endpoint "$NEW_EP" persistent-keepalive "$KEEPALIVE" || exit 1

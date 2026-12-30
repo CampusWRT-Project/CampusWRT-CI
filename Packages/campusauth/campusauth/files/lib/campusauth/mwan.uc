@@ -2,6 +2,8 @@
 import { readfile, stat, lstat } from 'fs';
 const dir='/tmp/campus-mwan/';
 function read(path,limit) {
+	let st=lstat(path);
+	if (st?.type!='file' || st.uid!==0 || (st.mode & 0022)) return null;
 	let s=readfile(path,limit+1);
 	if (!s || length(s)>limit) return null;
 	try { return json(s); } catch(e) { return null; }
@@ -94,5 +96,30 @@ export function projection(lines,request) {
 		rows[w.name]=w;
 	}
 	for (let l in lines) if (rows[l.iface]?.dev!==l.dev) return invalid;
-	return {state:'verified',rows};
+	return {state:'verified',rows,stats:s,receipt:r,now};
+}
+
+// Endpoint repair is stricter than status display. Require a live receipt,
+// generation-fenced path and a unique slot, table and interface.
+export function local_out() {
+	let v=projection([]), s=v.stats, r=v.receipt, p=s?.local_out;
+	let lease=read('/tmp/campuswrt/owner-lease.json',65536);
+	if (v.state!='verified' || s.degraded!==false || s.omitted!==0 || !positive(s.seq) ||
+	    length(s.wans)>24 || v.now-r.verified_ms>=10000 || v.now-r.monotonic_ms>=10000 ||
+	    lease?.schema_version!==1 || lease.boot_id!==boot() || lease.phase!=='active' ||
+	    lease.owner!=='mwan' || lease.owner_generation!==s.owner_generation ||
+	    lease.writer_instance_id!==s.instance_id || type(lease.slots)!='array' ||
+	    type(p?.slot)!='int' || p.slot<0 || p.slot>=24 || p.table!==1000+p.slot ||
+	    !positive(p.ifindex) || !positive(p.path_epoch) || !exists(p,'gateway')) return null;
+	for (let addr in [p.source,p.gateway ?? p.source])
+		if (type(addr)!='string' || length(iptoarr(addr))!=4 || arrtoip(iptoarr(addr))!==addr) return null;
+	let matches=filter(s.wans,w=>w.slot===p.slot || w.table_id===p.table || w.ifindex===p.ifindex);
+	let w=matches[0];
+	if (length(matches)!=1 || w.slot!==p.slot || w.table_id!==p.table ||
+	    w.ifindex!==p.ifindex || w.source!==p.source || w.path_epoch!==p.path_epoch ||
+	    w.route_ready!==true || w.up!==true || w.accept_new!==true || w.enabled===false ||
+	    !match(w.dev || '',/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/)) return null;
+	if (length(filter(lease.slots,x=>x.slot===p.slot && x.table===p.table &&
+	    x.ifindex===p.ifindex && x.path_epoch===p.path_epoch && x.line_id===w.line_id))!==1) return null;
+	return {...p,dev:w.dev};
 }

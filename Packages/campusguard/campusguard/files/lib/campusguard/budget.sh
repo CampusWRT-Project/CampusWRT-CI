@@ -106,7 +106,7 @@ cg_prepare_queues() {
 	read -r cg_idx < "/sys/class/net/$cg_lan/ifindex" || return 1
 	identity="$(ucode /lib/campusguard/budget.uc "$tier" "$reserve" "$mode" "$pc_q_start" "$mb_q_start" \
 		"$uarf_queues" "$dual_q_cnt" "$maxlen" "$session_limit" "$shard_cap" "$rcvbuf" \
-		"$ecn_policy" "$cg_idx" "$qos_enabled" "${1:-start}")" || return 1
+		"$ecn_policy" "$cg_idx" "$qos_enabled" "${1:-start}" "${flow_offload_mode:-strict}")" || return 1
 	read -r operation_id generation standalone <<END
 $identity
 END

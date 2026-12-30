@@ -1,0 +1,89 @@
+#!/usr/bin/ucode
+// SPDX-License-Identifier: MIT
+// Preflight only. Flash, boot confirmation, protected floor advancement and
+// A/B power-cut recovery require a separately qualified physical board.
+import * as fs from 'fs';
+import { check, nonce, record, capture } from '/lib/campusguard/runtime.uc';
+import { trust, provisioned, safe_path, signed_document, trusted_time } from '/lib/campusguard/trust.uc';
+
+const src=safe_path(ARGV[0]), parent=safe_path(ARGV[1]);
+const tmp=parent+'/.incoming-'+nonce(), ready=parent+'/verified';
+const policy=record(provisioned(trust+'/device.json'),4096);
+const dest=fs.lstat(parent);
+check(fs.lstat(src)?.type=='directory' && dest?.type=='directory' &&
+	dest.uid===0 && !(dest.mode & 0022) && src!=parent,'unsafe_directory');
+let lock=fs.open((getenv('CAMPUSWRT_LOCK_DIR') || '/var/lock')+'/campuswrt-upgrade.lock','a',0600);
+check(lock?.lock('xn') && !fs.lstat(ready),'busy');
+
+function member(name,max,mode) {
+	let path=src+'/'+name, st=fs.lstat(path);
+	check(st?.type=='file' && st.nlink===1 && st.size>0 && st.size<=max &&
+		(mode==null || st.mode===mode),'unsafe_member');
+	// No archive extraction. Verify only the private bytes that will be staged.
+	let input=fs.open(path,'r'), output=fs.open(tmp+'/'+name,'wx',0600);
+	check(input && output,'open_failed');
+	let n=0;
+	while (n<st.size) {
+		let buf=input.read(min(65536,st.size-n));
+		check(buf && output.write(buf)==length(buf),'copy_failed');
+		n+=length(buf);
+	}
+	check(!input.read(1) && input.close() && output.close(),'copy_changed');
+	return n;
+}
+function storage() {
+	let lines=split(trim(capture('df -Pk '+parent,4096)),'\n');
+	let fields=split(lines[1] || '',/\s+/);
+	check(length(lines)==2 && match(fields[1] || '',/^[1-9][0-9]*$/) && match(fields[3] || '',/^[0-9]+$/),'unknown_storage');
+	return {total:int(fields[1])*1024,free:int(fields[3])*1024};
+}
+check(fs.mkdir(tmp,0700),'cannot_stage');
+try {
+	member('release.json',131072);
+	member('release.sig',64);
+	let doc=signed_document(tmp+'/release.json',tmp+'/release.sig',trust+'/image.pem');
+	check(doc.schema_version===1 && doc.role==='image','wrong_role');
+	for (let k in ['key_id','channel','role','board','subtarget','arch','kernel','abi'])
+		check(type(policy?.[k])=='string' && length(policy[k]) && policy[k]===doc[k],'incompatible_'+k);
+	let now=trusted_time();
+	check(type(doc.issued_at)=='int' && type(doc.expires_at)=='int' && doc.issued_at<=now &&
+		now<doc.expires_at,'expired');
+	check(type(policy.release_floor)=='int' && policy.release_floor>=0 &&
+		type(doc.release_counter)=='int' && doc.release_counter>policy.release_floor,'rollback');
+	check(policy.clock_trusted===true && policy.recovery_verified===true && doc.recovery?.predecessor_required===true,'unverified_recovery');
+	check(type(doc.files)=='array' && length(doc.files)>0 && length(doc.files)<=512,'invalid_inventory');
+	let seen={'release.json':true,'release.sig':true}, total=0, disk=storage();
+	let erase=policy.erase_block_bytes ?? 1;
+	check(type(erase)=='int' && erase>0 && erase<=disk.total,'invalid_erase_size');
+	let reserve=max(1048576,int((disk.total+9)/10));
+	reserve=int((reserve+erase-1)/erase)*erase;
+	for (let row in doc.files) {
+		let name=row.path;
+		check(type(name)=='string' && match(name,/^[A-Za-z0-9][A-Za-z0-9_+.-]{0,230}$/) &&
+			!exists(seen,name) && row.mode==='0644' && type(row.bytes)=='int' && row.bytes>0 &&
+			row.bytes<=disk.free-reserve-total && type(row.sha256)=='string' &&
+			match(row.sha256,/^[a-f0-9]{64}$/),'bad_inventory_or_space');
+		if (name=='build-lock.json') check(row.sha256===doc.build_lock_sha256,'wrong_build_lock');
+		seen[name]=true;
+		total+=row.bytes;
+	}
+	function complete() {
+		let files=fs.lsdir(src);
+		check(seen['build-lock.json'] && type(files)=='array' && length(files)==length(keys(seen)) &&
+			!length(filter(files,k=>!exists(seen,k))),'unexpected_members');
+	}
+	complete();
+	for (let row in doc.files) {
+		let file=tmp+'/'+row.path;
+		check(member(row.path,row.bytes,0644)==row.bytes && fs.chmod(file,0644) &&
+			substr(capture('sha256sum '+file,1024),0,64)===row.sha256,'member_mismatch');
+	}
+	complete();
+	check(storage().free>=reserve && !fs.lstat(ready) && fs.rename(tmp,ready),'staging_failed');
+	print(sprintf('%J\n',{state:'verified_staging',release_counter:doc.release_counter,
+		path:ready,flash:'physical_board_required'}));
+} catch(e) {
+	for (let name in (fs.lsdir(tmp) || [])) fs.unlink(tmp+'/'+name);
+	fs.rmdir(tmp);
+	die(e.message);
+}

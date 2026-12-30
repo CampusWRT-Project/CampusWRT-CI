@@ -13,7 +13,7 @@ CG_DHCP_DB="/tmp/campusguard/dhcp_clients.tsv"
 . /lib/campusguard/budget.sh
 
 cg_enforce_flow_offload_safety() {
-	# No certified backend can revoke scoped entries in Track A.
+	# Guard alone manages admission. Suppress every competing fw4 add.
 	local cur_sw cur_hw changed=0
 	local saved=/tmp/campusguard/firewall.owned
 	umask 077
@@ -58,6 +58,8 @@ cg_restore_firewall() {
 cg_clear_nft_rules() (
 	exec 8>"${CAMPUSWRT_LOCK_DIR:-/var/lock}/campusguard-nft.lock"
 	flock -w 2 8 || exit 1
+	ucode /lib/campusguard/ready.uc withdraw-locked || exit 1
+	ucode /lib/campusguard/media_mirror.uc revoke - locked || exit 1
 	if nft list table inet campusguard >/dev/null 2>&1; then
 		nft delete table inet campusguard || exit 1
 	fi
@@ -73,6 +75,7 @@ cg_apply_nft_rules() (
 	umask 077
 	exec 8>"${CAMPUSWRT_LOCK_DIR:-/var/lock}/campusguard-nft.lock"
 	flock -w 2 8 || exit 1
+	ucode /lib/campusguard/ready.uc withdraw-locked || exit 1
 	local mode="$1"
 	local ttl_enabled="$2"
 	local ttl_value="$3"
@@ -185,6 +188,17 @@ cg_apply_nft_rules() (
 	fi
 	local eff_dual="0"
 	if [ "$mode" = "dual_split" ] && [ "$mwan_active" != "1" ]; then
+		local writer
+		writer="$(ucode -e '
+			import { readfile } from "fs";
+			let l=json(readfile("/tmp/campuswrt/owner-lease.json",65537));
+			let granted=l.phase==="active" || (l.phase==="activating" &&
+			    getenv("CG_ROUTE_TOKEN")===l.operation_id);
+			if (l.schema_version!==1 || !granted || l.owner!=="guard" ||
+			    l.boot_id!==trim(readfile("/proc/sys/kernel/random/boot_id")) ||
+			    !match(l.writer_instance_id || "",/^[a-f0-9]{32}$/)) exit(1);
+			print(l.writer_instance_id);
+		')" || return 1
 		eff_dual="1"
 	fi
 
@@ -348,8 +362,8 @@ cg_apply_nft_rules() (
 	}
 	local cur_game_ips="" cur_live_ips="" cur_pc_only_ips="" cur_mb_only_ips="" cur_drop_udp_ips=""
 
-	# No certified withdrawal mechanism yet. All protocols and service
-	# exceptions share the same conservative CPU decision.
+	# The separate post-firewall admission chain is created only after
+	# a qualified scoped grant. No service exception can bypass it.
 	_cg_emit_nft_ruleset() {
 		local with_dyn="${1:-0}"
 		# A failed replacement rolls back the whole batch, retaining the live table.
@@ -433,27 +447,31 @@ cg_apply_nft_rules() (
 				echo "        iifname ${lan_in_expr} meta iiftype ether ip6 daddr != { fe80::/10, ff02::/16 } ether saddr @banned_macs drop"
 			fi
 			if [ "$eff_dual" = "1" ]; then
+				echo "        jump route_owner"
+				echo "    }"
+				echo "    chain route_owner {"
+				echo "        counter comment \"writer_$writer\""
 				echo "        iifname != ${lan_in_expr} return"
 				echo "        ip daddr { 0.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return"
 				[ -n "$lan_net" ] && echo "        ip daddr $lan_net return"
 				[ -n "$lan_ip" ] && echo "        ip daddr $lan_ip return"
-				[ -n "$manual_pc_elems" ] && echo "        ct mark & 0xf0000000 == 0 ip saddr @manual_pc_ips ct mark set ct mark & 0x0fffffff | 0x10000000"
-				[ -n "$manual_mb_elems" ] && echo "        ct mark & 0xf0000000 == 0 ip saddr @manual_mb_ips ct mark set ct mark & 0x0fffffff | 0x20000000"
+				[ -n "$manual_pc_elems" ] && echo "        ct mark & 0xfc000000 == 0 ip saddr @manual_pc_ips ct mark set ct mark & 0x03ffffff | 0x10000000"
+				[ -n "$manual_mb_elems" ] && echo "        ct mark & 0xfc000000 == 0 ip saddr @manual_mb_ips ct mark set ct mark & 0x03ffffff | 0x20000000"
 				if [ "$dpi_split" = "1" ]; then
-					echo "        ct mark & 0xf0000000 == 0 ip daddr @pc_only_ips ct mark set ct mark & 0x0fffffff | 0x10000000"
-					echo "        ct mark & 0xf0000000 == 0 ip daddr @mobile_only_ips ct mark set ct mark & 0x0fffffff | 0x20000000"
+					echo "        ct mark & 0xfc000000 == 0 ip daddr @pc_only_ips ct mark set ct mark & 0x03ffffff | 0x10000000"
+					echo "        ct mark & 0xfc000000 == 0 ip daddr @mobile_only_ips ct mark set ct mark & 0x03ffffff | 0x20000000"
 				fi
 				if [ "$dhcp_classify" = "1" ]; then
-					echo "        ct mark & 0xf0000000 == 0 ip saddr @dhcp_pc_ips ct mark set ct mark & 0x0fffffff | 0x10000000"
-					echo "        ct mark & 0xf0000000 == 0 ip saddr @dhcp_mb_ips ct mark set ct mark & 0x0fffffff | 0x20000000"
+					echo "        ct mark & 0xfc000000 == 0 ip saddr @dhcp_pc_ips ct mark set ct mark & 0x03ffffff | 0x10000000"
+					echo "        ct mark & 0xfc000000 == 0 ip saddr @dhcp_mb_ips ct mark set ct mark & 0x03ffffff | 0x20000000"
 				fi
-				echo "        ct mark & 0xf0000000 == 0 ip ttl <= $pc_ttl_thresh ct mark set ct mark & 0x0fffffff | 0x20000000"
-				echo "        ct mark & 0xf0000000 == 0 ip ttl > $pc_ttl_thresh ct mark set ct mark & 0x0fffffff | 0x10000000"
+				echo "        ct mark & 0xfc000000 == 0 ip ttl <= $pc_ttl_thresh ct mark set ct mark & 0x03ffffff | 0x20000000"
+				echo "        ct mark & 0xfc000000 == 0 ip ttl > $pc_ttl_thresh ct mark set ct mark & 0x03ffffff | 0x10000000"
 				if [ "$ipv6_guard" = "0" ]; then
-					echo "        ct mark & 0xf0000000 == 0 ip6 daddr != { ::1/128, fc00::/7, fe80::/10, ff00::/8 } ip6 hoplimit <= $pc_ttl_thresh ct mark set ct mark & 0x0fffffff | 0x20000000"
-					echo "        ct mark & 0xf0000000 == 0 ip6 daddr != { ::1/128, fc00::/7, fe80::/10, ff00::/8 } ip6 hoplimit > $pc_ttl_thresh ct mark set ct mark & 0x0fffffff | 0x10000000"
+					echo "        ct mark & 0xfc000000 == 0 ip6 daddr != { ::1/128, fc00::/7, fe80::/10, ff00::/8 } ip6 hoplimit <= $pc_ttl_thresh ct mark set ct mark & 0x03ffffff | 0x20000000"
+					echo "        ct mark & 0xfc000000 == 0 ip6 daddr != { ::1/128, fc00::/7, fe80::/10, ff00::/8 } ip6 hoplimit > $pc_ttl_thresh ct mark set ct mark & 0x03ffffff | 0x10000000"
 				fi
-				echo "        meta mark set meta mark & 0x0fffffff | ct mark & 0xf0000000"
+				echo "        ct mark & 0xfc000000 { 0x10000000, 0x20000000 } meta mark set meta mark & 0x03ffffff | ct mark & 0xfc000000"
 			fi
 			echo "    }"
 		fi
@@ -696,6 +714,10 @@ cg_apply_nft_rules() (
 	nft -c -f "$CG_NFT_FILE" && nft -f "$CG_NFT_FILE" &&
 		nft list chain inet campusguard forward_guard >/dev/null &&
 		mv -f "$spec_tmp" "$CG_NFT_SPEC" || return 1
+	local media_action=revoke
+	[ "$dpi_split:$qos_global_active:$pppoe_srv_en" != 1:1:0 ] || media_action=refresh
+	ucode /lib/campusguard/media_mirror.uc "$media_action" "$lan_dev" locked ||
+		logger -t campusguard "Media evidence unavailable, lease will expire"
 	if [ "$dispatch_ready" = 1 ] && [ "$uarf_active" = 1 ]; then
 		ucode /lib/campusguard/ready.uc "$operation_id" "$generation" locked || return 1
 	fi

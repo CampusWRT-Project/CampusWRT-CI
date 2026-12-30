@@ -9,7 +9,10 @@ if (saved && (saved.type!='file' || saved.uid!=0 || saved.mode!=0600 || saved.si
 	die('unsafe journal\n');
 const prior = saved ? json(fs.readfile(path, 65537)) :
 	{schema_version:1, boot_id:boot, owner_generation:0, exact_rules:[], exact_routes:[], native:[]};
-const generation = prior.owner_generation + 1;
+const lease=json(fs.readfile('/tmp/campuswrt/owner-lease.json',65537) || '{}');
+if (lease.boot_id!==boot || lease.owner!=='guard' ||
+    (lease.phase!=='active' && lease.phase!=='activating')) die('missing_guard_lease');
+const generation = lease.owner_generation;
 function check(ok) { if (!ok) die('route conflict or unverifiable state\n'); }
 function dump(cmd) {
 	let p = fs.popen('ip -j -N -4 ' + cmd);
@@ -101,7 +104,7 @@ if (ARGV[0] == 'refresh') {
 		let t=ARGV[1+i], dev=ARGV[4+i*3], addr=ARGV[5+i*3], gw=ARGV[6+i*3];
 		check(int(t)>=256 && (int(t)<1000 || int(t)>1023));
 		for (let r in routes) if (r.table==t) check(length(matches(old,r))==1);
-		for (let r in rules) if (r.table==t || r.priority==100+i || r.priority==110+i ||
+		for (let r in rules) if (r.table==t || ((r.priority==100+i || r.priority==110+i) && !r.fwmark && r.src=='all') ||
 		    (r.fwmark && !((hex(r.fwmark)^((i+1)<<28)) & (r.fwmask ? hex(r.fwmask) : 0xffffffff) & 0xf0000000)))
 			check(length(matches(old,r))==1);
 		if (dev) devindex(dev);

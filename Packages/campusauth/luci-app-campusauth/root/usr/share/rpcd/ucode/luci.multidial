@@ -4,7 +4,7 @@
 
 'use strict';
 
-import { popen } from 'fs';
+import { popen, open } from 'fs';
 import { cursor } from 'uci';
 
 import { line_limit } from '/lib/campusauth/mwan.uc';
@@ -87,7 +87,7 @@ const methods = {
 					if (type(row)!='object') return {ok:false,code:'invalid_row'};
 					for (let k,v in row) {
 						if (k=='enabled' && (type(v)=='bool' || v===0 || v===1)) continue;
-						let bound={username:64,password:128,remark:64,parent_iface:32}[k];
+						let bound={line_id:60,username:64,password:128,remark:64,parent_iface:32}[k];
 						if (!bound || type(v)!='string' || length(v)>bound || match(v,/[[:cntrl:]]/))
 							return {ok:false,code:'invalid_row'};
 					}
@@ -115,8 +115,12 @@ const methods = {
 			let wl_srun_ac_id = trim('' + (args.wl_srun_ac_id ?? '1'));
 			if (!match(wl_srun_ac_id, /^\d{1,6}$/)) wl_srun_ac_id = '1';
 
-			const u = cursor();
+			const dir=getenv('CAMPUSWRT_LOCK_DIR') || '/var/lock';
+			let owner=open(dir+'/campuswrt-owner.lock','a',0600), md=open(dir+'/multidial.lock','a',0600);
+			if (!owner?.lock('xn') || !md?.lock('xn')) return {ok:false,code:'busy'};
+			const u = cursor(), old=[], used={};
 			u.load('multidial');
+			u.foreach('multidial','account',s=>{ push(old,s); });
 			u.set('multidial', 'main', 'global');
 			u.set('multidial', 'main', 'enabled', enabled);
 			u.set('multidial', 'main', 'auth_proto', auth_proto);
@@ -149,11 +153,19 @@ const methods = {
 					if (length(usr) > 64 || length(pwd) > 128)
 						return { ok: false, error: `Invalid account length at ${sid}` };
 					if (usr != '') {
-						let final_pwd = pwd;
-						if (pwd == '********') {
-							final_pwd = u.get('multidial', sid, 'password') || '';
-						}
+						// Resolve against the original snapshot before overwriting any
+						// row. A masked password must follow the same account.
+						let matches=filter(old,s=>s.username===usr && s.mode===m &&
+							(!row.line_id || row.line_id===s.line_id));
+						let prior=length(matches)==1?matches[0]:filter(matches,s=>s['.name']===sid)[0];
+						if ((row.line_id && !prior) || (pwd=='********' && !prior))
+							return {ok:false,code:'ambiguous_account'};
+						if (prior?.line_id && used[prior.line_id]) return {ok:false,code:'duplicate_line_id'};
+						let final_pwd=pwd=='********'?prior.password:pwd;
+						if (prior?.line_id) used[prior.line_id]=true;
 						u.set('multidial', sid, 'account');
+						if (prior?.line_id) u.set('multidial',sid,'line_id',prior.line_id);
+						else u.delete('multidial',sid,'line_id');
 						u.set('multidial', sid, 'mode', m);
 						u.set('multidial', sid, 'idx', `${i}`);
 						u.set('multidial', sid, 'enabled', row_en);
@@ -191,6 +203,8 @@ const methods = {
 			if (!u.commit('multidial') || system(['chmod', '600', '/etc/config/multidial']) != 0)
 				return { ok: false, error: 'Cannot save multidial configuration' };
 
+			md.close();
+			owner.close();
 			const result = run_ctl_json('apply');
 			result.saved = true;
 			return result;

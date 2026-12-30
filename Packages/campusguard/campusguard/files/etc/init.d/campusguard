@@ -136,7 +136,7 @@ service_started() {
 cg_start() {
 	umask 077
 	cg_init_runtime || return 1
-	rm -f /tmp/campusguard/ebpf_verify.token /tmp/campusguard/admission.json
+	rm -f /tmp/campusguard/ebpf_verify.token
 	config_load campusguard || return 1
 
 	local enabled mode
@@ -218,6 +218,14 @@ cg_start() {
 	config_get_bool dhcp_classify dual dhcp_classify 1
 
 	local pc_q_spec mb_q_spec dual_q_cnt
+	local route_owner=none route_token
+	[ "$mode" != dual_split ] || route_owner=guard
+	[ "$(uci -q get campusmwan.main.enabled)" != 1 ] || route_owner=mwan
+	network_get_device CAMPUSWRT_MANAGEMENT_DEV lan || return 1
+	export CAMPUSWRT_MANAGEMENT_DEV
+	route_token="$(/lib/campusguard/owner.sh "$route_owner")" || return 1
+	CG_ROUTE_TOKEN="$route_token"
+	export CG_ROUTE_TOKEN
 	cg_prepare_queues || return 1
 	if [ "$qos_enabled:$standalone" = 1:1 ]; then
 		# QoS may have started earlier on this boot. Join the new request.
@@ -293,6 +301,11 @@ cg_start() {
 		"$dhcp_classify" "$per_packet_l3" "$desync_inject" "$uarf_active" "$dpi_split" "$icmp_drop_low_ttl" "$desync_reorder" \
 		"$flow_offload_mode" "$flow_offload_min_bytes" "$dns_block_httpdns" "$ipv6_nat66" "$block_stun" "$nfq_fail_open" "$ipid_enabled" "$syn_nfq" || return 1
 
+	if [ "$route_owner" = guard ] && [ -n "$route_token" ]; then
+		ucode /lib/campusguard/owner_lease.uc confirm-guard "$route_token" || return 1
+		unset CG_ROUTE_TOKEN
+	fi
+
 	# 5. DNS telemetry blocklist, AAAA/HTTPS filter, NTP server, campus DHCP DNS passthrough & nftset DPI split
 	cg_apply_dns_rules "$mode" "$dns_telemetry_block" "$dns_filter_aaaa" "$ntp_hijack" "$dpi_split" "$dns_campus_passthrough" "$wan_pc_iface" "$dns_upstream_mode" "$dns_block_httpdns" "$block_pcdn" "$ipv6_guard" "$ipv6_nat66" || return 1
 
@@ -324,6 +337,10 @@ cg_start() {
 				"$desync_reorder" "$desync_inject" "$desync_inject_ttl" "$desync_ports" \
 				"/tmp/campusguard/uarf_stats.json" || return 1
 		fi
+	else
+		rm -f /tmp/campusguard/uarf_stats.json /tmp/campusguard/uarf_stats_pc.json /tmp/campusguard/uarf_stats_mb.json
+	fi
+	if [ "$uarf_active" = 1 ] || [ "$dpi_split:$qos_enabled" = 1:1 ] || [ "$route_owner" = mwan ]; then
 		# Post-spawn eBPF TCX reconciler: procd starts uarf-core after start_service() returns;
 		# verify actual TCX attachment before relaxing per_packet_l3=0 (fail-closed if attachment fails).
 		local rec_tok
@@ -335,51 +352,65 @@ cg_start() {
 				[ "$(cat /tmp/campusguard/ebpf_verify.token 2>/dev/null)" = "$rec_tok" ] &&
 					[ "$(uci -q get campusguard.main.enabled)" = 1 ]
 			}
-			for retry in 1 2 3 4 5 6 7 8; do
+			if [ "$uarf_active" = 1 ]; then
+				for retry in 1 2 3 4 5 6 7 8; do
+					current || exit 0
+					cg_dispatch_ready && break
+					[ "$?" != 3 ] || {
+						if current; then cg_stop_pair; fi
+						exit 1
+					}
+					sleep 1
+				done
 				current || exit 0
-				cg_dispatch_ready && break
-				[ "$?" != 3 ] || {
-					if current; then cg_stop_pair; fi
+				if ! cg_dispatch_ready; then
+					[ "$mode" != dual_split ] || cg_stop_pair
+					logger -t campusguard "Queue readiness unverified"
+					exit 1
+				fi
+				local target_l3="$ipid_enabled" target_syn=0
+				if [ "$tcpts_strip" = "1" ] || [ "$tcpwin_norm" = "1" ]; then
+					target_syn=1
+				fi
+				if cg_uarf_ebpf_attached "$lan_dev" "$mode"; then
+					target_l3=0
+					target_syn=0
+				fi
+				CG_REQUIRE_DISPATCH=1 cg_apply_nft_rules \
+					"$mode" "$ttl_enabled" "$ttl_value" "$tracert" "$dscp_zero" "$icmp_filter" \
+					"$dns_hijack" "$dns_block_tcp53" "$ntp_hijack" "$block_quic" "$ipv6_guard" \
+					"$wan_pc_iface" "$wan_mb_iface" "$pc_ttl_thresh" "$ua_enabled" "$pc_q_spec" "$mb_q_spec" \
+					"$dhcp_classify" "$target_l3" "$desync_inject" "$uarf_active" "$dpi_split" "$icmp_drop_low_ttl" "$desync_reorder" \
+					"$flow_offload_mode" "$flow_offload_min_bytes" "$dns_block_httpdns" "$ipv6_nat66" "$block_stun" "$nfq_fail_open" "$ipid_enabled" "$target_syn" || {
+					if current && [ "$mode" = dual_split ]; then cg_stop_pair; fi
 					exit 1
 				}
-				sleep 1
-			done
-			current || exit 0
-			if ! cg_dispatch_ready; then
-				[ "$mode" != dual_split ] || cg_stop_pair
-				logger -t campusguard "Queue readiness unverified"
-				exit 1
 			fi
-			local target_l3="$ipid_enabled" target_syn=0
-			if [ "$tcpts_strip" = "1" ] || [ "$tcpwin_norm" = "1" ]; then
-				target_syn=1
-			fi
-			if cg_uarf_ebpf_attached "$lan_dev" "$mode"; then
-				target_l3=0
-				target_syn=0
-			fi
-			CG_REQUIRE_DISPATCH=1 cg_apply_nft_rules \
-				"$mode" "$ttl_enabled" "$ttl_value" "$tracert" "$dscp_zero" "$icmp_filter" \
-				"$dns_hijack" "$dns_block_tcp53" "$ntp_hijack" "$block_quic" "$ipv6_guard" \
-				"$wan_pc_iface" "$wan_mb_iface" "$pc_ttl_thresh" "$ua_enabled" "$pc_q_spec" "$mb_q_spec" \
-				"$dhcp_classify" "$target_l3" "$desync_inject" "$uarf_active" "$dpi_split" "$icmp_drop_low_ttl" "$desync_reorder" \
-				"$flow_offload_mode" "$flow_offload_min_bytes" "$dns_block_httpdns" "$ipv6_nat66" "$block_stun" "$nfq_fail_open" "$ipid_enabled" "$target_syn" || {
-				if current && [ "$mode" = dual_split ]; then cg_stop_pair; fi
-				exit 1
-			}
 			# Renew only from fresh kernel, worker and companion evidence.
 			while current; do
-				ucode /lib/campusguard/ready.uc "$operation_id" "$generation" refresh
-				rc=$?
+				rc=0
+				if [ "$uarf_active" = 1 ]; then
+					ucode /lib/campusguard/ready.uc "$operation_id" "$generation" refresh || rc=$?
+				fi
 				if [ "$rc" != 0 ] && [ "$rc" != 2 ] && [ "$mode" = dual_split ] && current; then
 					cg_stop_pair
 					exit 1
 				fi
-				sleep 3
+				if [ "$route_owner" = mwan ] && [ -n "$route_token" ]; then
+					/lib/campusguard/owner.sh confirm "$route_token" && route_token=""
+				fi
+				if [ "$dpi_split:$qos_enabled" = 1:1 ]; then
+					chain="$(nft list chain inet campusguard forward_guard)" || { sleep 2; continue; }
+					if [ "$(uci -q get campusauth.pppoe_srv.enabled)" != 1 ] &&
+					   printf '%s\n' "$chain" | grep -q cg_live_cdn; then
+						ucode /lib/campusguard/media_mirror.uc refresh "$lan_dev"
+					else
+						ucode /lib/campusguard/media_mirror.uc revoke "$lan_dev"
+					fi
+				fi
+				sleep 2
 			done
 		) </dev/null >/dev/null 2>&1 &
-	else
-		rm -f /tmp/campusguard/uarf_stats.json /tmp/campusguard/uarf_stats_pc.json /tmp/campusguard/uarf_stats_mb.json
 	fi
 
 	# 7. Optional Web Portal Keepalive Daemon
@@ -397,7 +428,7 @@ cg_start() {
 
 stop_service() {
 	cg_init_runtime || return 1
-	rm -f /tmp/campusguard/ebpf_verify.token /tmp/campusguard/admission.json
+	rm -f /tmp/campusguard/ebpf_verify.token
 	config_load campusguard || return 1
 	local enabled pc_table mb_table wan_pc_iface wan_mb_iface
 	config_get_bool enabled main enabled 0
@@ -407,6 +438,9 @@ stop_service() {
 	config_get wan_mb_iface dual wan_mb_iface "wan_mb"
 
 	local stop_rc=0
+	if [ "$enabled" != 1 ]; then
+		/lib/campusguard/owner.sh release-guard || return 1
+	fi
 	cg_clear_nft_rules || stop_rc=1
 	cg_clear_policy_routes "$pc_table" "$mb_table" || stop_rc=1
 	[ "$stop_rc" != 0 ] || cg_teardown_managed_dual_wan "$wan_mb_iface" || stop_rc=1

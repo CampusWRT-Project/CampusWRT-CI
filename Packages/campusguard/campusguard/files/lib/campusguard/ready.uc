@@ -2,6 +2,8 @@
 import * as fs from 'fs';
 import { record, queues_ready, identity, qos_evidence, nft_ready, admission, publish } from './evidence.uc';
 
+import { reconcile, withdraw } from './admission.uc';
+if (ARGV[0]=='withdraw-locked') exit(withdraw()?0:1);
 let action=ARGV[2], lock;
 if (action=='refresh') {
 	lock=fs.open((getenv('CAMPUSWRT_LOCK_DIR') || '/var/lock')+'/campusguard-nft.lock','a',0600);
@@ -19,7 +21,9 @@ if (action=='requirements') {
 let ready=queues_ready(b,ARGV[0],int(ARGV[1]));
 if (action=='refresh' || action=='locked') {
 	let q=b.qos?qos_evidence(b):null;
-	publish('/tmp/campusguard/admission.json',admission(b,q,ready && nft_ready(b)),32768);
+	let verified=ready && nft_ready(b);
+	let a=reconcile(admission(b,q,verified),b,q,verified);
+	publish('/tmp/campusguard/admission.json',a,32768);
 }
 // A terminal failure is different from a peer that has yet to bind.
 if (!ready && b.mode=='dual_split') for (let role in ['pc','mb']) {

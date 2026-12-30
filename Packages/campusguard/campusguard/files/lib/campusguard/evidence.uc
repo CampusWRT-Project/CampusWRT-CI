@@ -164,6 +164,9 @@ export function qos_evidence(b) {
 		for (let row in set) if (type(row)!='array' || length(row)!=2 ||
 		    row[0]!==4 || type(row[1])!='string' || length(iptoarr(row[1]))!=4) return null;
 	}
+	let subjects=0;
+	for (let set in q.client_sets) subjects+=length(set);
+	if (subjects>256) return null;
 	let scopes={};
 	for (let s in q.scopes) {
 		let key=s?.family+'_'+s?.direction;
@@ -210,6 +213,21 @@ export function nft_ready(b) {
 	let chain=p.read(65537);
 	if (p.close()!==0 || !chain || length(chain)>65536 ||
 	    index(chain,'comment "cg_'+b.operation_id+'_'+b.desired_generation+'"')<0) return false;
-	return system('nft list ruleset >/dev/null')==0 &&
-		system("nft list ruleset | grep -Eq 'flow (add|offload) @'")==1;
+	let dump=fs.popen('nft -j list ruleset');
+	if (!dump) return false;
+	let raw=dump.read(262145);
+	if (dump.close()!==0 || !raw || length(raw)>262144) return false;
+	let doc;
+	try { doc=json(raw); } catch(e) { return false; }
+	if (type(doc.nftables)!='array') return false;
+	let owned=false;
+	for (let entry in doc.nftables) {
+		if (entry.table?.name==='cg_accel' && entry.table.family==='inet')
+			owned=entry.table.comment==='cg_'+b.instance_id;
+		for (let expr in (entry.rule?.expr || [])) if (exists(expr,'flow') || exists(expr,'flow_offload')) {
+			if (!owned || entry.rule.family!=='inet' || entry.rule.table!=='cg_accel' ||
+			    entry.rule.chain!=='admit' || entry.rule.comment!=='cg_terminal') return false;
+		}
+	}
+	return true;
 }

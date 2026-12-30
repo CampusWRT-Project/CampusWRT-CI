@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Pinned third-party and companion package commits for reproducible CampusWRT-CI builds.
 # Format: <owner/repo> <branch> <40-char-commit-sha>
-CampusWRT-Project/ua2f-rs main 31c10149d5251aaaed689f1f503520874332b4f5
-CampusWRT-Project/campus-mwan main 3b09991154009df15fdfb348ac58230084e2e229
-CampusWRT-Project/campus-qos main 89ad46f96aec34c1c051a2ad9ddf86c0bcd16d7b
+CampusWRT-Project/ua2f-rs main e700ad627b697295bd5a75371b7916f4729c8f5c
+CampusWRT-Project/campus-mwan main 15cfdff5a39b7f5d066dfd5dbac71872f321381d
+CampusWRT-Project/campus-qos main d1656e80d16e820a19576d4a2f10bd0b1d8d7198
 VIKINGYFY/packages main 3355e7d3dabc65d053669d8b1ecebee1772c052f
 huladabang/luci-theme-maofan main b462e42bf99ee4f79a8592eab0c0f06af734decb
 KyleRicardo/MentoHUST-OpenWrt-ipk master e0bc6ab4b29d01ddd0a85415ca4606229bd801fa

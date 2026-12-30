@@ -9,3 +9,5 @@ config main 'main'
 	# Optional delegated old device for a pre-existing endpoint host route.
 	# Leave empty to refuse an unjournaled replacement.
 	option route_device ''
+	# Requires a verified MWAN lease, local_out and an independent kernel lookup.
+	option allow_mwan_local_out '0'

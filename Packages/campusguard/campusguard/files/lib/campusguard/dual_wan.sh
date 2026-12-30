@@ -258,9 +258,7 @@ cg_valid_route_tables() {
 cg_policy_tx() (
 	umask 077
 	cg_init_runtime || exit 1
-	exec 7>"${CAMPUSWRT_LOCK_DIR:-/var/lock}/campuswrt-owner.lock" 8>"${CAMPUSWRT_LOCK_DIR:-/var/lock}/campusguard-nft.lock"
-	flock -w 2 7 && flock -w 2 8 || exit 1
-	ucode /lib/campusguard/routes.uc "$@"
+	ucode /lib/campusguard/owner_lease.uc "$@"
 )
 
 cg_clear_policy_routes() {
