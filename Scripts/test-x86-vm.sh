@@ -39,6 +39,7 @@ HTTP_INET_PID=""
 PORTAL_MOCK_PID=""
 DUAL_PORTAL_PID=""
 ECHO_PID=""
+MWAN_UDP_PID=""
 TCPDUMP1_PID=""
 TCPDUMP2_PID=""
 PROBE1_PID=""
@@ -73,7 +74,7 @@ cleanup() {
 	trap '' INT TERM HUP
 	local p
 	local pids=("$QEMU_PID" "$DNSMASQ1_PID" "$DNSMASQ2_PID" "$HTTP1_PID" "$HTTP2_PID" "$HTTP_INET_PID"
-		"$PORTAL_MOCK_PID" "$DUAL_PORTAL_PID" "$ECHO_PID" "$TCPDUMP1_PID" "$TCPDUMP2_PID" "$PROBE1_PID")
+		"$PORTAL_MOCK_PID" "$DUAL_PORTAL_PID" "$ECHO_PID" "$MWAN_UDP_PID" "$TCPDUMP1_PID" "$TCPDUMP2_PID" "$PROBE1_PID")
 	for p in "${pids[@]}"; do
 		[ -n "$p" ] && kill "$p" 2>/dev/null || true
 	done
@@ -81,6 +82,8 @@ cleanup() {
 	for p in "${pids[@]}"; do
 		[ -n "$p" ] && kill -9 "$p" 2>/dev/null || true
 	done
+	iptables -D INPUT -i br_cg_w1 -p tcp --dport 80 -j DROP 2>/dev/null || true
+	iptables -D INPUT -i br_cg_w1 -d 203.0.113.10 -j DROP 2>/dev/null || true
 	iptables -D FORWARD -i br_cg_+ -j ACCEPT 2>/dev/null || true
 	iptables -D FORWARD -o br_cg_+ -j ACCEPT 2>/dev/null || true
 	iptables -D INPUT -i br_cg_+ -j ACCEPT 2>/dev/null || true
@@ -1275,6 +1278,285 @@ then
 else
 	fail "Auto offload mode / telemetry / QoS block verification failed"
 	cat "$WORK/auto_stats.json" "$WORK/auto_verify.json" "$WORK/auto_audit.json" "$WORK/qos_blk_verify.json" 2>/dev/null || true
+fi
+
+# 8.5c Test P0 campus-mwan failover + selective_sw flowtable (cg_ft) conntrack eviction (flush_ct_on_fail=0)
+python3 - <<'PY' &
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("203.0.113.10", 5555))
+while True:
+    data, peer = s.recvfrom(2048)
+    s.sendto(peer[0].encode(), peer)
+PY
+MWAN_UDP_PID=$!
+sleep 0.2
+
+vm_ssh "
+uci set network.mwan_w2=interface
+uci set network.mwan_w2.proto='dhcp'
+uci set network.mwan_w2.device='eth2'
+uci set network.mwan_w2.metric='20'
+uci set network.mwan_w2.peerdns='0'
+uci commit network
+/etc/init.d/network reload >/dev/null 2>&1
+i=0
+while name=\"\$(uci -q get firewall.@zone[\$i].name)\"; do
+	if [ \"\$name\" = 'wan' ]; then
+		nets=\"\$(uci -q get firewall.@zone[\$i].network)\"
+		case \" \$nets \" in
+			*' mwan_w2 '*) ;;
+			*) uci add_list \"firewall.@zone[\$i].network=mwan_w2\" ;;
+		esac
+		uci commit firewall
+		/etc/init.d/firewall reload >/dev/null 2>&1
+		break
+	fi
+	i=\$((i + 1))
+done
+" >/dev/null 2>&1 || true
+
+for i in $(seq 1 15); do
+	W2_READY="$(vm_ssh "ip -4 addr show dev eth2 2>/dev/null | grep -q '10\.88\.2\.' && ip -4 route show dev eth2 2>/dev/null | grep -q 'default via 10\.88\.2\.1' && echo W2_OK || true" | tr -d '\r')"
+	[ "$W2_READY" = "W2_OK" ] && break
+	sleep 1
+done
+
+vm_ssh "
+uci set campusmwan.main.enabled='1'
+uci set campusmwan.main.mode='failover'
+uci set campusmwan.main.sticky_mode='dst'
+uci set campusmwan.main.manage_routes='1'
+uci set campusmwan.main.flush_ct_on_fail='0'
+uci set campusmwan.wan.enabled='1'
+uci set campusmwan.wan.device='eth1'
+uci set campusmwan.wan.metric='10'
+uci set campusmwan.wan.table_id='1000'
+uci set campusmwan.wan.probe_mode='tcp'
+uci set campusmwan.wan.targets='10.88.1.1:80'
+uci set campusmwan.wan.interval_ms='500'
+uci set campusmwan.wan.timeout_ms='400'
+uci set campusmwan.wan.down_count='2'
+uci set campusmwan.wan.up_count='2'
+uci set campusmwan.wan2.enabled='1'
+uci set campusmwan.wan2.device='eth2'
+uci set campusmwan.wan2.metric='20'
+uci set campusmwan.wan2.table_id='1001'
+uci set campusmwan.wan2.probe_mode='tcp'
+uci set campusmwan.wan2.targets='10.88.2.1:80'
+uci set campusmwan.wan2.interval_ms='500'
+uci set campusmwan.wan2.timeout_ms='400'
+uci set campusmwan.wan2.down_count='2'
+uci set campusmwan.wan2.up_count='2'
+uci commit campusmwan
+uci set campusguard.main.flow_offload_mode='auto'
+uci set campusguard.main.flow_offload_min_bytes='0'
+uci commit campusguard
+/etc/init.d/campusguard reload >/dev/null 2>&1
+/etc/init.d/campusmwan restart >/dev/null 2>&1
+" >/dev/null 2>&1 || true
+
+MWAN_STATS_UP=""
+for i in $(seq 1 15); do
+	MWAN_STATS_UP="$(vm_ssh "cat /tmp/campus-mwan/mwan_stats.json 2>/dev/null || true" | tr -d '\r')"
+	echo "$MWAN_STATS_UP" > "$WORK/mwan_stats_up.json"
+	if python3 - "$WORK/mwan_stats_up.json" <<'PY' >/dev/null 2>&1
+import json, sys
+s = json.load(open(sys.argv[1]))
+by_dev = {w.get("dev"): w for w in s.get("wans", [])}
+if (
+    s.get("enabled") is True
+    and s.get("flush_ct_on_fail") is False
+    and s.get("degraded") is False
+    and by_dev.get("eth1", {}).get("up") is True
+    and by_dev.get("eth2", {}).get("up") is True
+):
+    raise SystemExit(0)
+raise SystemExit(1)
+PY
+	then
+		break
+	fi
+	sleep 1
+done
+
+MWAN_EFF_OFFLOAD="$(vm_ssh "cat /tmp/campusguard/effective_offload 2>/dev/null || true" | tr -d '\r\n ')"
+MWAN_CG_FT="$(vm_ssh "nft list flowtable inet campusguard cg_ft 2>/dev/null || true" | tr -d '\r')"
+
+mwan_udp_probe() {
+	ip netns exec ns_cg_pc python3 - <<'PY' || true
+import socket, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(0.8)
+s.bind(("192.168.100.101", 45555))
+last = ""
+for i in range(5):
+    s.sendto(f"mwan-{i}".encode(), ("203.0.113.10", 5555))
+    try:
+        data, _ = s.recvfrom(256)
+        val = data.decode().strip()
+        if val:
+            last = val
+    except socket.timeout:
+        pass
+    if i < 4:
+        time.sleep(0.15)
+print(last)
+PY
+}
+
+WAN1_IP="$(mwan_udp_probe | tr -d '\r\n ')"
+CT_BEFORE="$(vm_ssh "conntrack -L -p udp --dport 5555 2>/dev/null || true" | tr -d '\r')"
+
+# Black-hole WAN1 upstream while keeping eth1 carrier & IP UP (proves kernel did NOT auto-flush cg_ft on link down)
+iptables -I INPUT -i br_cg_w1 -p tcp --dport 80 -j DROP
+iptables -I INPUT -i br_cg_w1 -d 203.0.113.10 -j DROP
+
+MWAN_STATS_DOWN=""
+for i in $(seq 1 12); do
+	MWAN_STATS_DOWN="$(vm_ssh "cat /tmp/campus-mwan/mwan_stats.json 2>/dev/null || true" | tr -d '\r')"
+	echo "$MWAN_STATS_DOWN" > "$WORK/mwan_stats_down.json"
+	if python3 - "$WORK/mwan_stats_down.json" <<'PY' >/dev/null 2>&1
+import json, sys
+s = json.load(open(sys.argv[1]))
+by_dev = {w.get("dev"): w for w in s.get("wans", [])}
+if by_dev.get("eth1", {}).get("up") is False and by_dev.get("eth2", {}).get("up") is True:
+    raise SystemExit(0)
+raise SystemExit(1)
+PY
+	then
+		break
+	fi
+	sleep 1
+done
+sleep 0.5
+
+CT_AFTER_EVICT="$(vm_ssh "conntrack -L -p udp --dport 5555 2>/dev/null || true" | tr -d '\r')"
+MWAN_LOG="$(vm_ssh "logread | grep -i 'campus-mwan' | tail -n 60 || true" | tr -d '\r')"
+
+WAN2_IP="$(mwan_udp_probe | tr -d '\r\n ')"
+CT_AFTER_FAILOVER="$(vm_ssh "conntrack -L -p udp --dport 5555 2>/dev/null || true" | tr -d '\r')"
+MWAN_CURL="$(ip netns exec ns_cg_pc curl -s --max-time 6 http://203.0.113.10/mwan-failover || true)"
+
+# Clean restore BEFORE asserting PASS/FAIL so # 8.6 & # 8.7 always run cleanly
+iptables -D INPUT -i br_cg_w1 -p tcp --dport 80 -j DROP 2>/dev/null || true
+iptables -D INPUT -i br_cg_w1 -d 203.0.113.10 -j DROP 2>/dev/null || true
+if [ -n "$MWAN_UDP_PID" ]; then
+	kill "$MWAN_UDP_PID" 2>/dev/null || true
+	wait "$MWAN_UDP_PID" 2>/dev/null || true
+	MWAN_UDP_PID=""
+fi
+
+vm_ssh "
+/etc/init.d/campusmwan stop >/dev/null 2>&1 || true
+uci set campusmwan.main.enabled='0'
+uci set campusmwan.main.flush_ct_on_fail='0'
+uci set campusmwan.wan.targets='223.5.5.5:443,1.12.12.12:443'
+uci set campusmwan.wan.interval_ms='2000'
+uci set campusmwan.wan.timeout_ms='1000'
+uci set campusmwan.wan.down_count='3'
+uci set campusmwan.wan.up_count='2'
+uci set campusmwan.wan2.enabled='0'
+uci set campusmwan.wan2.targets='223.5.5.5:443,1.12.12.12:443'
+uci set campusmwan.wan2.interval_ms='2000'
+uci set campusmwan.wan2.timeout_ms='1000'
+uci set campusmwan.wan2.down_count='3'
+uci set campusmwan.wan2.up_count='2'
+uci commit campusmwan
+" >/dev/null 2>&1 || true
+MWAN_RULES_LEFT="$(vm_ssh "ip -4 rule show | grep -E '^(900|1000|1001|1150):' || true" | tr -d '\r')"
+
+vm_ssh "
+uci -q delete network.mwan_w2 || true
+i=0
+while name=\"\$(uci -q get firewall.@zone[\$i].name)\"; do
+	if [ \"\$name\" = 'wan' ]; then
+		uci -q del_list \"firewall.@zone[\$i].network=mwan_w2\" || true
+		break
+	fi
+	i=\$((i + 1))
+done
+uci commit network
+uci commit firewall
+/etc/init.d/network reload >/dev/null 2>&1 || true
+/etc/init.d/firewall reload >/dev/null 2>&1 || true
+uci set campusguard.main.flow_offload_mode='strict'
+uci set campusguard.main.flow_offload_min_bytes='524288'
+uci commit campusguard
+/etc/init.d/campusguard reload >/dev/null 2>&1 || true
+" >/dev/null 2>&1 || true
+sleep 2
+
+echo "$MWAN_CG_FT" > "$WORK/mwan_cg_ft.txt"
+echo "$CT_BEFORE" > "$WORK/mwan_ct_before.txt"
+echo "$CT_AFTER_EVICT" > "$WORK/mwan_ct_after_evict.txt"
+echo "$CT_AFTER_FAILOVER" > "$WORK/mwan_ct_after_failover.txt"
+echo "$MWAN_LOG" > "$WORK/mwan_log.txt"
+echo "$MWAN_CURL" > "$WORK/mwan_curl.txt"
+echo "$MWAN_RULES_LEFT" > "$WORK/mwan_rules_left.txt"
+
+if python3 - "$WORK/mwan_stats_up.json" "$WORK/mwan_stats_down.json" "$WORK/mwan_cg_ft.txt" "$WORK/mwan_ct_before.txt" "$WORK/mwan_ct_after_evict.txt" "$WORK/mwan_ct_after_failover.txt" "$WORK/mwan_log.txt" "$WORK/mwan_curl.txt" "$WORK/mwan_rules_left.txt" "$MWAN_EFF_OFFLOAD" "$WAN1_IP" "$WAN2_IP" <<'PY'
+import json, sys
+
+st_up = json.load(open(sys.argv[1]))
+st_dn = json.load(open(sys.argv[2]))
+cg_ft = open(sys.argv[3]).read()
+ct_before = open(sys.argv[4]).read()
+ct_evict = open(sys.argv[5]).read()
+ct_after = open(sys.argv[6]).read()
+mwan_log = open(sys.argv[7]).read()
+mwan_curl = open(sys.argv[8]).read()
+rules_left = open(sys.argv[9]).read().strip()
+eff_offload = sys.argv[10].strip()
+wan1_ip = sys.argv[11].strip()
+wan2_ip = sys.argv[12].strip()
+
+up_devs = {w.get("dev"): w for w in st_up.get("wans", [])}
+dn_devs = {w.get("dev"): w for w in st_dn.get("wans", [])}
+if not (st_up.get("enabled") is True and st_up.get("flush_ct_on_fail") is False and st_up.get("degraded") is False):
+    raise SystemExit(f"mwan_stats_up invalid: {st_up}")
+if not (up_devs.get("eth1", {}).get("up") is True and up_devs.get("eth2", {}).get("up") is True):
+    raise SystemExit(f"expected both eth1/eth2 UP initially: {up_devs}")
+if eff_offload != "selective_sw":
+    raise SystemExit(f"expected effective_offload=selective_sw, got {eff_offload!r}")
+for dev in ("eth0", "eth1", "eth2"):
+    if dev not in cg_ft:
+        raise SystemExit(f"missing {dev} in cg_ft: {cg_ft}")
+if not wan1_ip.startswith("10.88.1."):
+    raise SystemExit(f"expected WAN1_IP starting with 10.88.1., got {wan1_ip!r}")
+if not ("sport=45555" in ct_before and f"dst={wan1_ip}" in ct_before and "[OFFLOAD]" in ct_before):
+    raise SystemExit(f"CT_BEFORE missing sport=45555/dst={wan1_ip}/[OFFLOAD]: {ct_before}")
+if not (dn_devs.get("eth1", {}).get("up") is False and dn_devs.get("eth2", {}).get("up") is True):
+    raise SystemExit(f"expected eth1 DOWN & eth2 UP after black-hole: {dn_devs}")
+if f"dst={wan1_ip}" in ct_evict:
+    raise SystemExit(f"stale WAN1 conntrack entry survived eviction: {ct_evict}")
+expected_log = f"evicted conntrack/offloaded flows for eth1 ({wan1_ip})"
+if expected_log not in mwan_log:
+    raise SystemExit(f"missing eviction log {expected_log!r} in:\n{mwan_log}")
+if not wan2_ip.startswith("10.88.2."):
+    raise SystemExit(f"expected WAN2_IP starting with 10.88.2., got {wan2_ip!r}")
+if not (f"dst={wan2_ip}" in ct_after and "[OFFLOAD]" in ct_after):
+    raise SystemExit(f"CT_AFTER_FAILOVER missing dst={wan2_ip}/[OFFLOAD]: {ct_after}")
+if f'"client_ip": "10.88.2.' not in mwan_curl:
+    raise SystemExit(f"MWAN_CURL did not fail over to WAN2: {mwan_curl}")
+if rules_left:
+    raise SystemExit(f"stale campus-mwan ip rules remained after stop: {rules_left}")
+print("MWAN_FAILOVER_EVICT_OK")
+PY
+then
+	pass "CampusMWAN failover + selective_sw flowtable conntrack eviction (flush_ct_on_fail=0, ${WAN1_IP} -> ${WAN2_IP}, re-offloaded) & cleanup verified"
+else
+	fail "CampusMWAN failover + flowtable conntrack eviction check failed"
+	echo "--- mwan_stats_up.json ---"; cat "$WORK/mwan_stats_up.json" 2>/dev/null || true
+	echo "--- mwan_stats_down.json ---"; cat "$WORK/mwan_stats_down.json" 2>/dev/null || true
+	echo "--- mwan_cg_ft.txt ---"; cat "$WORK/mwan_cg_ft.txt" 2>/dev/null || true
+	echo "--- CT_BEFORE ---"; cat "$WORK/mwan_ct_before.txt" 2>/dev/null || true
+	echo "--- CT_AFTER_EVICT ---"; cat "$WORK/mwan_ct_after_evict.txt" 2>/dev/null || true
+	echo "--- CT_AFTER_FAILOVER ---"; cat "$WORK/mwan_ct_after_failover.txt" 2>/dev/null || true
+	echo "--- MWAN_CURL ---"; cat "$WORK/mwan_curl.txt" 2>/dev/null || true
+	echo "--- MWAN_RULES_LEFT ---"; cat "$WORK/mwan_rules_left.txt" 2>/dev/null || true
+	echo "--- MWAN_LOG ---"; cat "$WORK/mwan_log.txt" 2>/dev/null || true
 fi
 
 # 8.6 Test UARF zero-fingerprint 'F'-fill mode + DPI Desync (first-packet reorder + low-TTL fake inject)
