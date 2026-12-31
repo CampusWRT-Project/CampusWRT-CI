@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: MIT
 // IDs move with UCI accounts. No username, password or credential hash is
 // recorded in the slot journal. Reserve survivors before placing new lines.
+export function retained_line(previous,line) {
+	return !!(line.same_parent && previous?.device===line.dev && previous.line_id===line.line_id &&
+		previous.slot===''+line.slot && previous.table_id===''+line.table_id);
+}
+
+export function line_weight(previous,line) {
+	return retained_line(previous,line) && match(previous.weight || '',/^(100|[1-9][0-9]?)$/)?previous.weight:'1';
+}
+
 export function allocate(lines,prior,limit,bindings) {
 	if (length(lines)>24 || length(lines)>limit) die('budget_exceeded');
 	if (prior?.schema_version!==1 || type(prior.lines)!='array' || length(prior.lines)>24 ||
@@ -57,6 +66,7 @@ export function allocate(lines,prior,limit,bindings) {
 			if (++epoch>4294967295) die('epoch_exhausted');
 			row={line_id:l.line_id,slot,path_epoch:epoch,parent:l.parent};
 		}
+		l.retained_parent=old[l.line_id]?.parent===l.parent && !!match(l.parent || '',/@[1-9][0-9]*$/);
 		l.slot=slot;
 		l.path_epoch=row.path_epoch;
 		l.line_no=slot+1;

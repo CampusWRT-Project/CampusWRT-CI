@@ -62,7 +62,7 @@ def validate(row: dict, now: int) -> tuple:
                     + row['topology']
                     + '/'
                     + row['driver'],
-                    re.I,
+                    re.IGNORECASE,
                 )
             )
         ),
@@ -119,15 +119,55 @@ def matrix(rows: list[dict]) -> bytes:
         len({validate(row, now) for row in rows}) == len(rows),
         'duplicate tuple',
     )
-    data = encode(dict(schema_version=1, role='qualification', rows=rows))
+    data = encode({'schema_version': 1, 'role': 'qualification', 'rows': rows})
     require(len(data) <= 131072, 'matrix too large')
     return data
+
+
+def deployable(rows, profile):
+    """Check a shared two-minute validity window and one sample per scope."""
+    matrix(rows)
+    scopes = {(f, d) for f in (4, 6) for d in ('up', 'down')}
+    require(len(rows) == 4 and {(r['family'], r['direction']) for r in rows} == scopes,
+            'incomplete scopes')
+    cases = {r['case_id'] for r in rows}
+    measurements = profile.get('measurements')
+    tier = profile.get('tier_mib')
+    require(len(cases) == 4 and isinstance(measurements, dict) and set(measurements) == cases,
+            'missing or reused scope measurements')
+    require(type(tier) is int and tier in (128, 256, 512)
+            and profile.get('platform') in ('board', 'software'), 'invalid deployment profile')
+    require(len({(r['issued_at'], r['expires_at']) for r in rows}) == 1
+            and rows[0]['expires_at'] >= int(time.time()) + 120, 'short or split validity')
+    for row in rows:
+        require(all(row[k] == profile.get(k) for k in TUPLE if k not in ('family', 'direction'))
+                and row['platform'] == profile['platform']
+                and row['backend'] in ('flowtable_sw', 'qca_ppe', 'mtk_hwnat')
+                and row['feature'] == 'accounting' and row['withdrawal_scope'] == 'interface',
+                'ineligible profile')
+        proof = measurements[row['case_id']]
+        require(isinstance(proof, dict)
+                and all(proof.get(k) == row[k] for k in (*TUPLE, 'case_id', 'platform', 'pairs',
+                                                         'management_latency_ms')),
+                'measurement identity mismatch')
+        required = ('tier_mib', 'pairs', 'duration_s', 'capacity_Bps', 'peak_kib',
+                    'management_latency_ms', 'cpu_count', 'queue_count', 'ct_entries', 'ct_limit',
+                    'disk_free_kib', 'disk_required_kib', 'reserve_kib', 'minimum_available_kib')
+        require(all(type(proof.get(k)) is int and proof[k] > 0 for k in required),
+                'missing or invalid measurements')
+        require(proof['tier_mib'] == tier and proof['duration_s'] >= 120
+                and proof['management_latency_ms'] <= 3000
+                and proof['peak_kib'] <= {128: 4096, 256: 8192, 512: 12288}[tier]
+                and tier * 128 <= proof['reserve_kib'] <= proof['minimum_available_kib'] <= tier * 1024
+                and proof['queue_count'] <= min(proof['cpu_count'], 2 if tier == 128 else 4)
+                and proof['ct_entries'] < proof['ct_limit']
+                and proof['disk_required_kib'] <= proof['disk_free_kib'], 'excessive measurements')
 
 
 def main() -> None:
     """Sign measurements or check an independently supplied device tuple."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('sign', 'verify'))
+    parser.add_argument('action', choices=('sign', 'verify', 'deployable'))
     parser.add_argument('matrix', type=Path)
     parser.add_argument('key', type=Path)
     parser.add_argument(
@@ -157,13 +197,16 @@ def main() -> None:
         require(
             args.matrix.stat().st_size <= 131072
             and isinstance(document, dict)
-            and type(document.get('family')) is int,
+            and (args.action == 'deployable' or type(document.get('family')) is int),
             'invalid qualification input',
         )
         ed25519(args.key, args.matrix, sig)
         raw = args.matrix.read_bytes()
         rows = json.loads(raw)['rows']
         require(raw == matrix(rows), 'invalid envelope')
+        if args.action == 'deployable':
+            deployable(rows, document)
+            return
         require(
             any(all(row[k] == document.get(k) for k in TUPLE) for row in rows),
             'tuple mismatch',

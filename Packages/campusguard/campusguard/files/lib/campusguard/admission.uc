@@ -205,7 +205,10 @@ function observed_ms(stamps) {
 
 export function reconcile(base,b,q,ready) {
 	let old=record(dir+'admission.json',32768);
-	let c=candidate(b,q,ready), installed=false, drained=false;
+	let c=candidate(b,q,ready), installed=false, drained=false, clean=false;
+	if (old?.offload_state) old.state=old.offload_state;
+	let unreadable=!old && fs.lstat(dir+'admission.json');
+	if (unreadable) c=null;
 	if (old?.decision=='eligible') {
 		if (!same(old,b) || old.instance_id!==b.instance_id || old.expires_ms<=boottime()) c=null;
 		for (let k in ['ifindex','line_id','path_epoch','backend','lan_index','slot','policy_digest'])
@@ -217,6 +220,8 @@ export function reconcile(base,b,q,ready) {
 			check(installed,'readback_failed');
 		} else {
 			remove(old?.instance_id);
+			clean=!unreadable && gates_safe(true) && !fs.stat('/sys/module/ecm');
+			check(clean,'unsafe_gate');
 			if (old?.path && index(['withdrawing','uncertain'],old.state)>=0) {
 				let d=read(dir+'backend.json',4096), now=observed_ms([d.monotonic_ms]);
 				drained=now!=null && d.boot_id===boot_id() && d.owner_generation===old.owner_generation &&
@@ -227,26 +232,47 @@ export function reconcile(base,b,q,ready) {
 			}
 		}
 	} catch(e) {
+		clean=false;
 		c=null;
 		try { remove(old?.instance_id); } catch(ignore) {}
 	}
 	let t=transition(old,c,installed,drained);
 	let path=t.decision=='eligible'?c:index(['withdrawing','uncertain'],t.state)>=0?old?.path:null;
-	let result={...base,...t,path:path ?? null};
+	// A lifecycle transition alone proves nothing about CPU handling.
+	let cpu=ready && clean && !path && t.decision==='cpu_required' &&
+		base.state==='verified' && base.decision==='cpu_required' &&
+		length(base.scopes)===4 && length(filter(base.scopes,s=>s.state==='verified' &&
+			s.decision==='cpu_required' && s.backend==='cpu'))===4 && base.expires_ms>boottime();
+	let result={...base,...t,offload_state:t.state,path:path ?? null};
+	if (cpu) result.state='verified';
+	else if (base.state && t.state==='cpu_required') result.state='uncertain';
 	if (t.decision=='eligible') result.expires_ms=min(base.expires_ms,c.until);
 	for (let s in result.scopes) {
 		// The current route actuator is IPv4-only. Never imply IPv6 coverage.
+		s.offload_state=s.family===4?t.state:'cpu_required';
+		if (cpu) continue;
 		if (s.family===4) {
 			for (let k,v in t) s[k]=v;
+			s.state=result.state;
 			if (path) {
 				s.backend=path.backend;
 				s.path_epoch=path.path_epoch;
 				s.line_id=path.line_id;
 			}
 			s.reason=path?t.state:'uncertified';
-		} else s.state='cpu_required';
+		} else s.state='uncertain';
 	}
 	return result;
+}
+
+// A different writer can exhaust space between the preflight and rename.
+// Never leave a newly renewed kernel lease without its matching proof.
+export function publish_admission(next) {
+	try { publish(dir+'admission.json',next,32768); }
+	catch(e) {
+		if (next.requested) remove(next.instance_id);
+		die(e.message);
+	}
 }
 
 // Synchronous safety stop, always called with the Guard lock held. Keep the
@@ -259,6 +285,6 @@ export function withdraw() {
 	}
 	if (old.decision!=='eligible' && !old.path) return !owned(old.instance_id) && gates_safe(true);
 	let next=reconcile({...old,monotonic_ms:boottime(),expires_ms:boottime()+2000},old,null,false);
-	publish(file,next,32768);
+	publish_admission(next);
 	return !next.path;
 }

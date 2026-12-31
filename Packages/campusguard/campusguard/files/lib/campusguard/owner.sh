@@ -7,6 +7,7 @@ umask 077
 owner() { ucode /lib/campusguard/owner_lease.uc "$@"; }
 command=begin
 case "$1" in
+	screen) owner screen "$2"; exit ;;
 	release-guard) target=none; command=release-guard ;;
 	guard|none|mwan) target="$1" ;;
 	confirm) owner confirm "$2"; exit ;;

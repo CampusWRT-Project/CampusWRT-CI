@@ -112,6 +112,7 @@ EOF
 		while [ "$waited_ok" -lt 20 ]; do
 			kill -0 "$ME_PID" 2>/dev/null || exit 0
 			if tail -n "+$((log_lines + 1))" "$LOG" 2>/dev/null | grep -qiE '认证成功|EAP_SUCCESS|SUCCESS|keepalive|online'; then
+				# Local startup hint only. This cannot attest a managed attempt.
 				touch /tmp/campusauth/8021x_ok
 				exit 0
 			fi

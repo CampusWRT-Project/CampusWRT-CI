@@ -72,13 +72,27 @@ set_test_sysctl() {
 	fi
 }
 
+declare -A children=() group_hits=()
+group=boot
+graceful=0
+track_child() {
+	local ticks
+	ticks="$(awk '{print $22}' "/proc/$1/stat")" || return 1
+	[[ "$ticks" =~ ^[0-9]+$ ]] || return 1
+	children[$1]="$ticks"
+}
+owned_child() {
+	[[ -n "$1" && -n "${children[$1]:-}" ]] &&
+		awk -v parent="$$" -v ticks="${children[$1]}" '$4==parent && $22==ticks {ok=1} END{exit !ok}' "/proc/$1/stat" 2>/dev/null
+}
 PASS_CNT=0
 FAIL_CNT=0
 
 pass() {
 	PASS_CNT=$((PASS_CNT + 1))
-	printf 'KVM_CHECK PASS line=%d\n' "${BASH_LINENO[0]}"
-	printf '\033[1;32m[PASS]\033[0m %s\n' "$1"
+	group_hits[$group]=$(( ${group_hits[$group]:-0} + 1 ))
+	printf 'KVM_CHECK PASS case=%s.%s\n' "$group" "$1"
+	printf '\033[1;32m[PASS]\033[0m %s\n' "$2"
 }
 
 fail() {
@@ -88,37 +102,52 @@ fail() {
 }
 
 cleanup() {
+	local status=$? cleanup_rc=0 p
+	trap - EXIT
 	set +e
 	trap '' INT TERM HUP
-	local p
-	local pids=("$QEMU_PID" "$DNSMASQ1_PID" "$DNSMASQ2_PID" "$HTTP1_PID" "$HTTP2_PID" "$DUAL2_PID" "$MWAN_UDP2_PID"
-		"$PORTAL_MOCK_PID" "$DUAL_PORTAL_PID" "$ECHO_PID" "$MWAN_UDP_PID" "$TCPDUMP1_PID" "$TCPDUMP2_PID" "$PROBE1_PID")
-	for p in "${pids[@]}"; do
-		[ -n "$p" ] && kill "$p" 2>/dev/null || true
+	for p in "${!children[@]}"; do
+		if owned_child "$p"; then kill -TERM "$p" 2>/dev/null || cleanup_rc=1; fi
 	done
 	sleep 1
-	for p in "${pids[@]}"; do
-		[ -n "$p" ] && kill -9 "$p" 2>/dev/null || true
+	for p in "${!children[@]}"; do
+		if owned_child "$p"; then
+			kill -KILL "$p" 2>/dev/null || cleanup_rc=1
+			cleanup_rc=1
+		fi
+		wait "$p" 2>/dev/null || true
 	done
 	ip netns exec ns_cg_w1 iptables -D INPUT -i eth0 -p tcp --dport 80 -j DROP 2>/dev/null || true
 	ip netns exec ns_cg_w1 iptables -D INPUT -i eth0 -d 203.0.113.10 -j DROP 2>/dev/null || true
 	iptables -D FORWARD -i br_cg_+ -j ACCEPT 2>/dev/null || true
 	iptables -D FORWARD -o br_cg_+ -j ACCEPT 2>/dev/null || true
 	iptables -D INPUT -i br_cg_+ -j ACCEPT 2>/dev/null || true
-	# Keep the logs for diagnosis without accumulating full firmware images.
+	# Keep only the sanitized summary after cleanup.
 	rm -f -- "$WORK/disk.raw" "$WORK/vm-overlay.qcow2"
 	local name
 	for name in "${!saved_sysctls[@]}"; do
 		sysctl -qw "$name=${saved_sysctls[$name]}" || echo "Could not restore $name" >&2
 	done
 	for ns in ns_cg_w1 ns_cg_w2 ns_cg_pc ns_cg_mb; do
-		ip netns pids "$ns" 2>/dev/null | xargs -r kill 2>/dev/null || true
+		if ip netns list | grep -q "^$ns"; then
+			[ -z "$(ip netns pids "$ns")" ] || cleanup_rc=1
+			ip netns del "$ns" || cleanup_rc=1
+		fi
 	done
-	ip netns del ns_cg_pc 2>/dev/null || true
-	ip netns del ns_cg_mb 2>/dev/null || true
 	for d in tap_cg_lan tap_cg_w1 tap_cg_w2 veth_cg_pc veth_cg_mb br_cg_lan br_cg_w1 br_cg_w2; do
 		ip link del "$d" 2>/dev/null || true
 	done
+	umount /run/netns || cleanup_rc=1
+	if [[ -d "$WORK" && ! -L "$WORK" && "${WORK##*/}" == campuswrt-vm-test.* ]]; then
+		rm -rf -- "$WORK" || cleanup_rc=1
+	else
+		cleanup_rc=1
+	fi
+	[ "$graceful" = 1 ] || cleanup_rc=1
+	for name in "${!group_hits[@]}"; do printf 'KVM_GROUP %s=%s\n' "$name" "${group_hits[$name]}"; done
+	printf 'KVM_EXIT test=%s cleanup=%s graceful=%s\n' "$status" "$cleanup_rc" "$graceful"
+	if ((status)); then exit "$status"; fi
+	exit "$cleanup_rc"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -129,11 +158,14 @@ echo "=== [1/6] Preparing throwaway QEMU disk overlay ==="
 RAW_IMG="$WORK/disk.raw"
 case "$IMG_INPUT" in
 	*.img.gz) gzip -dc "$IMG_INPUT" > "$RAW_IMG" ;;
-	*.qcow2)  qemu-img convert -f qcow2 -O raw "$IMG_INPUT" "$RAW_IMG" ;;
+	*.qcow2|*.vmdk)
+		format="${IMG_INPUT##*.}"
+		qemu-img info --output=json "$IMG_INPUT" | python3 -c 'import sys,json; d=json.load(sys.stdin); sys.exit(d["format"]!=sys.argv[1] or "backing-filename" in d)' "$format"
+		cp "$IMG_INPUT" "$RAW_IMG" ;;
 	*)        cp -f "$IMG_INPUT" "$RAW_IMG" ;;
 esac
 VM_DISK="$WORK/vm-overlay.qcow2"
-qemu-img create -f qcow2 -b "$RAW_IMG" -F raw "$VM_DISK" >/dev/null
+qemu-img create -f qcow2 -b "$RAW_IMG" -F "${format:-raw}" "$VM_DISK" >/dev/null
 
 echo "=== [2/6] Creating isolated 3-NIC virtual lab (LAN + WAN1 + WAN2 + PC/Mobile clients) ==="
 # Ensure host Docker br_netfilter / iptables FORWARD DROP policy on CI runners never drops test bridge frames
@@ -194,12 +226,14 @@ ip netns exec ns_cg_w1 dnsmasq --keep-in-foreground --dhcp-leasefile="$WORK/leas
 	--dhcp-option=6,10.88.1.1 --dhcp-leasefile="$WORK/leases1" \
 	--log-dhcp --log-facility="$WORK/dnsmasq1.log" &
 DNSMASQ1_PID=$!
+track_child "$DNSMASQ1_PID"
 
 ip netns exec ns_cg_w2 dnsmasq --keep-in-foreground --dhcp-leasefile="$WORK/leases2" --pid-file="$WORK/dnsmasq2.pid" --interface=eth0 --bind-interfaces --port=0 \
 	--dhcp-range=10.88.2.100,10.88.2.150,12h --dhcp-option=3,10.88.2.1 \
 	--dhcp-option=6,10.88.2.1 --dhcp-leasefile="$WORK/leases2" \
 	--log-dhcp --log-facility="$WORK/dnsmasq2.log" &
 DNSMASQ2_PID=$!
+track_child "$DNSMASQ2_PID"
 
 # Simulated upstream HTTP echo servers on WAN1 (10.88.1.1:80) and WAN2 (10.88.2.1:80)
 cat > "$WORK/echo_http.py" <<'PY'
@@ -229,8 +263,10 @@ HTTPServer((bind_ip, 80), H).serve_forever()
 PY
 ip netns exec ns_cg_w1 python3 "$WORK/echo_http.py" 0.0.0.0 wan1 &
 HTTP1_PID=$!
+track_child "$HTTP1_PID"
 ip netns exec ns_cg_w2 python3 "$WORK/echo_http.py" 0.0.0.0 wan2 &
 HTTP2_PID=$!
+track_child "$HTTP2_PID"
 
 # Count accepted connections/datagrams before replying so echo checks can read the counts.
 ip netns exec ns_cg_w1 python3 - "$WORK" <<'PY' &
@@ -274,25 +310,29 @@ while True:
                     pass
 PY
 ECHO_PID=$!
+track_child "$ECHO_PID"
 
 # Packet captures on WAN1 & WAN2 bridges (-U for immediate packet-buffered flush!)
 tcpdump -Z root -U -i br_cg_w1 -nn -vv -w "$WORK/wan1.pcap" 2>/dev/null &
 TCPDUMP1_PID=$!
+track_child "$TCPDUMP1_PID"
 tcpdump -Z root -U -i br_cg_w2 -nn -vv -w "$WORK/wan2.pcap" 2>/dev/null &
 TCPDUMP2_PID=$!
+track_child "$TCPDUMP2_PID"
 python3 "$SCRIPT_DIR/probe/fingerprint_probe.py" --iface br_cg_w1 --out "$WORK/probe_w1.jsonl" --duration 0 &
 PROBE1_PID=$!
+track_child "$PROBE1_PID"
 
 echo "=== [3/6] Booting CampusWRT x86_64 VM under QEMU/KVM ==="
-KVM_OPT=()
-[ -e /dev/kvm ] && KVM_OPT=(-enable-kvm -cpu host)
+test -c /dev/kvm
+KVM_OPT=(-accel kvm -cpu host)
 BIOS_OPT=()
-if [[ "$IMG_INPUT" == *efi* ]] && [ -f /usr/share/OVMF/OVMF_CODE_4M.fd ]; then
+if [[ "${IMG_INPUT##*/}" == *efi* ]] && [ -f /usr/share/OVMF/OVMF_CODE_4M.fd ]; then
 	cp /usr/share/OVMF/OVMF_VARS_4M.fd "$WORK/OVMF_VARS.fd"
 	BIOS_OPT=(-drive "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd"
 		-drive "if=pflash,format=raw,file=$WORK/OVMF_VARS.fd")
-elif [[ "$IMG_INPUT" == *efi* ]] && [ -f /usr/share/ovmf/OVMF.fd ]; then
-	BIOS_OPT=(-bios /usr/share/ovmf/OVMF.fd)
+elif [[ "${IMG_INPUT##*/}" == *efi* ]]; then
+	exit 1
 fi
 
 qemu-system-x86_64 "${KVM_OPT[@]}" "${BIOS_OPT[@]}" \
@@ -305,8 +345,9 @@ qemu-system-x86_64 "${KVM_OPT[@]}" "${BIOS_OPT[@]}" \
 	-netdev tap,id=n2,ifname=tap_cg_w2,script=no,downscript=no \
 	-device virtio-net-pci,netdev=n2,mac=52:54:00:aa:00:03 \
 	-serial "file:$WORK/serial.log" \
-	-monitor "unix:$WORK/qemu.mon,server,nowait" &
+	-qmp "unix:$WORK/qemu.mon,server,nowait" &
 QEMU_PID=$!
+track_child "$QEMU_PID"
 
 # Helper to run SSH inside VM (OpenWrt default root has empty password)
 vm_ssh() {
@@ -396,7 +437,45 @@ if [ "$BOOTED" -ne 1 ]; then
 	tail -n 50 "$WORK/serial.log" || true
 	exit 1
 fi
-pass "VM booted cleanly under KVM and accepted SSH"
+python3 - "$WORK/qemu.mon" <<'PY'
+import json, socket, sys
+with socket.socket(socket.AF_UNIX) as s:
+    s.settimeout(3)
+    s.connect(sys.argv[1])
+    stream = s.makefile('rb')
+    if 'QMP' not in json.loads(stream.readline()):
+        sys.exit(1)
+    for command in ('qmp_capabilities','query-kvm'):
+        s.sendall(json.dumps({'execute':command}).encode()+b'\n')
+        reply = json.loads(stream.readline())
+        while 'event' in reply:
+            reply = json.loads(stream.readline())
+        if 'return' not in reply:
+            sys.exit(1)
+    if reply['return'].get('enabled') is not True:
+        sys.exit(1)
+print('KVM_ACCEL enabled=1')
+PY
+mode="$(vm_ssh 'test -d /sys/firmware/efi && echo uefi || echo bios' | tr -d '\r\n')"
+if [[ "${IMG_INPUT##*/}" == *efi* ]]; then [[ "$mode" = uefi ]]; else [[ "$mode" = bios ]]; fi
+echo "KVM_MODE $mode"
+vm_ssh "grep -q ' /rom squashfs ' /proc/mounts && awk '/^MemTotal:/{exit !(\$2 <= $VM_RAM_MIB*1024 && \$2 > $VM_RAM_MIB*700)}' /proc/meminfo"
+pass ssh "VM booted cleanly under KVM and accepted SSH"
+vm_shutdown() {
+	owned_child "$QEMU_PID" || return 1
+	vm_ssh 'sync; poweroff' 10 >/dev/null 2>&1 || true
+	for _ in {1..30}; do
+		if ! owned_child "$QEMU_PID"; then
+			wait "$QEMU_PID" || return 1
+			unset 'children[$QEMU_PID]'
+			graceful=1
+			return 0
+		fi
+		sleep 1
+	done
+	return 1
+}
+if [[ "${VM_BOOT_ONLY:-0}" == 1 ]]; then vm_shutdown; exit 0; fi
 
 # Wait for WAN1 DHCP + CampusGuard + UARF startup to settle cleanly
 for _ in {1..25}; do
@@ -407,6 +486,9 @@ for _ in {1..25}; do
 	sleep 1
 done
 
+
+group=single
+vm_dns_fixture
 echo "=== [4/6] Running Single-Terminal (single_pc) Live Verification ==="
 VERIFY_JSON="$(vm_ssh "campusguard-verify --json" | tr -d '\r')"
 echo "$VERIFY_JSON" > "$WORK/verify_single.json"
@@ -451,26 +533,26 @@ then
 	fail "Core runtime JSON assertion failed"
 	vm_ssh "nft list table inet campusguard; echo ---; cat /proc/net/netfilter/nfnetlink_queue 2>/dev/null || true; echo ---; logread | grep -iE 'uarf|campusguard' | tail -n 30" | tr -d '\r' || true
 else
-	pass "Core runtime, Aya eBPF clsact, UARF ($SINGLE NFQ workers), nftables, hardening, DHCP UCI & WAN1 IP verified"
+	pass runtime "Core runtime, Aya eBPF clsact, UARF ($SINGLE NFQ workers), nftables, hardening, DHCP UCI & WAN1 IP verified"
 fi
 
 # Assertion 2: LuCI HTTP & ubus RPC health
 HTTP_LUCI="$(curl -s -o /dev/null -w '%{http_code}' http://192.168.100.1/cgi-bin/luci || echo 000)"
 if [ "$HTTP_LUCI" = "200" ] || [ "$HTTP_LUCI" = "302" ] || [ "$HTTP_LUCI" = "403" ]; then
-	pass "LuCI web interface reachable (HTTP $HTTP_LUCI)"
+	pass luci "LuCI web interface reachable (HTTP $HTTP_LUCI)"
 else
 	fail "LuCI web interface unreachable (HTTP $HTTP_LUCI)"
 fi
 
 if vm_ssh "ubus call luci.campusguard status" | grep -q '"ebpf_jit"'; then
-	pass "LuCI rpcd ubus backend (luci.campusguard) operational"
+	pass rpc "LuCI rpcd ubus backend (luci.campusguard) operational"
 else
 	fail "LuCI rpcd ubus backend failed"
 fi
 
 # Assertion 3: Zero first-boot udhcp leak + Real DHCP Option 12 / 55 / 60 on WAN1 wire!
 if grep -q "vendor class: MSFT 5.0" "$WORK/dnsmasq1.log" && grep -q "LAPTOP-" "$WORK/dnsmasq1.log" && ! grep -q "vendor class: udhcp" "$WORK/dnsmasq1.log"; then
-	pass "WAN1 wire capture confirmed ZERO first-boot udhcp leak & authentic Windows DHCP (MSFT 5.0 + LAPTOP-* + Win Opt 55)"
+	pass dhcp_wire "WAN1 wire capture confirmed ZERO first-boot udhcp leak & authentic Windows DHCP (MSFT 5.0 + LAPTOP-* + Win Opt 55)"
 else
 	fail "WAN1 DHCP fingerprint check failed (either missing MSFT 5.0/LAPTOP-* or leaked udhcp)"
 	cat "$WORK/dnsmasq1.log" || true
@@ -480,7 +562,7 @@ fi
 UA_RESP="$(ip netns exec ns_cg_mb curl -s --max-time 6 -A 'Dalvik/2.1.0 (Linux; U; Android 14; Pixel 8 Build/AP1A)' http://203.0.113.10/test-single || true)"
 echo "Single-mode HTTP echo: $UA_RESP"
 if echo "$UA_RESP" | grep -q "Windows NT 10.0"; then
-	pass "UARF (ua2f-rs) rewrote Android Dalvik User-Agent -> Windows PC User-Agent in-place on WAN1"
+	pass ua "UARF (ua2f-rs) rewrote Android Dalvik User-Agent -> Windows PC User-Agent in-place on WAN1"
 else
 	fail "UARF failed to rewrite User-Agent (got: $UA_RESP)"
 	vm_ssh "logread | grep -i uarf | tail -n 20; nft list table inet campusguard 2>/dev/null | head -n 60 || true" | tr -d '\r' || true
@@ -496,32 +578,32 @@ WAN1_TXT="$WORK/wan1_decoded.txt"
 tcpdump -nn -vv -r "$WORK/wan1.pcap" "ip and dst host 203.0.113.10 and (icmp or tcp port 80)" > "$WAN1_TXT" 2>/dev/null || true
 
 if grep -q "ttl 128," "$WAN1_TXT"; then
-	pass "L3 TTL normalized to 128 on WAN1 egress (from TTL=64 Mobile client)"
+	pass ttl "L3 TTL normalized to 128 on WAN1 egress (from TTL=64 Mobile client)"
 else
 	fail "L3 TTL 128 not observed on WAN1"
 fi
 
 if grep -q "ttl 4," "$WAN1_TXT"; then
-	pass "Traceroute passthrough verified (LAN TTL=5 arrived on WAN1 as TTL=4)"
+	pass traceroute "Traceroute passthrough verified (LAN TTL=5 arrived on WAN1 as TTL=4)"
 else
 	fail "Traceroute passthrough (TTL=4) not observed on WAN1"
 fi
 
 if grep -E "id 0," "$WAN1_TXT" | grep -q .; then
-	pass "eBPF L3 IPID normalization verified (id 0 on outbound WAN1 packets)"
+	pass ipid "eBPF L3 IPID normalization verified (id 0 on outbound WAN1 packets)"
 else
 	fail "eBPF L3 IPID=0 not observed on WAN1 packets"
 	head -n 20 "$WAN1_TXT" || true
 fi
 
 if ! grep "Flags \[S\]" "$WAN1_TXT" | grep -q "TS val"; then
-	pass "TCP SYN Timestamps stripped (no TS val on outbound SYN)"
+	pass syn "TCP SYN Timestamps stripped (no TS val on outbound SYN)"
 else
 	fail "TCP SYN Timestamp leaked on WAN1"
 fi
 
 if ! grep -E "tos 0x[1-9a-f]" "$WAN1_TXT" | grep -q .; then
-	pass "Outbound DSCP normalized to 0x0 (CS0)"
+	pass dscp "Outbound DSCP normalized to 0x0 (CS0)"
 else
 	fail "Non-zero DSCP observed on WAN1"
 fi
@@ -541,7 +623,7 @@ print(".".join(str(b) for b in data[-4:]))
 PY
 )" || DNS_RES="ERR"
 if [ "$DNS_RES" = "0.0.0.0" ]; then
-	pass "DNS UDP/53 hijacked & telemetry domain android.bugly.qq.com blocked -> 0.0.0.0"
+	pass dns_udp "DNS UDP/53 hijacked & telemetry domain android.bugly.qq.com blocked -> 0.0.0.0"
 else
 	fail "DNS hijack/telemetry test failed (got: $DNS_RES)"
 fi
@@ -573,17 +655,18 @@ PY
 DNS_COUNT="$(rule_packets 'table inet campusguard' 'tcp dport 53' 'cg_dns_tcp')" || DNS_COUNT=missing
 if kill -0 "$ECHO_PID" && [ "$TCP53_RES" = REFUSED ] && [ "$(<"$WORK/tcp53.hits")" = 0 ] &&
 	[ "$DNS_COUNT" != missing ] && [ "$DNS_COUNT" -gt 0 ]; then
-	pass "External TCP/53 refused with zero listener hits and cg_dns_tcp packets=$DNS_COUNT"
+	pass dns_external "External TCP/53 refused with zero listener hits and cg_dns_tcp packets=$DNS_COUNT"
 else
 	fail "External DNS TCP/53: result=$TCP53_RES cg_dns_tcp=$DNS_COUNT (expected refusal and zero hits)"
 fi
 if ip netns exec ns_cg_mb python3 -c 'import socket; socket.create_connection(("192.168.100.1", 53), 2).close()'; then
-	pass "Router DNS accepts TCP/53 (RFC 7766)"
+	pass dns_local "Router DNS accepts TCP/53 (RFC 7766)"
 else
 	fail "Router DNS TCP/53 connection failed"
 fi
 
 # Use a fresh flow for each phase, including restoration.
+quic_case=quic_allow
 for block in 0 1 0; do
 	vm_ssh "uci set campusguard.main.block_quic='$block' && uci commit campusguard && /etc/init.d/campusguard reload" >/dev/null
 	sleep 1
@@ -606,12 +689,13 @@ PY
 		QUIC_COUNT="$(rule_packets 'table inet campusguard' 'udp dport 443' 'cg_quic')" || QUIC_COUNT=missing
 		if kill -0 "$ECHO_PID" && [ "$QUIC_RES" = REJECTED ] && [ "$(<"$WORK/udp443.hits")" = "$before" ] &&
 			[ "$QUIC_COUNT" != missing ] && [ "$QUIC_COUNT" -gt 0 ]; then
-			pass "UDP/443 rejected with no new hits and cg_quic packets=$QUIC_COUNT"
+			pass quic_block "UDP/443 rejected with no new hits and cg_quic packets=$QUIC_COUNT"
 		else
 			fail "block_quic=1: result=$QUIC_RES cg_quic=$QUIC_COUNT (expected rejection and no new hits)"
 		fi
 	elif [ "$QUIC_RES" = ECHO ] && [ "$(<"$WORK/udp443.hits")" -gt "$before" ]; then
-		pass "block_quic=0: UDP/443 echo received and listener count increased"
+		pass "$quic_case" "block_quic=0: UDP/443 echo received and listener count increased"
+		quic_case=quic_restore
 	else
 		fail "block_quic=0: UDP/443 echo check failed ($QUIC_RES)"
 	fi
@@ -639,11 +723,13 @@ NTP_LEAK="$(tcpdump -nn -r "$WORK/wan1.pcap" "udp dst port 123 and dst host 203.
 NTP_LISTEN="$(vm_ssh "awk '\$2 ~ /:007B\$/ {c++} END {print c+0}' /proc/net/udp /proc/net/udp6 2>/dev/null" | tr -d '\r' || echo 0)"
 if [ "$NTP_SENT" = 1 ] && [ "$NTP_LEAK" = 0 ] && [ "${NTP_LISTEN:-0}" -ge 1 ] &&
 	[ "$NTP_BEFORE" != missing ] && [ "$NTP_AFTER" != missing ] && [ "$NTP_AFTER" -gt "$NTP_BEFORE" ]; then
-	pass "NTP UDP/123 hijacked locally (0 leaked packets on WAN1, sysntpd listening on :123)"
+	pass ntp "NTP UDP/123 hijacked locally (0 leaked packets on WAN1, sysntpd listening on :123)"
 else
 	fail "NTP test failed (sent=$NTP_SENT wan1_leaks=$NTP_LEAK ntpd_listen=$NTP_LISTEN redirect=$NTP_BEFORE->$NTP_AFTER)"
 fi
 
+
+group=dual
 echo "=== [5/6] Switching to Dual-Terminal Mode (dual_split: PC->WAN1 TTL128 / Mobile->WAN2 TTL64) ==="
 vm_ssh "uci set campusguard.main.mode='dual_split'; uci commit campusguard; /etc/init.d/campusguard reload" >/dev/null 2>&1
 for _ in {1..25}; do
@@ -657,7 +743,7 @@ vm_ssh "campusguard-verify" | tr -d '\r'
 
 # Verify WAN2 got Android DHCP fingerprint on br_cg_w2!
 if grep -q "vendor class: android-dhcp-16" "$WORK/dnsmasq2.log" && grep -q "Xiaomi-15" "$WORK/dnsmasq2.log"; then
-	pass "Dual-WAN WAN2 auto-detected eth2 & sent Android DHCP fingerprint (android-dhcp-16 + Xiaomi-15)"
+	pass wan2 "Dual-WAN WAN2 auto-detected eth2 & sent Android DHCP fingerprint (android-dhcp-16 + Xiaomi-15)"
 else
 	fail "WAN2 Android DHCP fingerprint not observed in dnsmasq2.log"
 	cat "$WORK/dnsmasq2.log" || true
@@ -671,25 +757,25 @@ echo "Dual PC  response: $PC_DUAL"
 echo "Dual MB  response: $MB_DUAL"
 
 if echo "$PC_DUAL" | grep -q '"client_ip": "10.88.1.'; then
-	pass "Dual-Terminal Policy Routing: PC (TTL=128) routed strictly via WAN1 (table 1240, 10.88.1.x)"
+	pass pc_route "Dual-Terminal Policy Routing: PC (TTL=128) routed strictly via WAN1 (table 1240, 10.88.1.x)"
 else
 	fail "Dual-Terminal PC did not route via WAN1 (got: $PC_DUAL)"
 fi
 
 if echo "$MB_DUAL" | grep -q '"client_ip": "10.88.2.'; then
-	pass "Dual-Terminal Policy Routing: Mobile (TTL=64) routed strictly via WAN2 (table 1241, 10.88.2.x)"
+	pass mb_route "Dual-Terminal Policy Routing: Mobile (TTL=64) routed strictly via WAN2 (table 1241, 10.88.2.x)"
 else
 	fail "Dual-Terminal Mobile did not route via WAN2 (got: $MB_DUAL)"
 fi
 
 if echo "$PC_DUAL" | grep -q 'Windows NT 10.0'; then
-	pass "Dual-Terminal UA Split (UARF PC NFQ starts at 10010): PC HTTP rewritten to Windows Chrome UA on WAN1"
+	pass pc_ua "Dual-Terminal UA Split (UARF PC NFQ starts at 10010): PC HTTP rewritten to Windows Chrome UA on WAN1"
 else
 	fail "Dual-Terminal PC UA mismatch (got: $PC_DUAL)"
 fi
 
 if echo "$MB_DUAL" | grep -q 'Android 15'; then
-	pass "Dual-Terminal UA Split (UARF Mobile NFQ starts at 10020): Mobile HTTP rewritten to Android 15 Chrome UA on WAN2"
+	pass mb_ua "Dual-Terminal UA Split (UARF Mobile NFQ starts at 10020): Mobile HTTP rewritten to Android 15 Chrome UA on WAN2"
 else
 	fail "Dual-Terminal Mobile UA mismatch (got: $MB_DUAL)"
 	vm_ssh "nft list table inet campusguard; echo ---; logread | grep -i uarf | tail -n 25" | tr -d '\r' || true
@@ -699,16 +785,24 @@ sleep 1
 WAN2_TXT="$WORK/wan2_decoded.txt"
 tcpdump -nn -vv -r "$WORK/wan2.pcap" "ip and dst host 203.0.113.10" > "$WAN2_TXT" 2>/dev/null || true
 if grep -q "ttl 64," "$WAN2_TXT"; then
-	pass "Dual-Terminal Per-WAN TTL: WAN2 Mobile egress normalized to TTL=64"
+	pass mb_ttl "Dual-Terminal Per-WAN TTL: WAN2 Mobile egress normalized to TTL=64"
 else
 	fail "Dual-Terminal WAN2 TTL=64 not observed"
 	head -n 20 "$WAN2_TXT" || true
 fi
 
+group=transit
+
 vm_transit 1 ns_cg_pc
 vm_transit 2 ns_cg_mb
+group=dual
+
 vm_denial
+group=pressure
+
 vm_pressure
+group=acl
+
 vm_acl
 MB_MAC="$(ip netns exec ns_cg_mb cat /sys/class/net/eth0/address)"
 vm_ssh "echo \"\$((\$(date +%s)+3600)) $MB_MAC 192.168.100.102 MacBook-Pro *\" >> /tmp/dhcp.leases"
@@ -717,7 +811,7 @@ vm_ssh "ACTION=add IPADDR=192.168.100.102 MACADDR=$MB_MAC HOSTNAME=MacBook-Pro D
 MACBOOK_DUAL="$(ip netns exec ns_cg_mb curl -s --max-time 6 -A 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)' http://203.0.113.10/macbook || true)"
 echo "DHCP-classified MacBook (TTL=64) response: $MACBOOK_DUAL"
 if echo "$MACBOOK_DUAL" | grep -q '"client_ip": "10.88.1.' && echo "$MACBOOK_DUAL" | grep -q 'Windows NT 10.0'; then
-	pass "LAN DHCP Fingerprint Classifier: TTL=64 MacBook-Pro accurately routed to WAN1 PC (10.88.1.x + Windows UA)"
+	pass mac_class "LAN DHCP Fingerprint Classifier: TTL=64 MacBook-Pro accurately routed to WAN1 PC (10.88.1.x + Windows UA)"
 else
 	fail "LAN DHCP Fingerprint Classifier override failed (got: $MACBOOK_DUAL)"
 	vm_ssh "nft list set inet campusguard dhcp_pc_ips; cat /tmp/campusguard/dhcp_clients.tsv" | tr -d '\r' || true
@@ -736,7 +830,7 @@ uci commit campusguard
 sleep 2
 BAN_WAN_CURL="$(ip netns exec ns_cg_mb curl -s --max-time 3 http://203.0.113.10/banned || echo BLOCKED)"
 if [ "$BAN_WAN_CURL" = BLOCKED ] && ip netns exec ns_cg_mb ping -c 1 -W 2 192.168.100.1 >/dev/null; then
-	pass "Client ban blocks WAN while router LAN ping succeeds"
+	pass ban "Client ban blocks WAN while router LAN ping succeeds"
 else
 	fail "Client ban failed (WAN=$BAN_WAN_CURL, expected blocked WAN and reachable LAN)"
 fi
@@ -754,7 +848,7 @@ UL_RULE='ip saddr 192.168.100.102 limit rate over 256 kbytes/second'
 CAP_RULES="$(vm_ssh 'nft -nn list table inet campusguard')"
 if [[ "$CAP_RULES" == *"$DL_RULE"* && "$CAP_RULES" == *"$UL_RULE"* ]] &&
 	ip netns exec ns_cg_mb curl -fsS --max-time 5 http://203.0.113.10/capped | grep -q '"client_ip"'; then
-	pass "Unbanned client has download/upload limits (512/256 KB/s) and working WAN"
+	pass caps "Unbanned client has download/upload limits (512/256 KB/s) and working WAN"
 else
 	fail "Client download/upload limit rules or capped WAN traffic failed"
 fi
@@ -764,7 +858,7 @@ sleep 2
 CAP_RULES="$(vm_ssh 'nft -nn list table inet campusguard')"
 UNBAN_WAN_CURL="$(ip netns exec ns_cg_mb curl -s --max-time 5 http://203.0.113.10/unbanned || true)"
 if [[ "$CAP_RULES" != *"$DL_RULE"* && "$CAP_RULES" != *"$UL_RULE"* ]] && echo "$UNBAN_WAN_CURL" | grep -q '"client_ip"'; then
-	pass "Client caps removed and baseline WAN access restored"
+	pass uncapped "Client caps removed and baseline WAN access restored"
 else
 	fail "Client caps or WAN access failed to return to baseline (WAN=$UNBAN_WAN_CURL)"
 fi
@@ -811,8 +905,10 @@ HTTPServer(("203.0.113.10", 8089), DP).serve_forever()
 PY
 ip netns exec ns_cg_w2 python3 "$WORK/dual_portal.py" &
 DUAL2_PID=$!
+track_child "$DUAL2_PID"
 ip netns exec ns_cg_w1 python3 "$WORK/dual_portal.py" &
 DUAL_PORTAL_PID=$!
+track_child "$DUAL_PORTAL_PID"
 sleep 1
 
 vm_ssh "
@@ -853,20 +949,22 @@ if not mb:
 print("DUAL_WEBLOGIN_OK")
 PY
 then
-	pass "Dual-WAN Interface-Bound WebLogin (WAN1 Windows UA + WAN2 Android UA + 302 {{QUERY}}) & ARP/rp_filter(1:2:2) verified"
+	pass weblogin_dual "Dual-WAN Interface-Bound WebLogin (WAN1 Windows UA + WAN2 Android UA + 302 {{QUERY}}) & ARP/rp_filter(1:2:2) verified"
 else
 	fail "Dual-WAN WebLogin / sysctl test failed (sysctls=$DUAL_SYSCTLS)"
 	cat "$WORK/dual_weblogin.log" 2>/dev/null || true
 	vm_ssh "campusauth-ctl log weblogin; echo ---; campusauth-ctl log weblogin2" | tr -d '\r' || true
 fi
 
+
+group=auth
 echo "=== [6/6] Testing ARM Single-WAN macvlan Fallback & Installed Tools ==="
 vm_ssh "uci set campusguard.dual.topology='macvlan'; uci commit campusguard; /etc/init.d/campusguard reload" >/dev/null 2>&1
 sleep 8
 MACVLAN_CHECK="$(vm_ssh "ip -brief addr show cg_wan_mb 2>/dev/null || true" | tr -d '\r')"
 echo "ARM macvlan probe: $MACVLAN_CHECK"
 if echo "$MACVLAN_CHECK" | grep -q "10.88.1."; then
-	pass "ARM Single-WAN macvlan mode verified (cg_wan_mb obtained independent DHCP IP on WAN1)"
+	pass macvlan "ARM Single-WAN macvlan mode verified (cg_wan_mb obtained independent DHCP IP on WAN1)"
 else
 	fail "ARM Single-WAN macvlan cg_wan_mb did not obtain DHCP IP (got: $MACVLAN_CHECK)"
 fi
@@ -874,7 +972,7 @@ fi
 TOOLS_CHECK="$(vm_ssh 'for b in uarf-core qos-core mwan-core esurfingclient https-dns-proxy mentohust minieap dogcom atclient campus-nk-pin campus-srun-sign pppoe-server pppoe-relay campusauth-ctl multidial-ctl renewip nft tc tcpdump; do which $b >/dev/null 2>&1 && echo "OK:$b" || echo "MISS:$b"; done' | tr -d '\r')"
 echo "$TOOLS_CHECK"
 if ! echo "$TOOLS_CHECK" | grep -q "MISS:"; then
-	pass "All bundled binaries verified present (uarf-core, qos-core, mwan-core, esurfingclient, https-dns-proxy, mentohust, minieap, dogcom, atclient, campus-nk-pin, campus-srun-sign, pppoe-server, pppoe-relay, campusauth-ctl, multidial-ctl, renewip, nft, tc, tcpdump)"
+	pass binaries "All bundled binaries verified present (uarf-core, qos-core, mwan-core, esurfingclient, https-dns-proxy, mentohust, minieap, dogcom, atclient, campus-nk-pin, campus-srun-sign, pppoe-server, pppoe-relay, campusauth-ctl, multidial-ctl, renewip, nft, tc, tcpdump)"
 else
 	fail "Some binaries missing: $(echo "$TOOLS_CHECK" | grep MISS: | tr '\n' ' ')"
 fi
@@ -894,7 +992,7 @@ for k in ["mentohust", "minieap", "dogcom", "atclient", "campus_netkeeper", "cam
 print("CAMPUSAUTH_UBUS_OK")
 PY
 then
-	pass "LuCI rpcd ubus backend (luci.campusauth) & all 7 native auth plugins (incl. Srun 4K signer) reported installed"
+	pass plugins "LuCI rpcd ubus backend (luci.campusauth) & all 7 native auth plugins (incl. Srun 4K signer) reported installed"
 else
 	fail "LuCI rpcd ubus backend (luci.campusauth) check failed"
 	cat "$WORK/campusauth_status.json" || true
@@ -906,7 +1004,7 @@ NK_PIN_HB="$(vm_ssh "campus-nk-pin hubei 13800138000@hb 1700000000" | tr -d '\r'
 NK_PIN_HN="$(vm_ssh "campus-nk-pin hainan 13800138000@hn 1700000000" | tr -d '\r')"
 echo "NetKeeper PINs: CQ=$NK_PIN_CQ | HB=$NK_PIN_HB | HN=$NK_PIN_HN"
 if echo "$NK_PIN_CQ" | grep -qE '^\\r\\n.{8}13800138000@cq$' && echo "$NK_PIN_HB" | grep -qE '^\\r\\n.{8}13800138000@hb$' && echo "$NK_PIN_HN" | grep -qE '^\\r\\n[0-9a-f]{12}13800138000@hn$' && [ "$NK_PIN_CQ" != "$NK_PIN_HB" ]; then
-	pass "NetKeeper multi-province PIN algorithms verified (Chongqing, Hubei & Hainan hex mode=2)"
+	pass pin "NetKeeper multi-province PIN algorithms verified (Chongqing, Hubei & Hainan hex mode=2)"
 else
 	fail "NetKeeper PIN output unexpected (CQ=$NK_PIN_CQ HB=$NK_PIN_HB HN=$NK_PIN_HN)"
 fi
@@ -921,7 +1019,7 @@ pppd plugin "$nk_pppoe" nic-eth1 plugin "$nk_plugin" nk_province chongqing nk_ra
    NK_PPPD_OUT="${NK_PPPD_OUT//$'\r'/}" &&
    grep -q "nk_province chongqing" <<< "$NK_PPPD_OUT" &&
    ! grep -qiE "incompatible|unrecognized|cannot open|symbol not found|failed to load" <<< "$NK_PPPD_OUT"; then
-	pass "pppd 2.5+ dynamically loaded PPPoE and campus_netkeeper.so and parsed nk_province/nk_rawuser cleanly"
+	pass pppd "pppd 2.5+ dynamically loaded PPPoE and campus_netkeeper.so and parsed nk_province/nk_rawuser cleanly"
 else
 	fail "pppd failed to load campus_netkeeper.so: $NK_PPPD_OUT"
 fi
@@ -936,7 +1034,7 @@ atclient -h 2>&1 | grep -qi "atclient\|usage" || { echo "FAIL:atclient"; ok=0; }
 [ "$ok" = "1" ] && echo "ELF_SMOKE_OK"
 ' | tr -d '\r')"
 if echo "$SMOKE_OUT" | grep -q "ELF_SMOKE_OK"; then
-	pass "Native x86_64 musl ELF execution verified (mentohust, minieap, dogcom, atclient)"
+	pass elf "Native x86_64 musl ELF execution verified (mentohust, minieap, dogcom, atclient)"
 else
 	fail "Native ELF smoke test failed: $SMOKE_OUT"
 fi
@@ -1049,6 +1147,7 @@ HTTPServer(("203.0.113.10", 8088), P).serve_forever()
 PY
 ip netns exec ns_cg_w1 python3 "$WORK/mock_portal.py" &
 PORTAL_MOCK_PID=$!
+track_child "$PORTAL_MOCK_PID"
 sleep 1
 
 # Switch back to single_pc first so WAN1 route is clean for mock portal test (and verify cg_wan_mb macvlan teardown!)
@@ -1056,7 +1155,7 @@ vm_ssh "uci set campusguard.main.mode='single_pc'; uci commit campusguard; /etc/
 sleep 4
 MACVLAN_GONE="$(vm_ssh "ip link show cg_wan_mb >/dev/null 2>&1 && echo STILL_UP || echo CLEANED" | tr -d '\r')"
 if [ "$MACVLAN_GONE" = "CLEANED" ]; then
-	pass "Managed macvlan (cg_wan_mb) torn down cleanly on switch back to single_pc"
+	pass teardown "Managed macvlan (cg_wan_mb) torn down cleanly on switch back to single_pc"
 else
 	fail "Managed macvlan (cg_wan_mb) leaked after switching back to single_pc"
 fi
@@ -1073,7 +1172,7 @@ campusauth-ctl test-esurfing
 " >/dev/null 2>&1 && ES_OK=1 || ES_OK=0
 
 if [ "$ES_OK" -eq 1 ] && grep -q '!^Mswx0hbuser' "$WORK/portal_hits.log" 2>/dev/null; then
-	pass "ESurfing (Hubei FeiYoung / Yunnan WISPr) live 302->XML->POST (!^Mswx0) login verified"
+	pass esurfing "ESurfing (Hubei FeiYoung / Yunnan WISPr) live 302->XML->POST (!^Mswx0) login verified"
 else
 	fail "ESurfing live WISPr test failed"
 	vm_ssh "campusauth-ctl log esurfing" | tr -d '\r' || true
@@ -1091,7 +1190,7 @@ campusauth-ctl test-weblogin
 " >/dev/null 2>&1 && WL_OK=1 || WL_OK=0
 
 if [ "$WL_OK" -eq 1 ] && grep -q 'DRCOM:/drcom_login?u=stu2026&p=pass999&ip=10.88.1.' "$WORK/portal_hits.log" 2>/dev/null; then
-	pass "WebLogin pluggable engine live template rendering ({{USER}}/{{PASS}}/{{WAN_IP}}) & HTTP auth verified"
+	pass weblogin "WebLogin pluggable engine live template rendering ({{USER}}/{{PASS}}/{{WAN_IP}}) & HTTP auth verified"
 else
 	fail "WebLogin live test failed"
 	cat "$WORK/portal_hits.log" 2>/dev/null || true
@@ -1111,7 +1210,7 @@ campusauth-ctl test-weblogin
 " >/dev/null 2>&1 && SRUN_OK=1 || SRUN_OK=0
 
 if [ "$SRUN_OK" -eq 1 ] && grep -q 'SRUN4K:ok=True:u=2026001@edu:chk_match=True:info_prefix={SRBX1}' "$WORK/portal_hits.log" 2>/dev/null; then
-	pass "Srun 4K ({SRBX1} xEncode + custom Base64 + HMAC-MD5 + SHA1 chksum) live encrypted login verified"
+	pass srun "Srun 4K ({SRBX1} xEncode + custom Base64 + HMAC-MD5 + SHA1 chksum) live encrypted login verified"
 else
 	fail "Srun 4K live encrypted login test failed"
 	cat "$WORK/portal_hits.log" 2>/dev/null || true
@@ -1140,11 +1239,13 @@ if vm_ssh '
 	done
 	exit 1
 '; then
-	pass "PortalRelay client tuple created and automatically expired within 22s"
+	pass portal "PortalRelay client tuple created and automatically expired within 22s"
 else
 	fail "PortalRelay tuple creation or automatic expiry failed"
 fi
 
+
+group=policy
 echo "=== [8/8] Testing Ops Suite (ARPBind, CampusQoS eBPF, DoH, Live CDN, Scheduler, Watchdog, PPPoE-Srv, Diag & Wizard) ==="
 
 # 8.1 Static ARP Binding (luci-app-arpbind)
@@ -1160,7 +1261,7 @@ uci commit arpbind
 ARP_PERM="$(vm_ssh "ip neigh show 192.168.100.249 dev br-lan | grep -ci PERMANENT || true" | tr -d '\r\n ')"
 vm_ssh "uci delete arpbind.testarp; uci commit arpbind; ip neigh del 192.168.100.249 dev br-lan 2>/dev/null || true" >/dev/null 2>&1
 if [ "${ARP_PERM:-0}" -ge 1 ]; then
-	pass "Static ARP Binding (luci-app-arpbind) applied PERMANENT neighbor entry cleanly"
+	pass arp "Static ARP Binding (luci-app-arpbind) applied PERMANENT neighbor entry cleanly"
 else
 	fail "Static ARP Binding check failed (perm=$ARP_PERM)"
 fi
@@ -1206,7 +1307,7 @@ if not (noresolv == "1"):
 print("CAMPUSQOS_DOH_LIVE_OK")
 PY
 then
-	pass "CampusQoS eBPF clsact (ECN + P1-Media + SIGHUP hot-reload), integrated DoH, & Live CDN mark linkage verified"
+	pass qos "CampusQoS eBPF clsact (ECN + P1-Media + SIGHUP hot-reload), integrated DoH, & Live CDN mark linkage verified"
 else
 	fail "CampusQoS / DoH / Live CDN verification failed"
 	cat "$WORK/qos_stats.json" "$WORK/qos_set.json" 2>/dev/null || true
@@ -1225,7 +1326,7 @@ CRON_CNT="$(vm_ssh "grep -c '# campusauth-sched' /etc/crontabs/root 2>/dev/null 
 WD_OK="$(vm_ssh "/lib/campusauth/watchdog_runner.sh --once && echo WD_PASS || echo WD_FAIL" | tr -d '\r')"
 vm_ssh "uci set campusauth.sched_off.enabled='0'; uci set campusauth.sched_on.enabled='0'; uci commit campusauth; campusauth-ctl apply-schedules" >/dev/null 2>&1
 if [ "${CRON_CNT:-0}" -ge 2 ] && echo "$WD_OK" | grep -q "WD_PASS"; then
-	pass "Scheduled Network Off/On (cron sync: ${CRON_CNT} jobs) & Unified Watchdog probe verified"
+	pass watchdog "Scheduled Network Off/On (cron sync: ${CRON_CNT} jobs) & Unified Watchdog probe verified"
 else
 	fail "Scheduler/Watchdog test failed (cron=$CRON_CNT wd=$WD_OK)"
 fi
@@ -1244,7 +1345,7 @@ PPPOE_SEC="$(vm_ssh "grep -c 'campus_pppoe_user' /etc/ppp/pap-secrets 2>/dev/nul
 SW_BINS="$(vm_ssh "test -x /usr/bin/campus-switch-dhcp && test -x /usr/bin/campus-switch-pppoe && test -x /usr/bin/campus-auto-ifdown && test -x /usr/bin/campus-auto-ifup && echo BINS_OK" | tr -d '\r')"
 vm_ssh "uci set campusauth.pppoe_srv.enabled='0'; uci commit campusauth; /etc/init.d/campusauth restart" >/dev/null 2>&1
 if [ -n "$PPPOE_PID" ] && [ "${PPPOE_SEC:-0}" -ge 1 ] && echo "$SW_BINS" | grep -q "BINS_OK"; then
-	pass "Managed PPPoE Server (live PID=$PPPOE_PID + pap-secrets sync) & Yunnan switch/auto_ifup/down helpers verified"
+	pass pppoe "Managed PPPoE Server (live PID=$PPPOE_PID + pap-secrets sync) & Yunnan switch/auto_ifup/down helpers verified"
 else
 	fail "PPPoE Server / helper test failed (pid=$PPPOE_PID sec=$PPPOE_SEC bins=$SW_BINS)"
 fi
@@ -1270,7 +1371,7 @@ if w.get("accepted") is not False or w.get("ok") is not False or w.get("code") !
 print("DIAG_CLIENTS_WIZARD_OK")
 PY
 then
-	pass "LuCI ubus RPCs verified: 7-step Diagnostics (diag), DHCP Clients Inventory (clients), & unauthenticated wizard refusal"
+	pass diag "LuCI ubus RPCs verified: 7-step Diagnostics (diag), DHCP Clients Inventory (clients), & unauthenticated wizard refusal"
 else
 	fail "Diagnostics / Clients / Wizard ubus RPC check failed"
 	cat "$WORK/diag.json" "$WORK/clients.json" "$WORK/wizard.json" 2>/dev/null || true
@@ -1323,13 +1424,14 @@ if not (qb.get("effective_offload") == "none" and qb.get("offload_reason") == "b
 print("AUTO_OFFLOAD_TELEMETRY_OK")
 PY
 then
-	pass "Auto offload mode (x86_64 -> selective_sw), offload telemetry, audit trap check & blocked_qos_global verified"
+	pass offload "Auto offload mode (x86_64 -> selective_sw), offload telemetry, audit trap check & blocked_qos_global verified"
 else
 	fail "Auto offload mode / telemetry / QoS block verification failed"
 	cat "$WORK/auto_stats.json" "$WORK/auto_verify.json" "$WORK/auto_audit.json" "$WORK/qos_blk_verify.json" 2>/dev/null || true
 fi
 
-# 8.5c Test P0 campus-mwan failover + selective_sw flowtable (cg_ft) conntrack eviction (flush_ct_on_fail=0)
+# 8.5c FG2-01. A failed probe withdraws the path without authorizing
+# conntrack deletion or selective offload on this unqualified VM.
 for leg in 1 2; do
 	ip netns exec "ns_cg_w$leg" python3 - <<'PY' &
 import socket
@@ -1341,6 +1443,7 @@ while True:
     s.sendto(peer[0].encode(), peer)
 PY
 	if [[ "$leg" == 1 ]]; then MWAN_UDP_PID=$!; else MWAN_UDP2_PID=$!; fi
+	track_child "$!"
 done
 sleep 0.2
 
@@ -1379,7 +1482,6 @@ uci set campusmwan.main.enabled='1'
 uci set campusmwan.main.mode='failover'
 uci set campusmwan.main.sticky_mode='dst'
 uci set campusmwan.main.manage_routes='1'
-uci set campusmwan.main.flush_ct_on_fail='0'
 uci set campusmwan.wan.enabled='1'
 uci set campusmwan.wan.device='eth1'
 uci set campusmwan.wan.metric='10'
@@ -1422,8 +1524,7 @@ s = json.load(open(sys.argv[1]))
 by_dev = {w.get("dev"): w for w in s.get("wans", [])}
 if (
     s.get("enabled") is True
-    and s.get("flush_ct_on_fail") is False
-    and s.get("degraded") is False
+    and all(by_dev.get(d, {}).get("accept_new") is True for d in ("eth1", "eth2"))
     and by_dev.get("eth1", {}).get("up") is True
     and by_dev.get("eth2", {}).get("up") is True
 ):
@@ -1436,25 +1537,22 @@ PY
 	sleep 1
 done
 
-MWAN_EFF_OFFLOAD="$(vm_ssh "cat /tmp/campusguard/effective_offload 2>/dev/null || true" | tr -d '\r\n ')"
-MWAN_CG_FT="$(vm_ssh "nft list flowtable inet campusguard cg_ft 2>/dev/null || true" | tr -d '\r')"
+mwan_closed_gate() {
+	vm_ssh '
+		set -e
+		nft list chain inet campusguard forward_guard >/dev/null
+		ucode -e "import { gates_safe } from \"/lib/campusguard/flow_gate.uc\"; exit(gates_safe(true) ? 0 : 1);"
+		cat /tmp/campusguard/admission.json
+	'
+}
 
-# The disposable x86 lab has no signed two-line board qualification.
-# Prove that the production gate is closed, then seed only the test
-# 5-tuple in the real cg_ft to exercise daemon eviction and re-offload.
-vm_ssh '
-	set -e
-	gate="$(nft list set inet campusguard cg_admitted)"
-	case "$gate" in *"elements ="*) exit 1 ;; esac
-	nft add rule inet campusguard forward_offload ip saddr 192.168.100.101 ip daddr 203.0.113.10 udp sport 45555 udp dport 5555 ct state established flow add @cg_ft
-'
-
+mwan_closed_gate > "$WORK/gate-up.json"
 mwan_udp_probe() {
-	ip netns exec ns_cg_pc python3 - <<'PY' || true
-import socket, time
+	ip netns exec ns_cg_pc python3 - "$1" <<'PY' || true
+import socket, sys, time
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.settimeout(0.8)
-s.bind(("192.168.100.101", 45555))
+s.bind(("192.168.100.101", int(sys.argv[1])))
 last = ""
 for i in range(5):
     s.sendto(f"mwan-{i}".encode(), ("203.0.113.10", 5555))
@@ -1471,10 +1569,11 @@ print(last)
 PY
 }
 
-WAN1_IP="$(mwan_udp_probe | tr -d '\r\n ')"
-CT_BEFORE="$(vm_ssh "conntrack -L -p udp --dport 5555 2>/dev/null || true" | tr -d '\r')"
-
-# Black-hole WAN1 upstream while keeping eth1 carrier & IP UP (proves kernel did NOT auto-flush cg_ft on link down)
+# An independent, idle tuple sharing WAN1's NAT address must survive.
+CONTROL_IP="$(mwan_udp_probe 45554 | tr -d '\r\n ')"
+WAN1_IP="$(mwan_udp_probe 45555 | tr -d '\r\n ')"
+vm_ssh "conntrack -L -o id -p udp --dport 5555" > "$WORK/ct-before"
+# Fail only the upstream. Keep the carrier, addresses and local CT intact.
 ip netns exec ns_cg_w1 iptables -I INPUT -i eth0 -p tcp --dport 80 -j DROP
 ip netns exec ns_cg_w1 iptables -I INPUT -i eth0 -d 203.0.113.10 -j DROP
 
@@ -1486,7 +1585,10 @@ for _ in {1..12}; do
 import json, sys
 s = json.load(open(sys.argv[1]))
 by_dev = {w.get("dev"): w for w in s.get("wans", [])}
-if by_dev.get("eth1", {}).get("up") is False and by_dev.get("eth2", {}).get("up") is True:
+failed = by_dev.get("eth1", {})
+if (failed.get("up") is False and failed.get("withdrawal") == "ProbeOnly"
+        and failed.get("withdrawal_pending") is False and failed.get("accept_new") is False
+        and by_dev.get("eth2", {}).get("accept_new") is True):
     raise SystemExit(0)
 raise SystemExit(1)
 PY
@@ -1497,20 +1599,13 @@ PY
 done
 sleep 0.5
 
-CT_AFTER_EVICT="$(vm_ssh "conntrack -L -p udp --dport 5555 2>/dev/null || true" | tr -d '\r')"
-MWAN_LOG="$(vm_ssh "logread | grep -i 'campus-mwan' | tail -n 60 || true" | tr -d '\r')"
+vm_ssh "ip -4 -j -N route show table 1000" > "$WORK/routes-down.json"
+vm_ssh "conntrack -L -o id -p udp --dport 5555" > "$WORK/ct-down"
+WAN2_IP="$(mwan_udp_probe 45556 | tr -d '\r\n ')"
+vm_ssh "conntrack -L -o id -p udp --dport 5555" > "$WORK/ct-after"
+mwan_closed_gate > "$WORK/gate-down.json"
+ip netns exec ns_cg_pc curl -fsS --max-time 6 http://203.0.113.10/mwan-failover > "$WORK/mwan_curl.txt" || true
 
-WAN2_IP="$(mwan_udp_probe | tr -d '\r\n ')"
-CT_AFTER_FAILOVER="$(vm_ssh "conntrack -L -p udp --dport 5555 2>/dev/null || true" | tr -d '\r')"
-MWAN_CURL="$(ip netns exec ns_cg_pc curl -s --max-time 6 http://203.0.113.10/mwan-failover || true)"
-
-# Remove the isolated lab rule before the normal ownership checks resume.
-vm_ssh '
-	set -e
-	handle="$(nft -a list chain inet campusguard forward_offload | sed -n "s/.*udp sport 45555 udp dport 5555 .*# handle \\([0-9]*\\)$/\\1/p")"
-	case "$handle" in ""|*[!0-9]*) exit 1 ;; esac
-	nft delete rule inet campusguard forward_offload handle "$handle"
-'
 # Clean restore BEFORE asserting PASS/FAIL so # 8.6 & # 8.7 always run cleanly
 ip netns exec ns_cg_w1 iptables -D INPUT -i eth0 -p tcp --dport 80 -j DROP 2>/dev/null || true
 ip netns exec ns_cg_w1 iptables -D INPUT -i eth0 -d 203.0.113.10 -j DROP 2>/dev/null || true
@@ -1526,7 +1621,6 @@ fi
 vm_ssh "
 /etc/init.d/campusmwan stop >/dev/null 2>&1 || true
 uci set campusmwan.main.enabled='0'
-uci set campusmwan.main.flush_ct_on_fail='0'
 uci set campusmwan.wan.targets='223.5.5.5:443,1.12.12.12:443'
 uci set campusmwan.wan.interval_ms='2000'
 uci set campusmwan.wan.timeout_ms='1000'
@@ -1563,83 +1657,70 @@ uci commit campusguard
 " >/dev/null 2>&1 || true
 sleep 2
 
-echo "$MWAN_CG_FT" > "$WORK/mwan_cg_ft.txt"
-echo "$CT_BEFORE" > "$WORK/mwan_ct_before.txt"
-echo "$CT_AFTER_EVICT" > "$WORK/mwan_ct_after_evict.txt"
-echo "$CT_AFTER_FAILOVER" > "$WORK/mwan_ct_after_failover.txt"
-echo "$MWAN_LOG" > "$WORK/mwan_log.txt"
-echo "$MWAN_CURL" > "$WORK/mwan_curl.txt"
-echo "$MWAN_RULES_LEFT" > "$WORK/mwan_rules_left.txt"
+if python3 - "$WORK" "$CONTROL_IP" "$WAN1_IP" "$WAN2_IP" "$MWAN_RULES_LEFT" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
 
-if python3 - "$WORK/mwan_stats_up.json" "$WORK/mwan_stats_down.json" "$WORK/mwan_cg_ft.txt" "$WORK/mwan_ct_before.txt" "$WORK/mwan_ct_after_evict.txt" "$WORK/mwan_ct_after_failover.txt" "$WORK/mwan_log.txt" "$WORK/mwan_curl.txt" "$WORK/mwan_rules_left.txt" "$MWAN_EFF_OFFLOAD" "$WAN1_IP" "$WAN2_IP" <<'PY'
-import json, sys
+work = Path(sys.argv[1])
+control, first, second, rules_left = sys.argv[2:]
 
-st_up = json.load(open(sys.argv[1]))
-st_dn = json.load(open(sys.argv[2]))
-cg_ft = open(sys.argv[3]).read()
-ct_before = open(sys.argv[4]).read()
-ct_evict = open(sys.argv[5]).read()
-ct_after = open(sys.argv[6]).read()
-mwan_log = open(sys.argv[7]).read()
-mwan_curl = open(sys.argv[8]).read()
-rules_left = open(sys.argv[9]).read().strip()
-eff_offload = sys.argv[10].strip()
-wan1_ip = sys.argv[11].strip()
-wan2_ip = sys.argv[12].strip()
+def load(name):
+    return json.loads((work / name).read_bytes())
 
-up_devs = {w.get("dev"): w for w in st_up.get("wans", [])}
-dn_devs = {w.get("dev"): w for w in st_dn.get("wans", [])}
-if not (st_up.get("enabled") is True and st_up.get("flush_ct_on_fail") is False and st_up.get("degraded") is False):
-    raise SystemExit(f"mwan_stats_up invalid: {st_up}")
-if not (up_devs.get("eth1", {}).get("up") is True and up_devs.get("eth2", {}).get("up") is True):
-    raise SystemExit(f"expected both eth1/eth2 UP initially: {up_devs}")
-if eff_offload != "selective_sw":
-    raise SystemExit(f"expected effective_offload=selective_sw, got {eff_offload!r}")
-for dev in ("eth0", "eth1", "eth2"):
-    if dev not in cg_ft:
-        raise SystemExit(f"missing {dev} in cg_ft: {cg_ft}")
-if not wan1_ip.startswith("10.88.1."):
-    raise SystemExit(f"expected WAN1_IP starting with 10.88.1., got {wan1_ip!r}")
-if not ("sport=45555" in ct_before and f"dst={wan1_ip}" in ct_before and "[OFFLOAD]" in ct_before):
-    raise SystemExit(f"CT_BEFORE missing sport=45555/dst={wan1_ip}/[OFFLOAD]: {ct_before}")
-if not (dn_devs.get("eth1", {}).get("up") is False and dn_devs.get("eth2", {}).get("up") is True):
-    raise SystemExit(f"expected eth1 DOWN & eth2 UP after black-hole: {dn_devs}")
-if f"dst={wan1_ip}" in ct_evict:
-    raise SystemExit(f"stale WAN1 conntrack entry survived eviction: {ct_evict}")
-expected_log = f"evicted conntrack/offloaded flows for eth1 ({wan1_ip})"
-if expected_log not in mwan_log:
-    raise SystemExit(f"missing eviction log {expected_log!r} in:\n{mwan_log}")
-if not wan2_ip.startswith("10.88.2."):
-    raise SystemExit(f"expected WAN2_IP starting with 10.88.2., got {wan2_ip!r}")
-if not (f"dst={wan2_ip}" in ct_after and "[OFFLOAD]" in ct_after):
-    raise SystemExit(f"CT_AFTER_FAILOVER missing dst={wan2_ip}/[OFFLOAD]: {ct_after}")
-if f'"client_ip": "10.88.2.' not in mwan_curl:
-    raise SystemExit(f"MWAN_CURL did not fail over to WAN2: {mwan_curl}")
-if rules_left:
-    raise SystemExit(f"stale campus-mwan ip rules remained after stop: {rules_left}")
-print("MWAN_FAILOVER_EVICT_OK")
+def require(condition, reason):
+    if not condition:
+        raise SystemExit(reason)
+
+def connection(name, sport, address):
+    rows = [row for row in (work / name).read_text().splitlines()
+            if f"src=192.168.100.101 dst=203.0.113.10 sport={sport} dport=5555" in row]
+    require(len(rows) == 1 and f"dst={address} " in rows[0] and "[OFFLOAD]" not in rows[0]
+            and "[HW_OFFLOAD]" not in rows[0], f"{name} unexpected NAT or offload for {sport}")
+    return re.search(r"\bid=(\d+)\b", rows[0])[1]
+
+up = {w["dev"]: w for w in load("mwan_stats_up.json")["wans"]}
+down = {w["dev"]: w for w in load("mwan_stats_down.json")["wans"]}
+require(all(up[d]["up"] is True and up[d]["accept_new"] is True
+            for d in ("eth1", "eth2")), "initial paths not admitted")
+failed = down["eth1"]
+require(failed["withdrawal"] == "ProbeOnly" and failed["withdrawal_pending"] is False
+        and all(failed[k] is False for k in ("up", "route_ready", "accept_new", "retain_existing"))
+        and down["eth2"]["accept_new"] is True, "unverified withdrawal")
+routes = [r for r in load("routes-down.json") if r.get("dst") == "default"]
+require(len(routes) == 1 and str(routes[0].get("type")) == "7"
+        and str(routes[0]["protocol"]) == "242", "missing independently verified unreachable default")
+for label in ("gate-up.json", "gate-down.json"):
+    admission = load(label)
+    require(admission["decision"] == "cpu_required" and not admission.get("path")
+            and len(admission["scopes"]) == 4
+            and all(s["decision"] == "cpu_required" for s in admission["scopes"]), "unauthorized admission")
+require(control == first and first.startswith("10.88.1.") and second.startswith("10.88.2."),
+        "UDP echo did not independently confirm both paths")
+require(len({connection(name, 45554, control) for name in ("ct-before", "ct-down", "ct-after")}) == 1,
+        "unrelated connection replaced")
+connection("ct-before", 45555, first)
+connection("ct-after", 45556, second)
+require(load("mwan_curl.txt")["client_ip"] == second, "fresh TCP failed on WAN2")
+require(not rules_left.strip(), "stale rules after stop")
+print("MWAN_WITHDRAWAL_OK")
 PY
 then
-	pass "CampusMWAN failover + selective_sw flowtable conntrack eviction (flush_ct_on_fail=0, ${WAN1_IP} -> ${WAN2_IP}, re-offloaded) & cleanup verified"
+	pass failover "Closed gate, preserved CT identity, verified withdrawal and fresh WAN2 UDP/TCP"
 else
-	fail "CampusMWAN failover + flowtable conntrack eviction check failed"
-	echo "--- mwan_stats_up.json ---"; cat "$WORK/mwan_stats_up.json" 2>/dev/null || true
-	echo "--- mwan_stats_down.json ---"; cat "$WORK/mwan_stats_down.json" 2>/dev/null || true
-	echo "--- mwan_cg_ft.txt ---"; cat "$WORK/mwan_cg_ft.txt" 2>/dev/null || true
-	echo "--- CT_BEFORE ---"; cat "$WORK/mwan_ct_before.txt" 2>/dev/null || true
-	echo "--- CT_AFTER_EVICT ---"; cat "$WORK/mwan_ct_after_evict.txt" 2>/dev/null || true
-	echo "--- CT_AFTER_FAILOVER ---"; cat "$WORK/mwan_ct_after_failover.txt" 2>/dev/null || true
-	echo "--- MWAN_CURL ---"; cat "$WORK/mwan_curl.txt" 2>/dev/null || true
-	echo "--- MWAN_RULES_LEFT ---"; cat "$WORK/mwan_rules_left.txt" 2>/dev/null || true
-	echo "--- MWAN_LOG ---"; cat "$WORK/mwan_log.txt" 2>/dev/null || true
+	fail "CampusMWAN withdrawal or fresh-path verification failed"
 fi
 
+group=wizard
 if vm_wizard; then
-	pass "Authenticated wizard applied single_pc and restored the pre-image after failed WAN-zone verification"
+	pass wizard_rollback "Authenticated wizard applied single_pc and restored the pre-image after failed WAN-zone verification"
 else
 	fail "Authenticated wizard transaction or rollback failed"
 fi
 
+
+group=policy
 # 8.6 Test UARF zero-fingerprint 'F'-fill mode + DPI Desync (first-packet reorder + low-TTL fake inject)
 vm_ssh "
 uci set campusguard.main.mode='single_pc'
@@ -1658,14 +1739,14 @@ echo "UARF f_fill + DPI Desync response: $DESYNC_RESP (seqadj_warns=$SEQADJ_WARN
 vm_ssh "uci set campusguard.main.ua_mode='custom'; uci set campusguard.main.desync_reorder='0'; uci set campusguard.main.desync_inject='0'; uci commit campusguard" >/dev/null 2>&1
 EXPECTED_F="$(printf '%45s' '' | tr ' ' 'F')"
 if echo "$DESYNC_RESP" | grep -q "\"user_agent\": \"${EXPECTED_F}\"" && [ "${SEQADJ_WARNS:-1}" = "0" ]; then
-	pass "UARF equal-length 'F'-fill (45B exact) + DPI Desync (reorder & low-TTL inject, 0 seqadj warnings) verified"
+	pass desync "UARF equal-length 'F'-fill (45B exact) + DPI Desync (reorder & low-TTL inject, 0 seqadj warnings) verified"
 else
 	fail "UARF f_fill + DPI Desync check failed (seqadj_warns=$SEQADJ_WARNS, got: $DESYNC_RESP)"
 fi
 
 # 8.7 Stop adversarial WAN1 fingerprint probe & verify SYN + DHCP Option 60 + save fingerprint.json
 if [ -n "$PROBE1_PID" ]; then
-	kill -TERM "$PROBE1_PID" 2>/dev/null || true
+	owned_child "$PROBE1_PID" && kill -TERM "$PROBE1_PID" 2>/dev/null || true
 	wait "$PROBE1_PID" || fail "WAN capture process failed"
 	PROBE1_PID=""
 fi
@@ -1721,7 +1802,7 @@ if bad_syns:
 print(f"PROBE_SYN_OK count={len(syns)}")
 PY
 then
-	pass "WAN1 SYNs verified (TTL 128, IPID 0, DF set, valid options without timestamps); saved fingerprint.json"
+	pass fingerprint "WAN1 SYNs verified (TTL 128, IPID 0, DF set, valid options without timestamps); saved fingerprint.json"
 else
 	fail "Adversarial probe (br_cg_w1) SYN fingerprint assertion failed"
 	head -n 20 "$WORK/probe_w1.jsonl" 2>/dev/null || true
@@ -1742,7 +1823,7 @@ if not ("MSFT 5.0" in opt60_vals):
 print(f"PROBE_DHCP_OK opt60={opt60_vals}")
 PY
 then
-	pass "Adversarial probe (br_cg_w1): WAN1 DHCP option 60 == 'MSFT 5.0' verified"
+	pass wire "Adversarial probe (br_cg_w1): WAN1 DHCP option 60 == 'MSFT 5.0' verified"
 else
 	fail "Adversarial probe (br_cg_w1) WAN1 DHCP option 60 check failed"
 	grep '"type":"dhcp"' "$WORK/probe_w1.jsonl" 2>/dev/null | head -n 10 || true
@@ -1750,7 +1831,11 @@ fi
 
 echo ""
 echo "----------------------------------------------------------"
-vm_reboot
+group=reboot
+
+vm_migration
+vm_reboot overlay
 echo "  CampusWRT x86_64 VM E2E Result: PASS=$PASS_CNT  FAIL=$FAIL_CNT"
 echo "----------------------------------------------------------"
 [ "$FAIL_CNT" -eq 0 ]
+vm_shutdown

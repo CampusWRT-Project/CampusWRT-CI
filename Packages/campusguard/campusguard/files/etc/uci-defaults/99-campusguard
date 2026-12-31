@@ -24,16 +24,10 @@ cg_dhcp_fp="$(uci -q get campusguard.main.dhcp_fingerprint || echo windows)"
 [ "$cg_mode" = "single_mb" ] && [ "$cg_dhcp_fp" = "windows" ] && cg_dhcp_fp="android"
 if [ "$cg_enabled" = "1" ] && [ "$cg_dhcp_fp" = "windows" ] && [ "$(uci -q get network.wan.proto)" = "dhcp" ]; then
 	. /lib/campusguard/dhcp_fingerprint.sh
-	cg_save_dhcp_options wan || exit 1
-	uci set network.wan.hostname="$pc_host"
-	uci set network.wan.vendorid='MSFT 5.0'
-	uci set network.wan.sendclientid='hardware'
-	uci set network.wan.defaultreqopts='0'
-	uci set network.wan.classlessroute='0'
-	uci set network.wan.reqopts='1 3 6 15 31 33 43 44 46 47 119 121 249 252'
+	cg_apply_dhcp_profile wan windows || exit 1
 	cur_metric="$(uci -q get network.wan.metric || true)"
 	[ -n "$cur_metric" ] || uci set network.wan.metric='10'
-	uci commit network
+	uci commit network || exit 1
 fi
 
 if [ ! -f /etc/campusguard/.migrated_v1 ]; then
@@ -53,9 +47,10 @@ fi
 
 # 4. Ensure dnsmasq loads dynamic runtime rules from /tmp/dnsmasq.d (zero flash wear)
 mkdir -p /tmp/dnsmasq.d
-if [ -z "$(uci -q get dhcp.@dnsmasq[0].confdir)" ]; then
+if [ ! -e /etc/campusguard/dns.json ] && ! uci -q get dhcp.@dnsmasq[0].confdir >/dev/null; then
 	uci set dhcp.@dnsmasq[0].confdir='/tmp/dnsmasq.d'
-	uci commit dhcp
+	uci commit dhcp || exit 1
+	[ "$(uci -q get dhcp.@dnsmasq[0].confdir)" = /tmp/dnsmasq.d ] || exit 1
 fi
 
 if [ ! -f /etc/campusguard/.migrated_v1 ]; then
@@ -140,6 +135,7 @@ fi
 
 chmod 600 /etc/config/campusguard || exit 1
 if [ ! -f /etc/campusguard/.migrated_v1 ]; then
+	[ "$(uci -q get firewall.@defaults[0].forward)" = REJECT ] || exit 1
 	mkdir -p /etc/campusguard && touch /etc/campusguard/.migrated_v1 || exit 1
 fi
 exit 0

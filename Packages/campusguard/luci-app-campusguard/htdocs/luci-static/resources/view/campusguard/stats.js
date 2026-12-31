@@ -551,7 +551,7 @@ return view.extend({
 			offTag = 'ECM安全回退';
 		if (off.backend && off.backend !== 'none')
 			offTag += off.observed ? ' · 已观测命中' : off.installed ? ' · 已授权，待观测' : ' · 未获路径授权';
-		els.nft_sets_2.textContent = '封禁 ' + (sets.banned_ips || 0) + ' · 入表 ' + fmtNum(this._rel(flat, 'flow_offload_pkts')) +
+		els.nft_sets_2.textContent = '封禁 ' + (sets.banned_ips || 0) + ' · 流表添加规则命中 ' + (d.nft?.loaded ? fmtNum(this._rel(flat, 'flow_offload_pkts')) : '—') +
 			(offTag ? (' · ' + offTag) : '') + (off.macvlan_limit_warn ? ' · 多拨超表' : '');
 
 		// Dual-WAN panel visibility & update

@@ -186,6 +186,12 @@ ca_probe() (
 	ca_sentinel "$code" "$body" "$expected"
 )
 
+ca_now_ms() {
+	awk -F '[. ]' 'NR==1 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9][0-9]$/ {
+		printf "%.0f\n", $1*1000+$2*10; ok=1
+	} END {exit !ok}' /proc/uptime
+}
+
 ca_attempt_begin() {
 	umask 077
 	CA_ADAPTER="$1"
@@ -198,7 +204,9 @@ ca_attempt_begin() {
 	CA_SLOT="/tmp/campusauth/recovery-$CA_EPOCH"
 	exec 6>"/var/lock/campuswrt-recovery-$CA_EPOCH.lock"
 	flock -n 6 || return 1
-	CA_NOW="$(cut -d. -f1 /proc/uptime)" || return 1
+	CA_STARTED="$(ca_now_ms)" || return 1
+	CA_NOW=$((CA_STARTED/1000))
+	CA_OPERATION="$(ucode /lib/campusauth/receipt.uc begin)" || return 1
 	if [ -s "$CA_SLOT" ] && read -r retry < "$CA_SLOT" && [ "$CA_NOW" -lt "$retry" ]; then
 		flock -u 6
 		return 1
@@ -221,10 +229,10 @@ ca_attempt_finish() {
 	esac
 	[ -n "$CA_ID" ] || return 1
 	[ "$(cat "/sys/class/net/$CA_DEV/ifindex" 2>/dev/null)" = "$CA_EPOCH" ] || result=superseded
-	now="$(cut -d. -f1 /proc/uptime)" || return 1
-	record="$(printf '{"v":1,"attempt_id":"%s","link_epoch":%s,"adapter":"%s","stage":"terminal","submitted":%s,"outcome":"%s","reason":"%s","retry_after_s":%s,"completed_mono_ms":%s000}' \
-		"$CA_ID" "$CA_EPOCH" "$CA_ADAPTER" "$CA_SUBMITTED" "$result" "$result" "$retry" "$now")"
-	printf '%s\n' "$((now+retry))" > "$CA_SLOT.new" && mv "$CA_SLOT.new" "$CA_SLOT" || return 1
+	now="$(ca_now_ms)" || return 1
+	record="$(printf '{"v":1,"attempt_id":"%s","link_epoch":%s,"adapter":"%s","stage":"terminal","submitted":%s,"outcome":"%s","reason":"%s","retry_after_s":%s,"completed_mono_ms":%s,"started_mono_ms":%s,%s}' \
+		"$CA_ID" "$CA_EPOCH" "$CA_ADAPTER" "$CA_SUBMITTED" "$result" "$result" "$retry" "$now" "$CA_STARTED" "$CA_OPERATION")"
+	printf '%s\n' "$((now/1000+retry))" > "$CA_SLOT.new" && mv "$CA_SLOT.new" "$CA_SLOT" || return 1
 	(
 		exec 5>/var/lock/campusauth-ledger.lock
 		flock -w 2 5 || exit 1

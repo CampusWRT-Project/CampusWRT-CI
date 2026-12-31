@@ -18,6 +18,27 @@ const callQosSetPriority = rpc.declare({
 	params: ['ip', 'priority', 'lease_epoch']
 });
 
+function routeConflicts(rows, mode) {
+	if (mode !== 'dual_split') return [];
+	const seen = new Map(), conflicts = new Set();
+	for (const row of rows) {
+		if (row.enabled === '0' || !['pc', 'mobile'].includes(row.route) ||
+		    !/^([0-9]{1,3}\.){3}[0-9]{1,3}$/.test(row.ip || '') ||
+		    row.ip.split('.').some(part => Number(part) > 255)) continue;
+		if (seen.has(row.ip) && seen.get(row.ip) !== row.route) conflicts.add(row.ip);
+		if (seen.size >= 128 && !seen.has(row.ip)) return null;
+		seen.set(row.ip, row.route);
+	}
+	return Array.from(conflicts);
+}
+
+function warnRoutes() {
+	const ips = routeConflicts(uci.sections('campusguard', 'client'), uci.get('campusguard', 'main', 'mode'));
+	if (!ips || ips.length) ui.addNotification(null, E('p', {}, [ips ?
+		_('以下 IP 同时指定 PC 和移动出口。新建未标记连接优先走 PC，已有连接保留原标记。') + ' ' + ips.join(', ') :
+		_('终端过多，出口冲突检查未完成。')]), 'warning');
+}
+
 function clsPill(cls) {
 	if (cls === 'pc') return cgui.pill('info', 'PC · WAN1');
 	if (cls === 'mobile') return cgui.pill('purple', 'Mobile · WAN2');
@@ -34,6 +55,7 @@ return view.extend({
 
 	render: function(data) {
 		cgui.injectCss();
+		warnRoutes();
 		const clients = data[0] || [];
 		let s, o;
 
@@ -59,6 +81,7 @@ return view.extend({
 			if (routeVal !== null) uci.set('campusguard', sid, 'route', routeVal);
 			if (banVal !== null) uci.set('campusguard', sid, 'ban', banVal ? '1' : '0');
 			if (httpdnsVal !== null && httpdnsVal !== undefined) uci.set('campusguard', sid, 'httpdns_bypass', httpdnsVal ? '1' : '0');
+			warnRoutes();
 			return uci.save().then(function() {
 				return uci.apply();
 			}).then(function() {

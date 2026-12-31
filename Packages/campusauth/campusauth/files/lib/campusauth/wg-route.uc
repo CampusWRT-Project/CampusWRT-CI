@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import * as fs from 'fs';
-import { local_out } from './mwan.uc';
+import { local_out, witness } from './mwan.uc';
 const host=ARGV[0], file='/tmp/campusauth/wg-route.json';
 function check(v) { if (!v) die('ambiguous endpoint route\n'); }
 function read(cmd) {
@@ -8,8 +8,8 @@ function read(cmd) {
 	check(p.close()==0 && length(data)<=65536);
 	return json(data);
 }
-function current() {
-	let routes=read('show table main exact '+host+'/32');
+function current(addr) {
+	let routes=read('show table main exact '+(addr || host)+'/32');
 	check(length(routes)<=1);
 	return routes[0];
 }
@@ -25,7 +25,7 @@ function validate(r) {
 	for (let k in keys(r)) check(index(['dev','dst','gateway','prefsrc','metric','protocol','flags','scope'],k)>=0);
 }
 function replace(r) {
-	let cmd='ip -4 route replace '+host+'/32'+(r.gateway?' via '+r.gateway:'')+' dev '+r.dev+
+	let cmd='ip -4 route replace '+r.dst+'/32'+(r.gateway?' via '+r.gateway:'')+' dev '+r.dev+
 		(r.prefsrc?' src '+r.prefsrc:'')+(r.metric?' metric '+r.metric:'')+' table main proto '+r.protocol;
 	check(system(cmd)==0);
 }
@@ -44,7 +44,7 @@ function delegated() {
 	// MWAN preference 900 gives a delegated main-table /32 precedence
 	// over the marked default. Verify the latter independently, then
 	// recheck the actual endpoint after the atomic route replacement.
-	let probe=host=='198.18.0.1'?'198.18.0.2':'198.18.0.1';
+	let probe=witness(read('show table all'),host);
 	let out=read('get '+probe+' from '+p.source+' mark '+sprintf('0x%x',(p.slot+1)<<26));
 	check(length(out)==1 && out[0].dev===p.dev && int(out[0].table)===p.table &&
 		(out[0].gateway ?? null)===p.gateway);
@@ -57,7 +57,7 @@ if (!multi && fs.lstat('/tmp/campuswrt/owner-lease.json')) {
 	check(l.schema_version===1 && l.phase==='active' && l.owner==='none' &&
 		l.boot_id===trim(fs.readfile('/proc/sys/kernel/random/boot_id')));
 }
-if (!old && !multi) exit(0);
+
 let defs=multi?[delegated()]:read('show table main default');
 check(length(defs)==1);
 let d=defs[0];
@@ -67,30 +67,91 @@ function effective() {
 	check(length(out)==1 && out[0].dev===d.dev && out[0].gateway==d.gateway &&
 		(!multi || (out[0].prefsrc===d.prefsrc && same(d,delegated()))));
 }
-if (!old) { effective(); exit(0); }
-validate(old);
-if (old.dev==d.dev && old.gateway==d.gateway && (!multi || old.prefsrc==d.prefsrc)) {
+let peer=ARGV[4], phase=ARGV[5], st=fs.lstat(file), journal={peer,iface:ARGV[1]};
+if (st) {
+	check(st.type==='file' && st.uid===0 && st.mode===0600 && st.size<=8192);
+	journal=json(fs.readfile(file,8193));
+	check(journal.peer===peer && journal.iface===ARGV[1]);
+}
+function save() {
+	let body=sprintf('%J',journal), f=fs.open(file+'.new','w',0600);
+	check(length(body)<=8192 && f && f.write(body)==length(body) && f.close() && fs.rename(file+'.new',file));
+}
+function undo(pair) {
+	if (!pair?.owned) return;
+	let row=pair.owned, prior=pair.prior;
+	check(length(iptoarr(row.dst))===4 && prior.dst===row.dst && match(prior.protocol,/^[0-9]+$/));
+	validate(prior);
+	if (same(current(row.dst),prior)) return;
+	check(same(current(row.dst),row));
+	replace(prior);
+	check(same(current(row.dst),prior));
+}
+let a=journal.active, b=journal.candidate;
+if (phase==='abort') {
+	check(b?.host===host);
+	if (a?.owned && a.host===host && b.owned && same(current(),b.owned)) {
+		replace(a.owned);
+		check(same(current(),a.owned));
+	} else undo(b);
+	delete journal.candidate;
+	save();
+	exit(0);
+}
+if (phase==='commit') {
+	check(b?.host===host && b.endpoint===ARGV[6]);
+	effective();
+	if (b.owned) check(same(current(),b.owned));
+	if (a && a.host!==host) {
+		undo(a);
+		// If journal publication fails, retain the candidate. A retry
+		// can observe the already restored A without inventing a writer.
+	}
+	journal.active=b;
+	delete journal.candidate;
+	save();
+	exit(0);
+}
+check(phase==='prepare');
+if (b) {
+	check(b.host===host && b.endpoint===ARGV[6]);
+	if (b.owned) check(same(old,b.owned));
 	effective();
 	exit(0);
 }
-check(match(old.protocol || '',/^[0-9]+$/) && (old.dev==ARGV[2] ||
-	(old.protocol=='243' && same(old,json(fs.readfile(file) || '{}')))));
-for (let f in ['/etc/iproute2/rt_protos','/usr/lib/iproute2/rt_protos',...fs.glob('/etc/iproute2/rt_protos.d/*'),...fs.glob('/usr/lib/iproute2/rt_protos.d/*')])
-	check(!match(fs.readfile(f)||'',/(^|\n)\s*243\s/));
-for (let r in read('show table all proto 243')) check(same(r,old));
-let next={dst:host,dev:d.dev,protocol:'243',flags:[]};
-if (d.prefsrc) next.prefsrc=d.prefsrc;
-if (d.gateway) next.gateway=d.gateway;
-else next.scope='253';
-if (old.metric) next.metric=old.metric;
-check(same(current(),old));
-replace(next);
+if (a?.owned) check(same(current(a.host),a.owned));
+for (let route in read('show table all proto 243')) {
+	// iproute2 omits the protocol selected by the filter.
+	if (route.table!=null) { check(int(route.table)===254); delete route.table; }
+	check(same({...route,protocol:route.protocol ?? '243'},a?.owned));
+}
+b={host,endpoint:ARGV[6],previous:ARGV[7],keepalive:ARGV[8]};
+if (a?.host===host && a.owned) { b.owned=a.owned; b.prior=a.prior; }
+if (old) validate(old);
+if (old && (old.dev!==d.dev || old.gateway!=d.gateway || (multi && old.prefsrc!==d.prefsrc))) {
+	check(match(old.protocol || '',/^[0-9]+$/) && (old.dev===ARGV[2] || same(old,a?.owned)));
+	for (let f in ['/etc/iproute2/rt_protos','/usr/lib/iproute2/rt_protos',...fs.glob('/etc/iproute2/rt_protos.d/*'),...fs.glob('/usr/lib/iproute2/rt_protos.d/*')])
+		check(!match(fs.readfile(f)||'',/(^|\n)\s*243\s/));
+	let next={dst:host,dev:d.dev,protocol:'243',flags:[]};
+	if (d.prefsrc) next.prefsrc=d.prefsrc;
+	if (d.gateway) next.gateway=d.gateway;
+	else next.scope='253';
+	if (old.metric) next.metric=old.metric;
+	b.prior=b.prior ?? old;
+	b.owned=next;
+}
+journal.candidate=b;
+save();
 try {
-	check(same(current(),next));
+	if (b.owned && !same(old,b.owned)) {
+		check(same(current(),old));
+		replace(b.owned);
+		check(same(current(),b.owned));
+	}
 	effective();
-	let body=sprintf('%J',next);
-	check(fs.writefile(file+'.new',body)==length(body) && fs.rename(file+'.new',file));
 } catch(e) {
-	if (same(current(),next)) { replace(old); check(same(current(),old)); }
+	if (b.owned && same(current(),b.owned)) replace(old);
+	delete journal.candidate;
+	save();
 	exit(1);
 }

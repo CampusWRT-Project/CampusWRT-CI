@@ -236,6 +236,7 @@ cg_start() {
 	[ "$(uci -q get campusmwan.main.enabled)" != 1 ] || route_owner=mwan
 	network_get_device CAMPUSWRT_MANAGEMENT_DEV lan || return 1
 	export CAMPUSWRT_MANAGEMENT_DEV
+	cg_preflight || return 1
 	route_token="$(/lib/campusguard/owner.sh "$route_owner")" || return 1
 	CG_ROUTE_TOKEN="$route_token"
 	export CG_ROUTE_TOKEN
@@ -329,7 +330,10 @@ cg_start() {
 	fi
 
 	# 5. DNS telemetry blocklist, AAAA/HTTPS filter, NTP server, campus DHCP DNS passthrough & nftset DPI split
-	cg_apply_dns_rules "$mode" "$dns_telemetry_block" "$dns_filter_aaaa" "$ntp_hijack" "$dpi_split" "$dns_campus_passthrough" "$wan_pc_iface" "$dns_upstream_mode" "$dns_block_httpdns" "$block_pcdn" "$ipv6_guard" "$ipv6_nat66" || return 1
+	cg_apply_dns_rules "$mode" "$dns_telemetry_block" "$dns_filter_aaaa" "$ntp_hijack" "$dpi_split" "$dns_campus_passthrough" "$wan_pc_iface" "$dns_upstream_mode" "$dns_block_httpdns" "$block_pcdn" "$ipv6_guard" "$ipv6_nat66" || {
+		[ "$?" = 2 ] || return 1
+		logger -t campusguard "DNS activation deferred until a local verification question is configured"
+	}
 
 	# 5.5 IPv6 LAN RA/DHCPv6 & ULA NAT66 leak guard
 	cg_apply_ipv6_policy "$ipv6_guard" "$ipv6_nat66" "$wan_pc_iface" || return 1
@@ -495,14 +499,14 @@ stop_service() {
 	cg_clear_nft_rules || stop_rc=1
 	cg_clear_policy_routes "$pc_table" "$mb_table" || stop_rc=1
 	[ "$stop_rc" != 0 ] || cg_teardown_managed_dual_wan "$wan_mb_iface" || stop_rc=1
-	cg_clear_dns_rules || stop_rc=1
+	if [ "$enabled" != 1 ]; then cg_clear_dns_rules || stop_rc=1; fi
 	cg_restore_ipv6_policy || stop_rc=1
 	# Only strip CampusGuard's WAN DHCP fingerprint & restore tcp_timestamps when
 	# CampusGuard is actually disabled (avoid bouncing WAN DHCP on a normal restart).
 	if [ "$enabled" != "1" ]; then
 		[ "$stop_rc" != 0 ] || cg_restore_firewall || stop_rc=1
 		cg_apply_dhcp_profile "$wan_pc_iface" none || stop_rc=1
-		if [ -f "/etc/campusguard/dhcp_orig_${wan_mb_iface}.env" ]; then
+		if [ -f /etc/campusguard/dhcp.json ]; then
 			cg_apply_dhcp_profile "$wan_mb_iface" none || stop_rc=1
 		fi
 		cg_restore_tcp_ts || stop_rc=1

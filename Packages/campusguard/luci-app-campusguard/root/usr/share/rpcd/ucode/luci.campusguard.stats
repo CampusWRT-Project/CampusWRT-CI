@@ -152,8 +152,8 @@ function read_nft_stats(terse) {
 	const fp = popen(nft_cmd);
 	if (fp) {
 		const raw = fp.read('all');
-		fp.close();
-		if (raw && length(raw) > 2) {
+		const ok = fp.close() === 0;
+		if (ok && raw && length(raw) > 2) {
 			try {
 				const doc = json(raw);
 				const items = doc?.nftables ?? [];
@@ -166,21 +166,31 @@ function read_nft_stats(terse) {
 					if (!item.rule)
 						continue;
 					const rule = item.rule;
-					let tag = rule.comment;
+					if (rule.family !== 'inet' || rule.table !== 'campusguard') continue;
+					let tag = rule.comment == 'cg_icmp6' ? 'cg_icmp' : rule.comment;
+					let verdict = false;
 					let pkts = 0, bytes = 0, has_counter = false, is_flow_add = false;
 					for (let ex in (rule.expr ?? [])) {
+						if (exists(ex,'drop')) verdict=true;
 						if (ex.counter) {
+							if (has_counter || type(ex.counter.packets)!='int' || type(ex.counter.bytes)!='int' ||
+							    ex.counter.packets<0 || ex.counter.bytes<0) { has_counter=false; break; }
 							pkts = +(ex.counter.packets ?? 0);
 							bytes = +(ex.counter.bytes ?? 0);
 							has_counter = true;
-						} else if (ex.flow) {
-							is_flow_add = true;
+						} else if (ex.flow || ex.flow_offload) {
+							let flow=ex.flow ?? ex.flow_offload;
+							is_flow_add=(flow.op ?? 'add')==='add' && index(['cg_ft','@cg_ft'],flow.flowtable ?? flow.name)>=0;
 						}
 					}
 					if (!has_counter)
 						continue;
-					if (!tag && is_flow_add)
-						tag = 'cg_flow_offload';
+					if (tag=='cg_ban' && (!verdict || index(['prerouting_classify','forward_guard'],rule.chain)<0)) continue;
+					if (tag=='cg_icmp' && (!verdict || rule.chain!='forward_guard')) continue;
+					if (tag=='cg_terminal' || !tag || tag=='cg_flow_offload') {
+						if (!is_flow_add || rule.chain!='forward_offload') continue;
+						tag='cg_flow_offload';
+					}
 					if (tag && exists(counters, tag)) {
 						counters[tag].p += pkts;
 						counters[tag].b += bytes;
@@ -190,7 +200,7 @@ function read_nft_stats(terse) {
 					_nft_sets_cache = { ...sets };
 					_nft_sets_ts = now;
 				}
-			} catch (e) {}
+			} catch (e) { loaded=false; }
 		}
 	}
 

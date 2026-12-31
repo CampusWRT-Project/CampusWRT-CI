@@ -2,6 +2,7 @@
 // Shared by the launcher, dispatch gate and the rpcd worker. Never promote
 // an old receipt on the strength of a new stats file (or vice versa).
 import * as fs from 'fs';
+import { publish as replace_record } from './runtime.uc';
 import { gated } from './flow_gate.uc';
 import { connect } from 'ubus';
 
@@ -42,11 +43,8 @@ export function record(path,limit) {
 	catch(e) { return null; }
 }
 export function publish(path,obj,limit) {
-	let body=sprintf('%J',obj);
-	if (length(body)>limit) die('oversized_state');
-	let f=fs.open(path+'.new','w',0600);
-	if (!f || f.write(body)!=length(body) || !f.close() || !fs.rename(path+'.new',path))
-		die('publication_failed');
+	// The shared atomic writer checks block and inode headroom at path.
+	replace_record(path,obj,limit);
 }
 export function identity(o) {
 	return o?.schema_version===1 && o.boot_id===boot_id() && id32(o.operation_id) &&
@@ -190,6 +188,7 @@ export function admission(b,q,verified) {
 	if (b.qos && !q) verified=false;
 	if (q && q.expires_ms<=now) verified=false;
 	if (q && q.expires_ms<until) until=q.expires_ms;
+	if (now==null || until<=now || (b.ecn_policy==='explicit_clear' && b.qos)) verified=false;
 	let common={...ecn(b.ecn_policy),decision:'cpu_required',state:verified?'verified':'uncertain'};
 	let scopes=[];
 	for (let family in [4,6]) for (let direction in ['up','down']) {

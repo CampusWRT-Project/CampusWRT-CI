@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Independent backend log, translated tuple and held/new TCP observations."""
 import json
-from pathlib import Path
 import secrets
 import socket
 import socketserver
 import sys
 import time
+from pathlib import Path
 
 DEST = ('203.0.113.10', 18080)
 
@@ -17,8 +17,8 @@ def serve(leg, path):
             for line in self.rfile:
                 if len(line) != 33:
                     break
-                record = dict(backend=leg, nonce=line.strip().decode('ascii'),
-                              source=self.client_address[0], port=self.client_address[1])
+                record = {'backend': leg, 'nonce': line.strip().decode('ascii'),
+                              'source': self.client_address[0], 'port': self.client_address[1]}
                 data = (json.dumps(record) + '\n').encode()
                 with open(path, 'ab', buffering=0) as log:
                     log.write(data)
@@ -51,26 +51,27 @@ def sample(leg, nonce):
 
 
 def continuity(leg, path):
-    with socket.create_connection(DEST, timeout=1) as held, held.makefile('rwb', buffering=0) as io:
-        with open(path, 'w', buffering=1) as log:
-            while True:
-                start = time.monotonic()
-                for channel in ('held', 'new'):
-                    try:
-                        nonce = secrets.token_hex(16)
-                        if channel == 'held':
-                            exchange(io, nonce, leg)
-                        else:
-                            with socket.create_connection(DEST, timeout=.5) as fresh, \
-                                    fresh.makefile('rwb', buffering=0) as f:
-                                exchange(f, nonce, leg)
-                        result = 'continued'
-                    except TimeoutError:
-                        result = 'timeout'
-                    except (OSError, ValueError):
-                        result = 'reset'
-                    print(time.monotonic_ns(), channel, result, file=log)
-                time.sleep(max(0, .25-(time.monotonic()-start)))
+    with (socket.create_connection(DEST, timeout=1) as held,
+          held.makefile('rwb', buffering=0) as io,
+          open(path, 'w', buffering=1) as log):
+        while True:
+            start = time.monotonic()
+            for channel in ('held', 'new'):
+                try:
+                    nonce = secrets.token_hex(16)
+                    if channel == 'held':
+                        exchange(io, nonce, leg)
+                    else:
+                        with socket.create_connection(DEST, timeout=.5) as fresh, \
+                                fresh.makefile('rwb', buffering=0) as f:
+                            exchange(f, nonce, leg)
+                    result = 'continued'
+                except TimeoutError:
+                    result = 'timeout'
+                except (OSError, ValueError):
+                    result = 'reset'
+                print(time.monotonic_ns(), channel, result, file=log)
+            time.sleep(max(0, .25-(time.monotonic()-start)))
 
 
 def verify(work, leg, nonce):

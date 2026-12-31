@@ -14,22 +14,52 @@ const preview = op('preview_v2', ['intent', 'base_generation']);
 const apply = op('apply_v2', ['plan_id', 'request_id']);
 const operation = op('operation_v2', ['operation_id']);
 const confirmOperation = op('confirm_v2', ['operation_id', 'desired_generation']);
-const replaceSecret = rpc.declare({ object: 'luci.campusauth.secrets', method: 'replace_v2',
-	params: ['account','action','username','password'], expect: {} });
+const capabilities = op('capabilities_v3', []);
+const confirmProtected = op('confirm_protected_v3', ['operation_id', 'desired_generation']);
+const stageSecret = rpc.declare({
+	object: 'luci.campusauth.secrets',
+	method: 'stage_v3',
+	params: [ 'account', 'action', 'username', 'password', 'plan_id', 'request_id' ],
+	expect: {}
+});
 
-async function callWizard(mode, auth, username, password, province, profile) {
-	const intent = { mode: mode, auth: auth, province: province, esurfing_profile: profile };
-	let p = await preview(intent, 0);
-	if (p.code === 'stale_base') p = await preview(intent, p.desired_generation);
-	if (!p.ok) return p;
-	if (username || password) {
-		const saved = await replaceSecret(auth, 'replace', username, password);
-		if (!saved.ok) return saved;
-	}
+async function callWizard(mode, auth, username, password, province, profile, protect) {
+	const caps = await capabilities();
+	const methods = [
+		'preview_v2', 'apply_v2', 'operation_v2', 'confirm_v2', 'confirm_protected_v3'
+	];
+	if (caps.protocol !== 3 || caps.protected !== true || caps.staging !== true ||
+	    !Array.isArray(caps.methods) || !methods.every(name => caps.methods.includes(name)))
+		return { ok: false, code: 'upgrade_required' };
+
 	const bytes = window.crypto.getRandomValues(new Uint8Array(16));
-	const request = Array.from(bytes, function(v) { return v.toString(16).padStart(2, '0'); }).join('');
+	const request = Array.from(bytes, v => v.toString(16).padStart(2, '0')).join('');
+	const intent = {
+		mode, auth, province,
+		esurfing_profile: profile,
+		protocol: 3,
+		account: !!(username || password),
+		protected: protect
+	};
+	let p = await preview(intent, 0);
+	if (p.code === 'stale_base')
+		p = await preview(intent, p.desired_generation);
+	if (!p.ok)
+		return p;
+	if (p.protocol !== 3 || p.protected !== protect || !/^[0-9a-f]{32}$/.test(p.plan_id) ||
+	    !Array.isArray(p.changes) || !Number.isInteger(p.keys))
+		return { ok: false, code: 'upgrade_required' };
+
+	if (!window.confirm(_('将复核 %d 个配置项，修改 %d 项。继续应用？').format(p.keys, p.changes.length)))
+		return { ok: false, code: 'cancelled' };
+	if (intent.account) {
+		const saved = await stageSecret(auth, 'replace', username, password, p.plan_id, request);
+		if (saved.ok !== true)
+			return saved;
+	}
 	let r = await apply(p.plan_id, request);
-	if (r.accepted !== true) return r;
+	if (r.accepted !== true || r.unchanged === true)
+		return r;
 	const id = r.operation_id;
 	const generation = r.desired_generation;
 	if (!/^[0-9a-f]{32}$/.test(id) || r.request_id !== request || !Number.isInteger(generation) || generation < 1)
@@ -40,6 +70,11 @@ async function callWizard(mode, auth, username, password, province, profile) {
 		r = await operation(id);
 		if (r.operation_id !== id || r.request_id !== request)
 			throw new Error(_('操作回执不匹配。'));
+	}
+	if (r.phase === 'awaiting_confirmation' && protect && r.desired_generation === generation) {
+		if (!window.confirm(_('新配置已验证。确认当前管理连接可用并保留配置？取消后将超时回滚。')))
+			return { ok: false, code: 'confirmation_pending' };
+		r = await confirmProtected(id, generation);
 	}
 	if (r.phase === 'applied') {
 		r = await confirmOperation(id, generation);
@@ -70,15 +105,13 @@ return view.extend({
 			E('option', { 'value': 'dual_split' }, '双终端分流（PC→WAN1 / 手机→WAN2）')
 		]);
 
+		const protect = E('input', { type: 'checkbox' });
 		const authSel = E('select', { 'class': 'cbi-input-select' }, [
 			E('option', { 'value': 'none' }, '无需客户端（纯 DHCP / 网页手动登录）'),
 			E('option', { 'value': 'weblogin' }, '开源网页自动登录 (WebLogin / 深澜 / 锐捷)'),
-			E('option', { 'value': 'mentohust' }, 'MentoHUST（锐捷 / 赛尔 802.1X）'),
-			E('option', { 'value': 'minieap' }, 'MiniEAP（现代锐捷 V3/V4 802.1X）'),
 			E('option', { 'value': 'drcom' }, 'Dr.COM (DogCom)'),
 			E('option', { 'value': 'atclient' }, '安朗 / 安腾 (ATClient UDP 3848)'),
 			E('option', { 'value': 'esurfing' }, '天翼校园 / 飞Young（湖北 / 云南）'),
-			E('option', { 'value': 'netkeeper' }, 'NetKeeper / 闪讯 PPPoE 多省拨号')
 		]);
 
 		const esSel = E('select', { 'class': 'cbi-input-select', 'style': 'display:none' }, [
@@ -285,13 +318,13 @@ return view.extend({
 							const btn = ev.currentTarget;
 							if (btn.disabled) return;
 							btn.disabled = true;
-							return callWizard(modeSel.value, authSel.value, userInp.value, passInp.value, nkSel.value, esSel.value).then(function(res) {
+							return callWizard(modeSel.value, authSel.value, userInp.value, passInp.value, nkSel.value, esSel.value, protect.checked).then(function(res) {
 								const verified = res && res.ok === true && res.ready === true && res.operation_id && res.applied_generation > 0 && res.phase === 'applied' && res.applied_generation === res.desired_generation;
 								ui.addNotification(null, E('p', verified ? _('服务状态已核验。') :
 									_('尚未核验生效') + ' · ' + (res?.phase || res?.code || 'unknown')), verified ? 'info' : 'warning');
 								setTimeout(function() { callDiag().then(renderDiagTable); }, 1500);
-							}).catch(function(err) {
-								ui.addNotification(null, E('p', {}, [_('向导应用失败：') + String(err)]), 'error');
+							}).catch(function() {
+								ui.addNotification(null, E('p', {}, [_('向导应用失败。请重新检查服务状态。')]), 'error');
 							}).finally(function() {
 								passInp.value = '';
 								btn.disabled = false;
@@ -309,6 +342,7 @@ return view.extend({
 						E('div', { 'class': 'cw-step-hd' }, [E('span', { 'class': 'cw-step-num' }, '2'), _('选择校园网认证方式')]),
 						E('div', { 'style': 'font-size:12px;opacity:.72;' }, _('选择学校对应的拨号或网页认证协议')),
 						authSel,
+						E('label', {}, [protect, _('启用保护确认，连接丢失时回滚')]),
 						webHint,
 						esSel,
 						nkSel

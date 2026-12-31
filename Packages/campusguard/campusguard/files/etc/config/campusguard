@@ -34,6 +34,10 @@ config main 'main'
 	option dns_telemetry_block '1'
 	# DNS Upstream Mode: doh (DoH + campus domain passthrough) | campus_dhcp (use WAN DHCP school DNS directly)
 	option dns_upstream_mode 'doh'
+	# Verified DoH activation requires a site-owned A question and expected IPv4 or NXDOMAIN.
+	# No external DNS health-check target is selected by the firmware.
+	# option dns_probe_name 'health.example.test'
+	# option dns_probe_answer '192.0.2.10'
 	# Integrated https-dns-proxy DoH upstream preset: cn_dual | ali_only | tencent_only | cf_google | custom
 	option doh_preset 'cn_dual'
 	option doh_primary_url 'https://223.5.5.5/dns-query'

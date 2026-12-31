@@ -15,7 +15,7 @@ define Package/campusguard
   CATEGORY:=Network
   TITLE:=Campus Network Anti-Detection & Dual-Terminal Orchestrator
   PKGARCH:=all
-  DEPENDS:=+uarf +ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-ubus +nftables-json +ip-full +conntrack +kmod-macvlan +kmod-sched-bpf +kmod-nft-queue +kmod-nf-conntrack-netlink +kmod-nft-offload +curl +tcpdump-mini +flock +openssl-util
+  DEPENDS:=+uarf +ucode +ucode-mod-fs +ucode-mod-resolv +ucode-mod-uci +ucode-mod-ubus +nftables-json +ip-full +conntrack +kmod-macvlan +kmod-sched-bpf +kmod-nft-queue +kmod-nf-conntrack-netlink +kmod-nft-offload +curl +tcpdump-mini +flock +openssl-util
 endef
 
 define Package/campusguard/description

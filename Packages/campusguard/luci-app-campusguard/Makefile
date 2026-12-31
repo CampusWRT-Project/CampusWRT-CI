@@ -3,7 +3,7 @@
 include $(TOPDIR)/rules.mk
 
 LUCI_TITLE:=LuCI Support for CampusGuard
-LUCI_DEPENDS:=+campusguard +luci-base
+LUCI_DEPENDS:=+campusguard +campusauth +luci-base
 LUCI_PKGARCH:=all
 
 PKG_VERSION:=1.0.0

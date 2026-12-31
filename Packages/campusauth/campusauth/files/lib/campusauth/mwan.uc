@@ -101,6 +101,27 @@ export function projection(lines,request) {
 
 // Endpoint repair is stricter than status display. Require a live receipt,
 // generation-fenced path and a unique slot, table and interface.
+// A suppressed main default still permits every more-specific route.
+export function witness(rows,exclude) {
+	let pool=['192.0.2.253','198.18.0.1','198.51.100.253','203.0.113.253',
+		'198.19.255.253','192.0.2.1','198.51.100.1','203.0.113.1'];
+	if (type(rows)!='array') die('unknown_routes');
+	for (let r in rows) {
+		if (r.dst==='default' || r.dst==='0.0.0.0/0') continue;
+		let parts=split(r.dst || '', '/'), ip=iptoarr(parts[0]), bits=int(parts[1] ?? '32');
+		if (length(ip)!=4 || !match(parts[1] ?? '32',/^[0-9]{1,2}$/) || bits<1 || bits>32 || length(parts)>2) die('unknown_prefix');
+		// A delegated host route can override the probe in any table.
+		if (bits!=32 && index(['254','255'],sprintf('%s',r.table ?? '254'))<0) continue;
+		pool=filter(pool,function(addr) {
+			let v=iptoarr(addr);
+			for (let i=0;i<bits;i++) if ((ip[i>>3]^v[i>>3]) & (128>>(i%8))) return true;
+			return false;
+		});
+	}
+	for (let p in pool) if (p!=exclude) return p;
+	die('no_default_witness');
+}
+
 export function local_out() {
 	let v=projection([]), s=v.stats, r=v.receipt, p=s?.local_out;
 	let lease=read('/tmp/campuswrt/owner-lease.json',65536);

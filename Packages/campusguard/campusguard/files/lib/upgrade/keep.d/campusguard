@@ -4,3 +4,5 @@
 /etc/campusguard/dns_managed
 /etc/campusguard/dns_orig_servers
 /etc/campusguard/.migrated_v1
+/etc/campusguard/dhcp.json
+/etc/campusguard/dns.json

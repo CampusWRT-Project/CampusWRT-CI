@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Numeric endpoints only. For webhooks resolve both families once, require
 // every answer to be public, then give curl one pinned IPv4 address.
+import { stdin } from 'fs';
 import * as resolv from 'resolv';
 function allowed(host, local) {
 	let a=iptoarr(host);
@@ -17,7 +18,25 @@ function allowed(host, local) {
 		!(x==203 && y==0 && z==113);
 }
 let host=ARGV[1];
-if (ARGV[0]=='endpoint') {
+if (ARGV[0]=='txt') {
+	let raw=stdin.read(4097) || '', answer, malformed=false;
+	if (length(raw)>4096) exit(1);
+	for (let line in split(raw,'\n')) {
+		if (!match(line,/\btext\s*=/)) continue;
+		let m=match(line,/\btext\s*=\s*"(\[[0-9a-fA-F:]+\]|[0-9.]+):([1-9][0-9]{0,4})"\s*$/);
+		if (!m) { malformed=true; continue; }
+		let ip=iptoarr(replace(m[1],/[\[\]]/g,''));
+		if (!ip) { malformed=true; continue; }
+		let name=arrtoip(ip);
+		if (!allowed(name,false)) exit(1);
+		if (+m[2]>65535) { malformed=true; continue; }
+		let ep=(length(ip)==4?name:'['+name+']')+':'+m[2];
+		if (answer && answer!==ep) exit(1);
+		answer=ep;
+	}
+	if (malformed && answer) exit(1);
+	if (answer) print(answer);
+} else if (ARGV[0]=='endpoint') {
 	if (!allowed(host,false)) exit(1);
 	print(arrtoip(iptoarr(host)));
 } else if (ARGV[0]=='local') {

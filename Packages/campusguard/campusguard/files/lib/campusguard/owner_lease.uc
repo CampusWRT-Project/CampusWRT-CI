@@ -13,9 +13,31 @@ const boot=boot_id(), action=ARGV[0], handover_ms=30000;
 // Compensation must outwait ordinary two-second lock contention, which
 // can itself be the cause of the failed apply or confirmation.
 const aborting=action==='abort' || action==='finish-abort';
+// Stream the advisory sample without holding any writer lock. The final
+// drain below still checks every mark after fencing, including new arrivals.
+function screen() {
+	let old=record(path,65536), to=action==='release-guard'?'none':ARGV[1];
+	if ((old?.owner ?? 'none')!==to && (action!=='release-guard' || old?.owner==='guard')) {
+		let start=boottime(), p=fs.popen('timeout 2 conntrack -L -o extended 2>/dev/null'), n=0;
+		check(p && start!=null,'ct_unknown');
+		while (n<=262144) {
+			let buf=p.read(4096);
+			if (!buf) break;
+			n+=length(buf);
+		}
+		let status=p.close();
+		check(n<=262144,'ct_volume');
+		check(status===0 && boottime()!=null && boottime()-start<2000,'ct_unknown');
+	}
+	return sprintf('%J',[old?.operation_id,old?.owner_generation,old?.owner]);
+}
+let screened;
+if (index(['begin','release-guard','screen'],action)>=0) screened=screen();
+if (action==='screen') exit(0);
 const held=lock_all(aborting ? handover_ms : null);
 private_dir(root);
 let l=record(path,65536), now=boottime();
+if (screened) check(screened===sprintf('%J',[l?.operation_id,l?.owner_generation,l?.owner]),'owner_changed');
 if (fs.lstat(path)) {
 	let st=fs.lstat(path);
 	check(st.type=='file' && st.uid===0 && st.mode===0600 && l?.schema_version===1 &&
@@ -75,7 +97,7 @@ function drained() {
 	}
 	let a=record('/tmp/campusguard/admission.json',32768);
 	check(!fs.stat('/sys/module/ecm') && (!a || (a.decision==='cpu_required' &&
-		index(['withdrawing','uncertain'],a.state)<0)),'offload_unknown');
+		index(['withdrawing','uncertain'],a.offload_state ?? a.state)<0)),'offload_unknown');
 	check(gates_safe(true),'offload_active');
 	l.ct_scope.state='drained';
 	l.offload_state='drained';

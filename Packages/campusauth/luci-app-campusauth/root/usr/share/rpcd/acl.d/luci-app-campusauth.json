@@ -27,7 +27,8 @@
     "write": {
       "ubus": {
         "luci.campusauth.secrets": [
-          "replace_v2"
+          "replace_standalone",
+          "stage_v3"
         ]
       }
     }

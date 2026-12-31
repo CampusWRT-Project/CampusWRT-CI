@@ -24,11 +24,25 @@ export function private_dir(path) {
 	let st=fs.lstat(path);
 	check(st?.type=='directory' && st.uid===0 && st.mode===0700,'unsafe_directory');
 }
+// Reserve one concurrent replacement per mandatory Guard writer on the
+// destination filesystem. Include the caller when its cap exceeds the set.
+export function publication_room(path,limit) {
+	let v=fs.statvfs(fs.dirname(path));
+	check(v?.frsize>0 && v.bsize>0 && v.blocks>0,'unknown_storage');
+	let unit=max(v.bsize,v.frsize), blocks=0;
+	// Lease, operation, budget, boot generation, receipts, admission, mirror.
+	let caps=[65536,16384,4096,4096,4096,4096,4096,4096,32768,32768,32768,limit];
+	for (let cap in caps) blocks+=int((cap+unit-1)/unit)+1;
+	check(v.favail>=max(16,length(caps)) && v.bavail>=blocks*int((unit+v.frsize-1)/v.frsize),'publication_headroom');
+}
 export function publish(path,obj,limit) {
 	let body=sprintf('%J',obj), tmp=path+'.'+nonce();
 	check(length(body)<=limit,'oversized_state');
+	publication_room(path,limit);
 	let f=fs.open(tmp,'wx',0600);
-	if (!f || f.write(body)!=length(body) || !f.close() || !fs.rename(tmp,path)) {
+	check(f,'publication_failed');
+	let written=f.write(body), closed=f.close();
+	if (written!=length(body) || !closed || !fs.rename(tmp,path)) {
 		fs.unlink(tmp);
 		die('publication_failed');
 	}

@@ -306,6 +306,7 @@ jobs:
           else
             verify_kernel_target
             python3 "$GITHUB_WORKSPACE/Scripts/release.py" stage .
+            python3 "$GITHUB_WORKSPACE/Scripts/rootfs.py" "$WRT_TARGET" build_dir/target-*/root-* > upload/rootfs.json
             WRT_KVER=$(find "./bin/targets/$WRT_TARGET/$WRT_SUBTARGET/" -type f -name '*.manifest' -exec grep -oP '^kernel - \K[\d\.]+' {} \; | sed -n '1p')
             WRT_LIST=$(find "./bin/targets/$WRT_TARGET/$WRT_SUBTARGET/" -type f -name '*.manifest' -exec grep -oP '^(luci-theme-|luci-app-|maofan-|uarf|campus-qos|campus-mwan|campusguard|campusauth|campus-netkeeper|esurfingclient)[^ ]*' {} \; | sort -u | tr '\n' ' ')
 
@@ -319,9 +320,11 @@ jobs:
                 gzip -dc "$IMG_GZ" > "$TMP_RAW"
                 if [ -z "$QCOW2" ]; then
                   qemu-img convert -f raw -O qcow2 -c "$TMP_RAW" "./upload/campuswrt-x86-64-efi-${WRT_DATE}.qcow2"
+                  qemu-img compare -f raw -F qcow2 "$TMP_RAW" "./upload/campuswrt-x86-64-efi-${WRT_DATE}.qcow2"
                 fi
                 if [ -z "$VMDK" ]; then
                   qemu-img convert -f raw -O vmdk "$TMP_RAW" "./upload/campuswrt-x86-64-efi-${WRT_DATE}.vmdk"
+                  qemu-img compare -f raw -F vmdk "$TMP_RAW" "./upload/campuswrt-x86-64-efi-${WRT_DATE}.vmdk"
                 fi
                 rm -f "$TMP_RAW"
               fi
@@ -368,7 +371,7 @@ jobs:
           phase=dependencies
           sudo apt-get -yqq update
           sudo apt-get install -y --no-install-recommends \
-            dnsmasq-base iptables iproute2 iputils-ping openssh-client openssl nftables ovmf qemu-system-x86 tcpdump
+            dnsmasq-base iptables iproute2 iputils-ping openssh-client openssl nftables ovmf qemu-system-x86 qemu-utils tcpdump
           phase=image
           IMG_TEST=$(find ./wrt/upload/ -type f -name '*squashfs-combined.img.gz' -print -quit)
           [ -n "$IMG_TEST" ] || IMG_TEST=$(find ./wrt/upload/ -type f -name '*squashfs-combined-efi.img.gz' -print -quit)
@@ -377,14 +380,25 @@ jobs:
             exit 1
           fi
           phase=vm
-          # Allow only fixed labels and line numbers. Guest output, pcap files,
+          # Allow only fixed case labels and failure line numbers. Guest output, pcap files,
           # serial logs and credentials must stay out of the uploaded report.
           : > "$RUNNER_TEMP/trials"
+          : > "$RUNNER_TEMP/boots"
+          run_trial() {
+            local img="$1" ram="$2" boot="$3" log="$RUNNER_TEMP/current-trial"
+            : > "$log"
+            sudo env VM_RAM_MIB="$ram" VM_BOOT_ONLY="$boot" "$GITHUB_WORKSPACE/Scripts/test-x86-vm.sh" "$img" 2>&1 |
+              awk '/^KVM_CHECK PASS case=[a-z]+[.][a-z0-9_]+$/ || /^KVM_CHECK FAIL line=[0-9]+$/ || /^KVM_(GROUP|METRIC|EXIT|MODE|ACCEL) [a-z0-9_= ]+$/ { print; fflush() }' |
+              tee -a "$log" "$REPORT"
+          }
           for ram in 1024 512 256 128; do
-            sudo env VM_RAM_MIB="$ram" "$GITHUB_WORKSPACE/Scripts/test-x86-vm.sh" "$IMG_TEST" 2>&1 |
-              awk '/^KVM_CHECK (PASS|FAIL) line=[0-9]+$/ || /^KVM_METRIC [a-z_]+=[0-9]+$/ { print; fflush() }' |
-              tee -a "$REPORT"
-            printf '%s %s\n' "$ram" "$(sha256sum "$IMG_TEST" | cut -d' ' -f1)" >> "$RUNNER_TEMP/trials"
+            run_trial "$IMG_TEST" "$ram" 0
+            python3 Scripts/vm-evidence.py "$RUNNER_TEMP/current-trial" "$IMG_TEST" "$ram" >> "$RUNNER_TEMP/trials"
+          done
+          shopt -s nullglob
+          for img in ./wrt/upload/*squashfs-combined*.img.gz ./wrt/upload/*.qcow2 ./wrt/upload/*.vmdk; do
+            run_trial "$img" 512 1
+            python3 Scripts/vm-evidence.py "$RUNNER_TEMP/current-trial" "$img" 512 auxiliary >> "$RUNNER_TEMP/boots"
           done
 
       - name: Upload sanitized x86 verification results
@@ -401,9 +415,16 @@ jobs:
           python3 - <<'PY'
           import json, os, pathlib
           trials = pathlib.Path(os.environ['RUNNER_TEMP']) / 'trials'
-          rows = [dict(id='kvm', result='passed', ram_mib=int(ram), sha256=sha)
-                  for ram, sha in (line.split() for line in trials.read_text().splitlines())] if trials.exists() else []
-          pathlib.Path('wrt/upload/tests.json').write_text(json.dumps(rows)+'\n')
+          root = pathlib.Path('wrt/upload')
+          rows = [json.loads(line) for line in trials.read_text().splitlines()] if trials.exists() else []
+          (root/'tests.json').write_text(json.dumps(rows)+'\n')
+          if rows:
+              boots = [json.loads(line) for line in trials.with_name('boots').read_text().splitlines()]
+              (root/'boot-tests.json').write_text(json.dumps(dict(version=1, boots=boots))+'\n')
+          import sys
+          sys.path.insert(0, 'Scripts')
+          import release
+          (root/'sha256sums.txt').write_text(release.checksums(root))
           PY
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

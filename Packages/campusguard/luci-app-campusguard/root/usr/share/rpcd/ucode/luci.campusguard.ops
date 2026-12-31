@@ -8,6 +8,8 @@ import { connect } from 'ubus';
 import { boottime as now, record, same_operation, next_generation, queues_ready, nft_ready,
 	qos_evidence, admission, ecn } from '/lib/campusguard/evidence.uc';
 
+import { activate, inverse, candidate_ok, account_owned, release_account } from '/lib/campusauth/account.uc';
+import { publish } from '/lib/campusguard/runtime.uc';
 import { candidate } from '/lib/campusguard/admission.uc';
 const dir='/tmp/campuswrt/', state=dir+'operation.json';
 const backup='/etc/campusguard/pending.json';
@@ -30,10 +32,7 @@ function load(path) {
 	return json(raw);
 }
 function save(path,obj,cap) {
-	let data=sprintf('%J',obj);
-	check(length(data)<=(cap || 16384),'oversized_state');
-	let f=fs.open(path+'.new','w',0600);
-	check(f && f.write(data)==length(data) && f.close() && fs.rename(path+'.new',path),'write_failed');
+	publish(path,obj,cap || 16384);
 }
 function locked(fn) {
 	let locks=[], dir=getenv('CAMPUSWRT_LOCK_DIR') || '/var/lock';
@@ -89,11 +88,15 @@ function view(o) {
 }
 function make_delta(intent) {
 	check(type(intent)=='object' && length(sprintf('%J',intent))<=65536);
-	for (let k in keys(intent)) check(index(['mode','auth','province','esurfing_profile'],k)>=0);
+	for (let k in keys(intent)) check(index(['mode','auth','province','esurfing_profile','protocol','account','protected','repair'],k)>=0);
 	check(index(['single_pc','single_mb','dual_split'],intent.mode)>=0 &&
 		(intent.auth=='none' || index(adapters,intent.auth)>=0));
 	for (let k in ['province','esurfing_profile']) if (intent[k]!=null)
 		check(type(intent[k])=='string' && match(intent[k],/^[a-z0-9_]{1,32}$/));
+	check(intent.auth!=='netkeeper','management_path_required');
+	check(index(['none','drcom','atclient','weblogin','esurfing'],intent.auth)>=0,'unsupported_auth');
+	check(intent.protocol===3 && type(intent.protected)==='bool' && type(intent.account)==='bool' &&
+		(!intent.account || intent.auth!=='none'),'upgrade_required');
 	let u=cursor(), changes=[];
 	function set(pkg,section,key,value) {
 		check(u.get(pkg,section)!=null,'missing_section');
@@ -130,6 +133,88 @@ function mutate(rows,undo) {
 	let fresh=cursor();
 	for (let r in rows) check((fresh.get(r.pkg,r.section,r.key) ?? null)===(undo?r.before:r.value),'uci_readback');
 }
+function projection(rows) {
+	// Stream the ordered projection to the digest process. Only the digest
+	// reaches disk. Account credentials have a separate version check.
+	let u=cursor(), values={}, packages={};
+	function add(pkg,s,k) {
+		let key=pkg+'.'+s+'.'+k;
+		values[key]=u.get(pkg,s,k) ?? null;
+		packages[pkg]=true;
+	}
+	for (let section in ['main','dual']) for (let k in keys(u.get_all('campusguard',section) || {}))
+		if (substr(k,0,1)!='.' && !match(k,/password|token|secret|credential|username|key/i)) add('campusguard',section,k);
+	for (let key in ['wan_pc_iface','wan_mb_iface','pc_table','mb_table','pc_queue_start','mb_queue_start','topology','failover_policy'])
+		add('campusguard','dual',key);
+	for (let name in adapters) for (let key in ['enabled','iface','enable_second','profile','province','allow_argv'])
+		add('campusauth',name,key);
+	for (let pkg in ['campusmwan','campusqos']) for (let key in ['enabled','mode','ecn','iface','manage_routes','sticky_mode']) add(pkg,'main',key);
+	for (let pkg in ['campusmwan','campusqos','campusauth']) {
+		for (let section,row in (u.get_all(pkg) || {})) {
+			if (pkg==='campusauth' && index(adapters,section)<0) continue;
+			for (let k in keys(row)) if (substr(k,0,1)!=='.' &&
+			    (match(k,/_url$/i) ||
+			     !match(k,/account|password|passphrase|username|token|credential|secret|auth_data|private|key|cookie|login|data|header|param|phone|email/i)))
+				add(pkg,section,k);
+		}
+	}
+	let clients=[], zones=[];
+	u.foreach('campusguard','client',s=>push(clients,[s.enabled,s.ip,s.mac,s.route,s.ban,s.dl_kbps,s.ul_kbps,s.httpdns_bypass]));
+	u.foreach('firewall','zone',s=>push(zones,[s.name,s.network]));
+	check(length(clients)<=256 && length(zones)<=32,'read_set_limit');
+	values.clients=clients;
+	values.zones=zones;
+	packages.firewall=true;
+	let networks={lan:true,wan:true};
+	for (let name in [values['campusguard.dual.wan_pc_iface'] || 'wan',
+	    values['campusguard.dual.wan_mb_iface'] || 'wan_mb']) {
+		check(type(name)=='string' && match(name,/^[a-zA-Z0-9_]{1,64}$/),'invalid_wan');
+		networks[name]=true;
+	}
+	// Include non-default authentication interfaces and every WAN-zone
+	// member, even when netifd has no section for it yet.
+	for (let adapter in adapters) {
+		let name=values['campusauth.'+adapter+'.iface'];
+		if (type(name)=='string' && match(name,/^[a-zA-Z0-9_]{1,64}$/)) networks[name]=true;
+	}
+	for (let zone in zones) if (zone[0]==='wan') {
+		let names=type(zone[1])==='array'?zone[1]:split(zone[1] || '',/\s+/);
+		for (let name in names) if (match(name,/^[a-zA-Z0-9_]{1,64}$/)) networks[name]=true;
+	}
+	check(length(keys(networks))<=64,'read_set_limit');
+	for (let name in keys(networks)) {
+		values['network.'+name]=u.get('network',name) ?? null;
+		for (let k in ['device','proto','ifname','ipaddr','netmask','gateway','metric','dns','peerdns','disabled','cg_managed'])
+			add('network',name,k);
+	}
+	let dev=values['network.lan.device'] || 'br-lan';
+	check(match(dev,/^[A-Za-z0-9_.-]{1,15}$/),'missing_lan');
+	values.lan=trim(fs.readfile('/sys/class/net/'+dev+'/ifindex') || '');
+	for (let r in rows || []) values[r.pkg+'.'+r.section+'.'+r.key]=r.value;
+	let path=dir+'read-set.'+nonce(), sum;
+	try {
+		let data=sprintf('%J',map(sort(keys(values)),k=>[k,values[k]]));
+		check(length(data)<=32768,'read_set_limit');
+		let p=fs.popen('umask 077; sha256sum > '+path,'w');
+		let count=p.write(data), status=p.close();
+		sum=split(fs.readfile(path,128) || '',' ')[0];
+		check(count===length(data) && status===0 && match(sum,/^[0-9a-f]{64}$/),'digest_failed');
+	} catch(e) { fs.unlink(path); die('digest_failed'); }
+	fs.unlink(path);
+	return {sum,keys:length(keys(values)),packages:length(keys(packages))};
+}
+function planner(intent) {
+	make_delta(intent);
+	let launch='/lib/campusguard/budget.sh';
+	check(system(['sh','-c','. '+launch+'; mode="$1"; pc_q_start="$(uci -q get campusguard.dual.pc_queue_start || echo 10010)"; mb_q_start="$(uci -q get campusguard.dual.mb_queue_start || echo 10020)"; cg_preflight','sh',intent.mode])===0,'launch_refused');
+	check(system(['/lib/campusguard/owner.sh','screen',routing(intent.mode).owner])===0,'ct_unavailable');
+}
+function prior() {
+	let u=cursor(), active=filter(adapters,k=>u.get('campusauth',k,'enabled')==='1');
+	check(length(active)<=1 && index(['mentohust','minieap','netkeeper'],active[0])<0,'unsupported_predecessor');
+	return {mode:u.get('campusguard','main','mode') || 'single_pc',auth:active[0] ?? 'none',
+		enabled:u.get('campusguard','main','enabled')==='1',owners:owners()};
+}
 function checked(o,id) {
 	check(o && o.operation_id==id && o.boot_id==boot && o.phase=='applying','superseded');
 	return o;
@@ -141,7 +226,7 @@ function checked_digest(o,pkg) {
 	for (let r in load(backup).changes) {
 		if (r.pkg!=pkg) continue;
 		let v=u.get(pkg,r.section,r.key);
-		if (v!==r.value) return null;
+		if ((v ?? null)!==(o.phase==='rolling_back'?r.before:r.value)) return null;
 		values[r.section+'.'+r.key]=v;
 	}
 	let sorted={};
@@ -165,7 +250,7 @@ function receipt(o,pkg,checks) {
 		effective_digest:ready?digest:null,monotonic_ms:at,verified_ms:ready?at:null,checks,traffic_verified:false,
 		traffic_evidence_id:null,code:ready?'verified':'pending_readback',field:null,retryable:!ready,retry_after_s:1};
 }
-function verify_auth(o) {
+function auth_checks(o) {
 	let u=cursor(), bus=connect(), adapter=o.intent.auth;
 	let iface=adapter=='none'?'wan':(u.get('campusauth',adapter,'iface') || 'wan');
 	check(match(iface,/^[A-Za-z0-9_-]+$/));
@@ -184,11 +269,16 @@ function verify_auth(o) {
 		recovery_owner:adapter=='none'?!active:index(owners,iface)>=0};
 	if (adapter!='none') {
 		let a=load('/tmp/campusauth/attempt.json');
-		checks.auth_postcondition=a?.outcome=='confirmed' && a.completed_mono_ms>=o.monotonic_ms &&
+		checks.auth_postcondition=a?.outcome=='confirmed' && valid(a.attempt_id) && a.operation_id===o.operation_id &&
+			a.desired_generation===o.desired_generation && a.started_mono_ms>=o.monotonic_ms &&
+			a.completed_mono_ms>=a.started_mono_ms &&
 			a.completed_mono_ms<=now() && (adapter==a.adapter || (adapter=='weblogin' &&
 			index(['srun','portal','drcom'],a.adapter)>=0)) && a.link_epoch==int(fs.readfile('/sys/class/net/'+link?.l3_device+'/ifindex'));
 	}
-	return receipt(o,'campusauth',checks);
+	return checks;
+}
+function verify_auth(o) {
+	return receipt(o,'campusauth',auth_checks(o));
 }
 function guard_checks(o) {
 	let b=record(dir+'budget.json',4096), a=record('/tmp/campusguard/admission.json',32768);
@@ -203,13 +293,13 @@ function guard_checks(o) {
 	checks.nft=checks.firewall=nft_ready(b);
 	checks.ecn=checks.queues && b.ecn_policy===policy(cursor()).ecn_policy;
 	let q=b.qos?qos_evidence(b):null;
-	if (same_operation(a,o) && a.instance_id===b.instance_id && index(['cpu_required','drained','eligible','requested','installed','observed'],a.state)>=0 &&
+	if (same_operation(a,o) && a.instance_id===b.instance_id && index(['verified','eligible','requested','installed','observed'],a.state)>=0 &&
 	     (!b.qos || q) && type(a.monotonic_ms)=='int' &&
 	    a.monotonic_ms<=now() && now()-a.monotonic_ms<10000 && type(a.expires_ms)=='int' &&
 	    a.expires_ms>now() && a.expires_ms<=a.monotonic_ms+10000) {
 		let expected=admission(b,q,true);
 		let grant=a.decision==='eligible'?candidate(b,q,checks.queues && checks.nft):null;
-		checks.admission=a.decision==='cpu_required' || (grant && grant.backend===a.path?.backend &&
+		checks.admission=(a.decision==='cpu_required' && a.state==='verified' && !a.path) || (grant && grant.backend===a.path?.backend &&
 			grant.path_epoch===a.path?.path_epoch && grant.ifindex===a.path?.ifindex);
 		for (let k in ['ecn_policy','effective_ecn_owner','clear_ecn_effective','conflict','qos_instance_id','client_sets'])
 			if (sprintf('%J',expected[k])!==sprintf('%J',a[k])) checks.admission=false;
@@ -218,6 +308,7 @@ function guard_checks(o) {
 			let scope=a.scopes[i], want=expected.scopes[i];
 			for (let k in ['family','direction','ifindex','requires','rules_generation','excluded_clients'])
 				if (sprintf('%J',scope[k])!==sprintf('%J',want[k])) checks.admission=false;
+			if (a.decision==='cpu_required' && scope.state!=='verified') checks.admission=false;
 			if (scope.decision!==(scope.family===4?a.decision:'cpu_required')) checks.admission=false;
 		}
 	}
@@ -237,7 +328,8 @@ function matches(o,r,owner) {
 	    r.applied_generation!==o.desired_generation || r.ready!==true || r.phase!=='applied' ||
 	    r.verified_ms<o.monotonic_ms || r.verified_ms>now() || now()-r.verified_ms>=10000 ||
 	    !match(r.effective_digest || '',/^[0-9a-f]{64}$/)) return false;
-	for (let k in (owner=='campusguard'?['uci','nft','firewall','queues','admission','ecn']:
+	for (let k in (owner=='campusguard'?(o.phase==='rolling_back' && !o.intent.enabled?
+	    ['uci','disabled']:['uci','nft','firewall','queues','admission','ecn']):
 	    ['uci','network','zone','service','recovery_owner'])) if (r.checks?.[k]!==true) return false;
 	return true;
 }
@@ -246,17 +338,30 @@ function mwan_request() {
 	if (!raw || length(raw)>65536) return null;
 	return match(raw,/(^|\n)request_id=([0-9a-f]{32})(\n|$)/)?.[2];
 }
-function reload(o) {
-	if (system('timeout 25 /etc/init.d/campusguard reload')!=0 ||
-	    system('timeout 25 /etc/init.d/campusauth reload')!=0) return false;
-	if (exists(o.owners,'campusqos') && system('timeout 25 /etc/init.d/campusqos reload')!=0) return false;
-	if (exists(o.owners,'campusmwan')) {
-		let old=mwan_request();
-		if (system('timeout 35 /etc/init.d/campusmwan reload')!=0) return false;
-		o.mwan_request=mwan_request();
-		if (!valid(o.mwan_request) || old===o.mwan_request) return false;
-	}
+const childLock=dir+'reload.lock';
+function idle() {
+	let f=fs.open(childLock,'a',0600);
+	if (!f?.lock('xn')) return false;
+	f.close();
 	return true;
+}
+function remaining(o) {
+	let l=record(dir+'owner-lease.json',65536), end=o.deadline;
+	if (l && l.phase!=='active' && l.deadline_ms) end=min(end,l.deadline_ms);
+	return max(0,end-now());
+}
+function reload(o) {
+	for (let name in ['campusguard','campusauth','campusqos','campusmwan']) {
+		if (!exists(o.owners,name)) continue;
+		let old=name==='campusmwan'?mwan_request():null;
+		let seconds=min(name==='campusmwan'?35:25,int((remaining(o)-3000)/1000));
+		if (seconds<=0 || system(['flock','-n',childLock,'timeout',''+seconds,'/etc/init.d/'+name,'reload'])!==0) return false;
+		if (name==='campusmwan') {
+			o.mwan_request=mwan_request();
+			if (!valid(o.mwan_request) || old===o.mwan_request) return false;
+		}
+	}
+	return idle() && remaining(o)>0;
 }
 function companions(o,current) {
 	if (!same_owners(o)) return false;
@@ -273,50 +378,167 @@ function companions(o,current) {
 }
 function live_view(o) {
 	if (o.phase=='applied') {
-		let ready=companions(o,true);
+		let ready=companions(o,true) && all_ok(auth_checks(o));
 		for (let k,v in guard_checks(o)) if (v!==true) ready=false;
 		if (!ready) return view({...o,phase:'unverified',code:'pending_readback',owners:owners()});
 	}
 	return view(o);
 }
+function proc(pid) {
+	let stat=fs.readfile('/proc/'+pid+'/stat',4096);
+	if (!stat) return fs.stat('/proc/'+pid)?false:null;
+	let parts=split(substr(stat,rindex(stat,') ')+2),' ');
+	return {pid:int(split(stat,' ')[0]),ticks:parts[19],zombie:parts[0]=='Z'};
+}
+function alive(o) {
+	if (o.boot_id!==boot) return false;
+	if (!o.worker_pid) return now()<o.claim_by;
+	let p=proc(o.worker_pid);
+	return p===false || (p && !p.zombie && p.ticks===o.start_ticks);
+}
+function outcome(o) {
+	let path=dir+'outcomes.json', events=load(path) || [];
+	if (length(filter(events,x=>x.id===o.operation_id))) return;
+	let seq=(events[length(events)-1]?.seq ?? 0)+1;
+	push(events,{seq,id:o.operation_id,generation:o.desired_generation,phase:o.phase,code:o.code,at:now()});
+	while (length(events)>16) shift(events);
+	save(path,events,8192);
+}
+function finish(o) {
+	// Commit the verified decision to persistent storage before publishing
+	// the boot-local result or dropping undo. A restart replays only cleanup.
+	if (o.phase==='applied' || o.phase==='rolled_back')
+		save(backup,{operation_id:o.operation_id,operation:o},8192);
+	save(state,o);
+	outcome(o);
+	if (o.phase==='repair_required') return;
+	release_account(o.operation_id);
+	check(fs.unlink(backup),'pending_cleanup_failed');
+}
+function all_ok(checks) {
+	for (let k,v in checks) if (v!==true) return false;
+	return true;
+}
+function proof(o) {
+	return projection().sum===o.post && account_owned(o) && companions(o,true) &&
+		all_ok(guard_checks(o)) && verify_auth(o).ready;
+}
+function restored(o) {
+	let d=load(backup), u=cursor();
+	for (let r in d.changes) if ((u.get(r.pkg,r.section,r.key) ?? null)!==r.before) return false;
+	if (projection().sum!==d.operation.before || !same_owners(o)) return false;
+	let guard;
+	if (d.previous.enabled) guard=verify_guard(o);
+	else {
+		let bus=connect(), service=bus?.call('service','list',{name:'campusguard'});
+		let lease=record(dir+'owner-lease.json',65536);
+		if (!service || lease?.owner==='guard' || (lease && lease.phase!=='active') ||
+			fs.stat('/tmp/campusguard/active_mode')) return false;
+		for (let k,v in service.campusguard?.instances || {}) if (v.running) return false;
+		guard=receipt(o,'campusguard',{disabled:true});
+	}
+	let auth=verify_auth(o);
+	if (!guard.ready || !auth.ready || !companions(o,false)) return false;
+	save('/tmp/campusguard/receipt.json',guard,4096);
+	save('/tmp/campusauth/receipt.json',auth,4096);
+	return matches(o,load('/tmp/campusguard/receipt.json'),'campusguard') &&
+		matches(o,load('/tmp/campusauth/receipt.json'),'campusauth');
+}
+function repair(o,code) {
+	o.phase='repair_required'; o.code=code;
+	finish(o);
+}
 function compensate(id) {
 	let o=locked(function() {
-		let o=load(state), delta=load(backup);
-		check(delta?.operation_id==id && (o==null || o.operation_id==id),'superseded');
-		o=o || delta.operation;
+		let o=load(state), d=load(backup);
+		check(d?.operation_id==id && (!o || o.operation_id==id || o.boot_id!==boot),'superseded');
+		if (d.operation?.operation_id===id &&
+		    (d.operation.phase==='applied' || d.operation.phase==='rolled_back')) {
+			finish(d.operation);
+			return null;
+		}
+		o=o?.operation_id===id?o:d.operation;
+		if (o.phase==='repair_required') { outcome(o); return null; }
+		if (o.phase==='applied' || o.phase==='rolled_back') {
+			// A prior coordinator may have saved the terminal state before
+			// persisting a decision in the pending file.
+			finish(o);
+			return null;
+		}
+		if (!idle()) return null;
+		if (o.phase==='rolling_back' && o.boot_id===boot) {
+			repair(o,'rollback_interrupted');
+			return null;
+		}
+		let self=proc('self');
+		o.worker_pid=self.pid; o.start_ticks=self.ticks;
 		o.boot_id=boot; o.phase='rolling_back'; o.desired_generation=next_generation(o.desired_generation);
 		o.topology_generation=o.desired_generation; o.rollback_id=nonce();
+		o.monotonic_ms=now(); o.deadline=o.monotonic_ms+60000;
+		o.intent=d.previous; o.owners=d.previous.owners;
 		save(state,o);
 		try {
-			mutate(reverse(delta.changes),true);
-			o.owner_generation=routing(cursor().get('campusguard','main','mode')).generation;
+			inverse(d.operation);
+			mutate(reverse(d.changes),true);
+			o.owner_generation=routing(o.intent.mode).generation;
 			save(state,o);
-		}
-		catch(e) { o.phase='repair_required'; o.code='drift'; save(state,o); }
+		} catch(e) { repair(o,'drift'); return null; }
 		return o;
 	});
-	if (o.phase!='rolling_back') return;
-	let restored=reload(o);
+	if (!o) return;
+	let ok=false;
+	try {
+		if (reload(o)) while (remaining(o)>0) {
+			if (restored(o)) { ok=true; break; }
+			sleep(500);
+		}
+	} catch(e) { ok=false; }
 	locked(function() {
-		check(load(state)?.rollback_id==o.rollback_id,'superseded');
-		o.phase=restored?'rolled_back':'repair_required';
-		o.code=restored?'restored_uci':'reload_failed';
-		save(state,o);
-		if (restored) fs.unlink(backup);
+		check(load(state)?.rollback_id===o.rollback_id,'superseded');
+		if (!ok || !idle() || remaining(o)<=0 || !restored(o)) { repair(o,'rollback_unverified'); return; }
+		o.phase='rolled_back'; o.code='restored_uci'; o.applied_generation=o.desired_generation;
+		finish(o);
 	});
 }
-function work(id) {
+function supervise(id,nonce_value) {
+	while (fs.stat(backup)) {
+		let recover=locked(function() {
+			let d=load(backup), o=load(state) || d?.operation;
+			if (d?.operation_id!==id || o?.operation_id!==id || o.worker_nonce!==nonce_value) return -1;
+			if (o.phase==='repair_required') { outcome(o); return -1; }
+			if (o.phase==='awaiting_confirmation' && now()<o.confirm_by) return 0;
+			if (alive(o) || !idle()) return 0;
+			// Fence any delayed dispatch before releasing the locks.
+			o.claim_by=0;
+			save(state,o);
+			return 1;
+		});
+		if (recover<0) break;
+		if (recover) { compensate(id); break; }
+		sleep(1000);
+	}
+}
+function work(id,claim) {
+	let claimed=false;
 	try {
 		let o=locked(function() {
 			let o=checked(load(state),id);
+			check(!o.worker_pid && o.worker_nonce===claim && now()<o.claim_by,'late_worker');
+			let self=proc('self');
+			o.worker_pid=self.pid; o.start_ticks=self.ticks;
+			save(state,o);
+			claimed=true;
+			check(projection().sum===o.before && now()<o.expires,'stale_base');
 			let changes=make_delta(o.intent);
 			check(sprintf('%J',changes)==sprintf('%J',load(backup).changes),'stale_base');
+			activate(o,now());
 			mutate(changes,false);
+			check(projection().sum===o.post,'postimage');
 			return o;
 		});
 		check(same_owners(o) && reload(o),'reload_failed');
 
-		while (now()-o.monotonic_ms<60000) {
+		while (remaining(o)>0) {
 			checked(load(state),id);
 			let guard=verify_guard(o), auth=verify_auth(o);
 			save('/tmp/campusguard/receipt.json',guard,4096);
@@ -326,21 +548,41 @@ function work(id) {
 				let request=o.mwan_request;
 				locked(function() {
 					o=checked(load(state),id);
-					check(!length(make_delta(o.intent)),'stale_base');
+					check(!length(make_delta(o.intent)) && projection().sum===o.post && account_owned(o) && remaining(o)>0,'stale_base');
 					if (request) o.mwan_request=request;
 					check(companions(o,true),'companion_changed');
 					o.phase='applied'; o.code='verified'; o.applied_generation=o.desired_generation;
 					for (let owner in keys(o.owners)) o.owners[owner]=true;
-					save(state,o); fs.unlink(backup);
+					if (o.intent.protected) {
+						o.phase='awaiting_confirmation'; o.code='confirm_required';
+						o.confirm_by=min(now()+45000,o.monotonic_ms+90000);
+						save(state,o);
+					} else finish(o);
 				});
 				return;
 			}
 			sleep(1000);
 		}
 	} catch(e) { warn('CampusWRT operation failed\n'); }
-	compensate(id);
+	if (claimed && fs.stat(backup)) compensate(id);
 }
 function run(method,args,principal) {
+	if (method==='capabilities_v3') return {ok:true,protocol:3,protected:true,staging:true,
+		methods:['preview_v2','apply_v2','operation_v2','confirm_v2','confirm_protected_v3']};
+	if (method==='confirm_protected_v3') return locked(function() {
+		let o=load(state);
+		check(valid(args.operation_id) && o?.operation_id===args.operation_id && o.boot_id===boot &&
+			o.desired_generation===args.desired_generation && o.principal===principal &&
+			o.phase==='awaiting_confirmation' && now()<o.confirm_by && proof(o) && now()<o.confirm_by,'confirmation_refused');
+		o.phase='applied'; o.code='verified'; o.confirmed_ms=now();
+		finish(o);
+		return view(o);
+	});
+	if (method==='preview_v2') planner(args.intent);
+	if (method==='apply_v2') {
+		let pre=load(dir+'plan.json');
+		if (pre?.plan_id===args.plan_id && pre.principal===principal) planner(pre.intent);
+	}
 	private_dir('/tmp/campuswrt');
 	// Readers use the atomically replaced operation. A status poll must not
 	// make the worker lose its nonblocking commit or rollback lock.
@@ -373,33 +615,48 @@ function run(method,args,principal) {
 		if (method=='preview_v2') {
 			check(args.base_generation===generation,'stale_base');
 			let changes=make_delta(args.intent);
-			let plan={plan_id:nonce(),principal,generation,routing:routing(args.intent.mode),owners:owners(),intent:args.intent,changes,expires:now()+60000,
+			let before=projection(), post=projection(changes);
+			let plan={plan_id:nonce(),principal,generation,before:before.sum,post:post.sum,previous:prior(),routing:routing(args.intent.mode),owners:owners(),intent:args.intent,changes,expires:now()+60000,
 				topology:trim(fs.readfile('/sys/class/net/'+(cursor().get('network','lan','device') || 'br-lan')+'/ifindex') || '')};
 			save(dir+'plan.json',plan,8192);
-			return {ok:true,plan_id:plan.plan_id,base_generation:generation,expires_ms:plan.expires,
+			if (fs.lstat(dir+'account.json')) check(fs.unlink(dir+'account.json'),'staging_busy');
+			return {ok:true,protocol:3,protected:plan.intent.protected,keys:before.keys,packages:before.packages,plan_id:plan.plan_id,base_generation:generation,expires_ms:plan.expires,
 				owners:keys(plan.owners),changes:map(changes,x=>x.section+'.'+x.key)};
 		}
 		let p=load(dir+'plan.json');
 		check(p?.plan_id==args.plan_id && p.principal==principal && now()<p.expires,'expired');
 		let current=trim(fs.readfile('/sys/class/net/'+(cursor().get('network','lan','device') || 'br-lan')+'/ifindex') || '');
-		check(p.topology==current,'stale_topology');
+		check(p.topology==current && projection().sum===p.before && projection(p.changes).sum===p.post,'stale_topology');
+		if (p.intent.account) candidate_ok({...p,request_id:args.request_id},now());
+		check(p.intent.protocol===3 && type(p.intent.protected)==='bool' && type(p.intent.account)==='bool','upgrade_required');
 		check(same_owners(p) && p.generation==generation && sprintf('%J',make_delta(p.intent))==sprintf('%J',p.changes),'stale_base');
 		check(sprintf('%J',routing(p.intent.mode))===sprintf('%J',p.routing),'owner_conflict');
+		if (!length(p.changes) && !p.intent.account && !p.intent.protected && !p.intent.repair &&
+		    o?.phase==='applied' && o.principal===principal && o.post===p.post && live_view(o).ready &&
+		    o.intent.auth==='none' && load('/tmp/campusauth/receipt.json')?.ready===true &&
+		    !fs.stat(dir+'account.json') && matches(o,load('/tmp/campusauth/receipt.json'),'campusauth')) {
+			fs.unlink(dir+'plan.json');
+			return {...view(o),unchanged:true};
+		}
 		let id=nonce(), desired=next_generation(generation);
 		if (o) for (let h in history) if (h.id==o.operation_id) h.result=view(o);
 		o={schema_version:1,boot_id:boot,instance_id:nonce(),operation_id:id,request_id:args.request_id,
 			principal,base_generation:generation,desired_generation:desired,owner_generation:p.routing.generation,
 			topology_generation:desired,applied_generation:o?.applied_generation ?? null,
 			phase:'applying',owners:p.owners,accepted:true,code:'pending_readback',
-			intent:p.intent,monotonic_ms:now()};
+			intent:p.intent,monotonic_ms:now(),plan_id:p.plan_id,expires:p.expires,
+			before:p.before,post:p.post,worker_nonce:nonce(),claim_by:now()+5000};
+		o.deadline=o.monotonic_ms+60000;
 		private_dir('/etc/campusguard');
-		save(backup,{operation_id:id,operation:o,changes:p.changes},8192);
+		let pending={operation_id:id,operation:o,changes:p.changes,previous:p.previous};
+		check(length(sprintf('%J',pending))<=8192,'oversized_state');
+		save(backup,pending,8192);
 		save(state,o);
 		push(history,{id,at:now(),request_id:o.request_id,plan_id:p.plan_id,principal});
 		while (length(history)>32) shift(history);
 		save(dir+'requests.json',history,32768);
 		fs.unlink(dir+'plan.json');
-		return {...view(o),dispatch:true};
+		return {...view(o),dispatch:o.worker_nonce};
 	});
 }
 function rpc(method,fields) {
@@ -412,10 +669,28 @@ function rpc(method,fields) {
 			let principal=bus.call('session','get',{ubus_rpc_session:sid})?.values?.username;
 			check(principal && bus.call('session','access',{ubus_rpc_session:sid,scope:'ubus',
 				object:'luci.campusguard.ops',function:method})?.access,'denied');
+			if (method==='preview_v2' && args.intent?.protected) {
+				for (let required in ['operation_v2','apply_v2','confirm_protected_v3'])
+					check(bus.call('session','access',{ubus_rpc_session:sid,scope:'ubus',
+						object:'luci.campusguard.ops',function:required})?.access,'denied');
+			}
+			if (method==='apply_v2' && load(dir+'plan.json')?.intent?.account)
+				check(bus.call('session','access',{ubus_rpc_session:sid,scope:'ubus',
+					object:'luci.campusauth.secrets',function:'stage_v3'})?.access,'denied');
 			let result=run(method,args,principal);
 			if (result.dispatch) {
+				let claim=result.dispatch;
 				delete result.dispatch;
-				check(system('umask 077; ucode '+helper+' worker '+result.operation_id+' </dev/null >/dev/null 2>&1 &')==0,'dispatch_failed');
+				let monitor='cwrt-pending-'+result.operation_id;
+				bus.call('service','add',{name:monitor,instances:{
+					monitor:{command:['/usr/bin/ucode',helper,'supervise',result.operation_id,claim],
+						respawn:['120','1','3']}}});
+				let registered=bus.call('service','list',{name:monitor,verbose:true})?.[monitor]?.instances?.monitor;
+				if (!registered || registered.command?.[4]!==claim) {
+					compensate(result.operation_id);
+					die('monitor_failed');
+				}
+				check(system('umask 077; ucode '+helper+' worker '+result.operation_id+' '+claim+' </dev/null >/dev/null 2>&1 &')==0,'dispatch_failed');
 			}
 			return result;
 		} catch(e) {
@@ -425,9 +700,15 @@ function rpc(method,fields) {
 		}
 	}};
 }
-if (ARGV?.[0]=='worker' && valid(ARGV[1])) work(ARGV[1]);
+if (ARGV?.[0]=='worker' && valid(ARGV[1]) && valid(ARGV[2])) work(ARGV[1],ARGV[2]);
+else if (ARGV?.[0]=='supervise' && valid(ARGV[1]) && valid(ARGV[2])) {
+	supervise(ARGV[1],ARGV[2]);
+	connect()?.call('service','delete',{name:'cwrt-pending-'+ARGV[1]});
+}
 else if (ARGV?.[0]=='recover' && fs.stat(backup)) compensate(load(backup).operation_id);
 return {'luci.campusguard.ops':{
+	capabilities_v3:rpc('capabilities_v3',{}),
+	confirm_protected_v3:rpc('confirm_protected_v3',{operation_id:'',desired_generation:0}),
 	preview_v2:rpc('preview_v2',{intent:{},base_generation:0}),
 	apply_v2:rpc('apply_v2',{plan_id:'',request_id:''}),
 	operation_v2:rpc('operation_v2',{operation_id:''}),

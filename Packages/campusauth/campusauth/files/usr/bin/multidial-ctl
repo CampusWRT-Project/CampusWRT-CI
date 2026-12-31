@@ -16,7 +16,7 @@ const AUTH_PROTOS = ['esurfing', 'weblogin', 'dhcp_only'];
 const OUI_MODES = ['vendor', 'local'];
 const MAX_SLOTS = 10;
 const MAX_ACTIVE_LINES = 24;
-import { allocate } from '/lib/campusauth/lines.uc';
+import { allocate, retained_line, line_weight } from '/lib/campusauth/lines.uc';
 const MD_WL_DIR = '/tmp/campusauth/md_wl';
 const STATE_PATH = '/etc/campusauth/multidial.prev_state';
 const CG_MODE = 'campusguard.main.mode';
@@ -548,7 +548,7 @@ function sync_campusmwan(cfg, lines) {
 
 	for (let l in lines) {
 		const previous = old[l.iface];
-		const cap = previous?.device === l.dev && previous.line_id === l.line_id && l.same_parent ? capacity(previous) : null;
+		const cap = retained_line(previous,l) ? capacity(previous) : null;
 		u.set('campusmwan', l.iface, 'interface');
 		if (cap) {
 			let pair = cap.group_dl_Bps + '/' + cap.group_ul_Bps;
@@ -564,7 +564,7 @@ function sync_campusmwan(cfg, lines) {
 		    !u.set('campusmwan', l.iface, 'table_id', `${l.table_id}`) ||
 		    !u.set('campusmwan', l.iface, 'path_epoch', `${l.path_epoch}`))
 			die('line_binding_write_failed');
-		u.set('campusmwan', l.iface, 'weight', '1');
+		u.set('campusmwan', l.iface, 'weight', line_weight(previous,l));
 		u.set('campusmwan', l.iface, 'metric', `${l.metric}`);
 		u.set('campusmwan', l.iface, 'probe_mode', 'tcp');
 		u.set('campusmwan', l.iface, 'targets', cfg.probe_targets);
@@ -745,7 +745,7 @@ function apply_multidial_inner(release,reservation) {
 		if (!stat(coordinator)) die('owner_coordinator_required');
 		if (!reservation) {
 			release();
-			const grant={cfg,token:owner_grant('mwan'),confirmed:false};
+			const grant={cfg,prior:map(lines,l=>[l.line_id,l.slot,l.parent,l.retained_parent]),token:owner_grant('mwan'),confirmed:false};
 			let result;
 			try {
 				result=with_lock(done=>apply_multidial_inner(done,grant));
@@ -755,6 +755,11 @@ function apply_multidial_inner(release,reservation) {
 			// Lock contention, rejected receipts and caught exceptions also
 			// return here. Never call the coordinator under the inner locks.
 			return grant.confirmed ? result : owner_abort(grant.token,result);
+		}
+		for (let i=0;i<length(lines);i++) {
+			let l=lines[i], before=reservation.prior[i];
+			if (before?.[0]!==l.line_id || before[1]!==l.slot || before[2]!==l.parent) die('line_changed');
+			l.retained_parent=before[3] && l.retained_parent;
 		}
 		let grant=json(readfile('/tmp/campuswrt/owner-lease.json',65537));
 		if (grant.operation_id!==reservation.token || grant.owner!=='mwan' ||
@@ -792,7 +797,8 @@ function apply_multidial_inner(release,reservation) {
 		for (let l in lines) {
 			const line_parent_dev = parent_devs[l.parent_iface];
 			const dev_sid = `dev_${l.iface}`;
-			l.same_parent = !exists(parents,dev_sid) || parents[dev_sid] === line_parent_dev;
+			l.same_parent = l.retained_parent && parents[dev_sid] === line_parent_dev &&
+				l.parent===line_parent_dev+'@'+trim(readfile('/sys/class/net/'+line_parent_dev+'/ifindex') || '');
 			const mac = derive_mac(line_parent_dev, l.role, l.role_byte, l.line_no, cfg.mac_oui_mode);
 
 			u_net.set('network', dev_sid, 'device');

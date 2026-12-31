@@ -242,6 +242,8 @@ cg_apply_nft_rules() (
 
 	# Enforce the configured absent-listener behavior while negotiated
 	# workers are preparing. Do not queue to a foreign or partial role.
+	# These identifiers come from the launcher's budget grant.
+	local operation_id="${operation_id:-}" generation="${generation:-}"
 	local dispatch_ready=1
 	if [ "$uarf_active" = 1 ] && ! cg_dispatch_ready; then
 		[ "${CG_REQUIRE_DISPATCH:-0}" != 1 ] || return 1
@@ -643,10 +645,10 @@ cg_apply_nft_rules() (
 		if [ -n "$banned_ip_elems" ] || [ -n "$banned_mac_elems" ] || [ "$eff_dual" = "1" ]; then
 			echo "    chain prerouting_classify {"
 			echo "        type filter hook prerouting priority mangle - 10; policy accept;"
-			[ -n "$banned_ip_elems" ] && echo "        iifname ${lan_in_expr} ip daddr != { ${lan_ip:-192.168.100.1}, 255.255.255.255 } ip saddr @banned_ips drop"
+			[ -n "$banned_ip_elems" ] && echo "        iifname ${lan_in_expr} ip daddr != { ${lan_ip:-192.168.100.1}, 255.255.255.255 } ip saddr @banned_ips counter drop comment \"cg_ban\""
 			if [ -n "$banned_mac_elems" ]; then
-				echo "        iifname ${lan_in_expr} meta iiftype ether ip daddr != { ${lan_ip:-192.168.100.1}, 255.255.255.255 } ether saddr @banned_macs drop"
-				echo "        iifname ${lan_in_expr} meta iiftype ether ip6 daddr != { fe80::/10, ff02::/16 } ether saddr @banned_macs drop"
+				echo "        iifname ${lan_in_expr} meta iiftype ether ip daddr != { ${lan_ip:-192.168.100.1}, 255.255.255.255 } ether saddr @banned_macs counter drop comment \"cg_ban\""
+				echo "        iifname ${lan_in_expr} meta iiftype ether ip6 daddr != { fe80::/10, ff02::/16 } ether saddr @banned_macs counter drop comment \"cg_ban\""
 			fi
 			if [ "$eff_dual" = "1" ]; then
 				echo "        jump route_owner"
@@ -726,6 +728,13 @@ cg_apply_nft_rules() (
 			echo "    chain forward_offload {"
 			echo "        type filter hook forward priority filter + 5; policy accept;"
 			echo "        meta mark & 0x000fffff == 0x200cf return"
+			# flow add can fall through even after counting. Partition
+			# game, HTTPS, ordinary TCP and UDP before each counter.
+			local ft_other="" ft_tcp="meta l4proto tcp "
+			[ "$dpi_split" != 1 ] || ft_other="ip daddr != @game_cdn_ips "
+			if [ "$per_packet_l3" = 0 ] && [ "$desync_reorder" = 0 ]; then
+				ft_tcp="tcp dport != 443 "
+			fi
 			local ft_rl="" ft_bytes="" ft_tcp_cond=""
 			[ -n "$rate_limited_elems" ] && ft_rl="ip saddr != @rate_limited_ips ip daddr != @rate_limited_ips "
 			[ "$flow_offload_min_bytes" -gt 0 ] && ft_bytes="ct bytes > ${flow_offload_min_bytes} "
@@ -739,15 +748,15 @@ cg_apply_nft_rules() (
 					echo "        ${ft_base} meta l4proto { tcp, udp } ip daddr @game_cdn_ips ct mark & 0xf0000000 == 0x10000000 ip ttl > ${pc_ttl_thresh} counter flow add @cg_ft comment \"cg_terminal\""
 					echo "        ${ft_base} meta l4proto { tcp, udp } ip daddr @game_cdn_ips ct mark & 0xf0000000 == 0x20000000 ip ttl <= ${pc_ttl_thresh} counter flow add @cg_ft comment \"cg_terminal\""
 				fi
-				echo "        ${ft_base} meta l4proto tcp ${ft_tcp_cond}${ft_bytes}ct mark & 0xf0000000 == 0x10000000 ip ttl > ${pc_ttl_thresh} counter flow add @cg_ft comment \"cg_terminal\""
-				echo "        ${ft_base} meta l4proto tcp ${ft_tcp_cond}${ft_bytes}ct mark & 0xf0000000 == 0x20000000 ip ttl <= ${pc_ttl_thresh} counter flow add @cg_ft comment \"cg_terminal\""
+				echo "        ${ft_base} ${ft_other}${ft_tcp}${ft_tcp_cond}${ft_bytes}ct mark & 0xf0000000 == 0x10000000 ip ttl > ${pc_ttl_thresh} counter flow add @cg_ft comment \"cg_terminal\""
+				echo "        ${ft_base} ${ft_other}${ft_tcp}${ft_tcp_cond}${ft_bytes}ct mark & 0xf0000000 == 0x20000000 ip ttl <= ${pc_ttl_thresh} counter flow add @cg_ft comment \"cg_terminal\""
 				if [ "$per_packet_l3" = "0" ] && [ "$desync_reorder" = "0" ]; then
-					echo "        ${ft_base} tcp dport 443 ${ft_bytes}ct mark & 0xf0000000 == 0x10000000 ip ttl > ${pc_ttl_thresh} counter flow add @cg_ft comment \"cg_terminal\""
-					echo "        ${ft_base} tcp dport 443 ${ft_bytes}ct mark & 0xf0000000 == 0x20000000 ip ttl <= ${pc_ttl_thresh} counter flow add @cg_ft comment \"cg_terminal\""
+					echo "        ${ft_base} ${ft_other}tcp dport 443 ${ft_bytes}ct mark & 0xf0000000 == 0x10000000 ip ttl > ${pc_ttl_thresh} counter flow add @cg_ft comment \"cg_terminal\""
+					echo "        ${ft_base} ${ft_other}tcp dport 443 ${ft_bytes}ct mark & 0xf0000000 == 0x20000000 ip ttl <= ${pc_ttl_thresh} counter flow add @cg_ft comment \"cg_terminal\""
 				fi
 				if [ "$per_packet_l3" = "0" ]; then
-					echo "        ${ft_base} meta l4proto udp ${ft_bytes}ct mark & 0xf0000000 == 0x10000000 ip ttl > ${pc_ttl_thresh} counter flow add @cg_ft comment \"cg_terminal\""
-					echo "        ${ft_base} meta l4proto udp ${ft_bytes}ct mark & 0xf0000000 == 0x20000000 ip ttl <= ${pc_ttl_thresh} counter flow add @cg_ft comment \"cg_terminal\""
+					echo "        ${ft_base} ${ft_other}meta l4proto udp ${ft_bytes}ct mark & 0xf0000000 == 0x10000000 ip ttl > ${pc_ttl_thresh} counter flow add @cg_ft comment \"cg_terminal\""
+					echo "        ${ft_base} ${ft_other}meta l4proto udp ${ft_bytes}ct mark & 0xf0000000 == 0x20000000 ip ttl <= ${pc_ttl_thresh} counter flow add @cg_ft comment \"cg_terminal\""
 				fi
 			else
 				local ft_ttl=""
@@ -761,12 +770,12 @@ cg_apply_nft_rules() (
 				if [ "$dpi_split" = "1" ]; then
 					echo "        ${ft_base} meta l4proto { tcp, udp } ip daddr @game_cdn_ips ${ft_ttl}counter flow add @cg_ft comment \"cg_terminal\""
 				fi
-				echo "        ${ft_base} meta l4proto tcp ${ft_tcp_cond}${ft_bytes}${ft_ttl}counter flow add @cg_ft comment \"cg_terminal\""
+				echo "        ${ft_base} ${ft_other}${ft_tcp}${ft_tcp_cond}${ft_bytes}${ft_ttl}counter flow add @cg_ft comment \"cg_terminal\""
 				if [ "$per_packet_l3" = "0" ] && [ "$desync_reorder" = "0" ]; then
-					echo "        ${ft_base} tcp dport 443 ${ft_bytes}${ft_ttl}counter flow add @cg_ft comment \"cg_terminal\""
+					echo "        ${ft_base} ${ft_other}tcp dport 443 ${ft_bytes}${ft_ttl}counter flow add @cg_ft comment \"cg_terminal\""
 				fi
 				if [ "$per_packet_l3" = "0" ]; then
-					echo "        ${ft_base} meta l4proto udp ${ft_bytes}${ft_ttl}counter flow add @cg_ft comment \"cg_terminal\""
+					echo "        ${ft_base} ${ft_other}meta l4proto udp ${ft_bytes}${ft_ttl}counter flow add @cg_ft comment \"cg_terminal\""
 				fi
 			fi
 			echo "    }"
@@ -850,6 +859,11 @@ cg_apply_nft_rules() (
 		if [ "$uarf_active" = "1" ] && [ "$need_nfq" = "1" ]; then
 			echo "    chain postrouting_uarf {"
 			echo "        type filter hook postrouting priority mangle - 5; policy accept;"
+			# ABI v3 nominates only an original, option-free IPv4 ACK.
+			if [ "$dispatch_ready:${cg_abi_v3:-0}" = 1:1 ] && cg_uarf_ebpf_attached "$lan_dev" "$mode"; then
+				echo "        iifname \"$lan_dev\" oifname != $non_wan_out meta l4proto tcp ct direction original meta mark & 0x000fffff == 0x2002e ip hdrlength 5 ip length 40 ip frag-off & 0xbfff == 0 @th,96,8 0x50 tcp flags == ack meta mark set meta mark & 0xfff00000 counter return comment \"cg_ebpf_fast\""
+			fi
+			echo "        meta mark & 0x000fffff { 0x2002c, 0x2002d, 0x2002e } meta mark set meta mark & 0xfff00000"
 			echo "        meta iif . ether saddr . ip saddr . ip daddr . tcp dport @portal_lease counter return"
 			# Hot-path Rule #1: exit WAN->LAN download traffic (80%+ of packets) immediately when desync_inject/homeproxy off
 			if [ "$desync_inject" = "0" ] && [ "$homeproxy_en" = "0" ]; then
@@ -859,11 +873,6 @@ cg_apply_nft_rules() (
 			echo "        meta mark & 0x000fffff == 0x200cf counter return comment \"cg_desync_bypass\""
 			# 0x200ce (desync_reorder real split TCP halves): skip NFQUEUE re-entry, clear 0x200ce, continue to postrouting_mangle.
 			[ "$desync_reorder" = "1" ] && echo "        meta mark & 0x000fffff == 0x200ce meta mark set meta mark & 0xfff00000 counter return comment \"cg_desync_bypass\""
-			# Empty TCP ACK bypass stamped by uarf-ebpf (very high hit rate on download streams!)
-			echo "        meta l4proto tcp ct direction original meta mark & 0x000fffff == 0x2002e meta mark set meta mark & 0xfff00000 counter return comment \"cg_ebpf_fast\""
-			# Sync eBPF TC fast-path UA marks while preserving upper 12 bits (CampusMWAN 0xfc000000 + QoS media 0x01000000)
-			echo "        meta l4proto tcp ct direction original meta mark & 0x000fffff == 0x2002c ct mark set ct mark & 0xfff00000 | 44 meta mark set meta mark & 0xfff00000 counter return comment \"cg_ebpf_ua\""
-			echo "        meta l4proto tcp ct direction original meta mark & 0x000fffff == 0x2002d ct mark set ct mark & 0xfff00000 | 44 meta mark set meta mark & 0xfff00000 counter return comment \"cg_ebpf_ua\""
 			if [ "$desync_inject" = "1" ]; then
 				echo "        ct direction reply iifname ${non_wan_out} return"
 				echo "        ct direction reply ip saddr { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15 } return"

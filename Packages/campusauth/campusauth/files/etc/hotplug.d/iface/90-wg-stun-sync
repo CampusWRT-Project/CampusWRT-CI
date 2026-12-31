@@ -13,7 +13,8 @@ case "$INTERFACE" in
 	"$wg_iface"|wan|wan_*|md_*|wan2|wwan|"$pc_iface"|"$mb_iface")
 		mkdir -p /var/lock
 		stamp="/tmp/wg-stun-sync.want"
-		printf '%s.%s\n' "$(date +%s)" "$$" > "$stamp"
+		read -r boot_time _ < /proc/uptime || exit 1
+		printf '%s.%s\n' "$boot_time" "$$" > "$stamp.$$" && mv "$stamp.$$" "$stamp" || exit 1
 		(
 			# OpenWrt procd passes its lock on fd 1000 to BusyBox ash.
 			# shellcheck disable=SC3023

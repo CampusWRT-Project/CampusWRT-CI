@@ -54,11 +54,12 @@ cg_grant() {
 
 cg_capabilities() {
 	local bin="${UARF_BIN:-/usr/bin/uarf-core}" caps rc flag
+	cg_abi_v3=0
 	set -- -q -n --session-limit --shard-cap --rcvbuf-bytes --reserve-kib --role --generation \
 		--operation-id --status-file --stats-file --maxlen --preserve-mark-mask --ecn-policy
 	[ "$mode" != dual_split ] || set -- "$@" --peer-queue-start --peer-queues
 	if caps="$(timeout 2 "$bin" --print-capabilities 2>&1)"; then
-		printf '%s' "$caps" | ucode -e '
+		cg_abi_v3="$(printf '%s' "$caps" | ucode -e '
 			import { stdin } from "fs";
 			let raw=stdin.read(4097);
 			if (length(raw)>4096) exit(1);
@@ -66,8 +67,9 @@ cg_capabilities() {
 			if (c.schema_version!==1 || c.producer!=="ua2f-rs" || c.budget_version!==1 ||
 			    c.receipt_version!==1 || c.stats_version!==2 || type(c.flags)!="array") exit(1);
 			for (let flag in ARGV) if (index(c.flags,flag)<0) exit(1);
-		' -- "$@"
-		return $?
+			print(c.ebpf===true && c.ebpf_abi===3 ? 1 : 0);
+		' -- "$@")" || return 1
+		case "$cg_abi_v3" in 0|1) return 0 ;; *) return 1 ;; esac
 	else
 		rc=$?
 	fi
@@ -84,6 +86,34 @@ cg_capabilities() {
 	done
 }
 
+# Charge the entire new set of roles before touching a running set.
+cg_launch() {
+	cg_grant "$@" && [ "$2" -ge "$((reserve + tier * 160))" ]
+}
+
+cg_cpu_count() {
+	awk '/^Cpus_allowed_list:/ {
+		n=split($2,r,",")
+		for(i=1;i<=n;i++) {
+			if(r[i] !~ /^[0-9]+(-[0-9]+)?$/) exit 1
+			k=split(r[i],a,"-"); total+=a[k]-a[1]+1
+		}
+		print total
+	}' /proc/self/status
+}
+
+cg_preflight() {
+	local available qos=0 policy
+	if [ "$(uci -q get campusqos.main.enabled)" = 1 ]; then
+		qos="$(uci -q get campusqos.main.ecn || echo 1)"
+	fi
+	policy="$(uci -q get campusguard.main.ecn_policy || true)"
+	cg_ecn "$policy" "$qos" || return 1
+	available="$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)"
+	cg_launch "$(awk '/^MemTotal:/{print $2}' /proc/meminfo)" "$available" "$(cg_cpu_count)" &&
+		cg_capabilities
+}
+
 cg_prepare_queues() {
 	local qos=0 policy identity
 	umask 077
@@ -95,7 +125,7 @@ cg_prepare_queues() {
 	fi
 	policy="$(uci -q get campusguard.main.ecn_policy)"
 	cg_ecn "$policy" "$qos" || return 1
-	cg_grant "$(awk '/^MemTotal:/{print $2}' /proc/meminfo)" "$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)" "$(grep -c '^processor' /proc/cpuinfo)" || return 1
+	cg_grant "$(awk '/^MemTotal:/{print $2}' /proc/meminfo)" "$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)" "$(cg_cpu_count)" || return 1
 	grants_v1=0
 	cg_capabilities || return 1
 	grants_v1=1

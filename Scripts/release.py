@@ -118,17 +118,17 @@ def prepare(root: Path) -> None:
         and p.name != 'PRIVATE.sh'
         and '__pycache__' not in p.parts
     }
-    data = dict(
-        schema_version=1,
-        ci=git(ROOT, 'rev-parse', 'HEAD'),
-        upstream=source,
-        feeds=feeds,
-        tools=tools,
-        inputs=files,
-        pins=pins(),
-        profile=os.environ['WRT_CONFIG'],
-        deps_lock_sha256=digest(LOCK),
-    )
+    data = {
+        'schema_version': 1,
+        'ci': git(ROOT, 'rev-parse', 'HEAD'),
+        'upstream': source,
+        'feeds': feeds,
+        'tools': tools,
+        'inputs': files,
+        'pins': pins(),
+        'profile': os.environ['WRT_CONFIG'],
+        'deps_lock_sha256': digest(LOCK),
+    }
     (root / '.cwrt-inputs.json').write_bytes(encode(data))
 
 
@@ -149,13 +149,13 @@ def lock(root: Path) -> None:
         require(git(path, 'rev-parse', 'HEAD') == sha, 'checkout drift')
         if os.getenv('WRT_PRODUCTION') == '1':
             require(sha == pins()[repo], 'unlocked checkout')
-        data['resolved'][repo] = dict(
-            commit=sha,
-            origin=origin,
-            delta=hashlib.sha256(
+        data['resolved'][repo] = {
+            'commit': sha,
+            'origin': origin,
+            'delta': hashlib.sha256(
                 git(path, 'diff', '--binary', 'HEAD').encode()
             ).hexdigest(),
-        )
+        }
     config = (root / '.config').read_text()
     for field, key in [
         ('board', 'TARGET_BOARD'),
@@ -163,7 +163,7 @@ def lock(root: Path) -> None:
         ('arch', 'TARGET_ARCH_PACKAGES'),
     ]:
         result = re.search(
-            r'^CONFIG_' + key + r'="([A-Za-z0-9_.+-]+)"$', config, re.M
+            r'^CONFIG_' + key + r'="([A-Za-z0-9_.+-]+)"$', config, re.MULTILINE
         )
         require(result, 'missing ' + key)
         data[field] = result[1]
@@ -232,7 +232,7 @@ def members(p: Path) -> dict[str, str]:
                 result[item.name] = hashlib.file_digest(
                     source, 'sha256'
                 ).hexdigest()
-    require(result, 'empty boot archive')
+    require(0 < len(result) <= 128, 'invalid boot archive count')
     return result
 
 
@@ -247,7 +247,7 @@ def inventory(root: Path, tested: set[str]) -> list[dict]:
         if p.name in META:
             continue
         require(
-            p.name in ('build-lock.json', 'sha256sums.txt', 'tests.json')
+            p.name in ('build-lock.json', 'sha256sums.txt', 'tests.json', 'boot-tests.json', 'rootfs.json')
             or p.name.endswith(tuple('.' + ext for ext in OUTPUT))
             or (
                 p.name.startswith('bootloaders-') and p.name.endswith('.tar.gz')
@@ -261,14 +261,14 @@ def inventory(root: Path, tested: set[str]) -> list[dict]:
             and p.stat().st_mode & 0o7777 == 0o644,
             'empty or unsafe mode',
         )
-        entry = dict(
-            path=p.name,
-            bytes=p.stat().st_size,
-            sha256=sha,
-            mode='0644',
-            kind=p.suffix[1:],
-            qualification='tested' if sha in tested else 'untested',
-        )
+        entry = {
+            'path': p.name,
+            'bytes': p.stat().st_size,
+            'sha256': sha,
+            'mode': '0644',
+            'kind': p.suffix[1:],
+            'qualification': 'tested' if sha in tested else 'untested',
+        }
         if p.name.endswith('.tar.gz'):
             entry['members'] = members(p)
         if p.suffix in ('.vmdk', '.qcow2'):
@@ -277,61 +277,122 @@ def inventory(root: Path, tested: set[str]) -> list[dict]:
     return files
 
 
+VM_CASES = {
+    'boot': ['ssh'],
+    'single': ['runtime', 'luci', 'rpc', 'dhcp_wire', 'ua', 'ttl', 'traceroute', 'ipid',
+               'syn', 'dscp', 'dns_udp', 'dns_external', 'dns_local', 'quic_block',
+               'quic_allow', 'quic_restore', 'ntp', 'dns_proxy'],
+    'dual': ['wan2', 'pc_route', 'mb_route', 'pc_ua', 'mb_ua', 'mb_ttl', 'denial'],
+    'acl': ['mac_class', 'ban', 'caps', 'uncapped', 'weblogin_dual', 'rpc_acl'],
+    'auth': ['macvlan', 'binaries', 'plugins', 'pin', 'pppd', 'elf', 'teardown',
+             'esurfing', 'weblogin', 'srun', 'portal'],
+    'policy': ['arp', 'qos', 'watchdog', 'pppoe', 'diag', 'offload',
+               'failover', 'desync', 'fingerprint', 'wire'],
+    'wizard': ['wizard_rollback'],
+    'transit': ['leg_1', 'leg_2'],
+    'pressure': ['reserve'],
+    'reboot': ['migration_boot_leg', 'migration_boot', 'migration', 'overlay_leg', 'overlay'],
+}
+GROUPS = set(VM_CASES)
+RESERVE_KIB = {128: 16384, 256: 32768, 512: 65536, 1024: 65536}
+
+
+def validate_coverage(groups, cases, auxiliary=False):
+    required = {'boot': VM_CASES['boot']} if auxiliary else VM_CASES
+    expected = {f'{group}.{case}' for group, names in required.items() for case in names}
+    require(isinstance(groups, dict) and all(type(n) is int for n in groups.values())
+            and groups == {key: len(value) for key, value in required.items()}
+            and isinstance(cases, list) and len(cases) == len(expected)
+            and all(isinstance(case, str) for case in cases) and set(cases) == expected,
+            'missing or duplicate VM cases')
+
+
+def validate_trial(t):
+    validate_coverage(t.get('groups'), t.get('cases'))
+    ram = t.get('ram_mib')
+    require(t['id'] == 'kvm' and t['result'] == 'passed' and t['cleanup'] == 'passed'
+            and t['acceleration'] is True and type(ram) is int and ram in RESERVE_KIB
+            and type(t['assertions']) is int and t['assertions'] == len(t['cases'])
+            and type(t['minimum_available_kib']) is int
+            and RESERVE_KIB[ram] <= t['minimum_available_kib'] <= ram * 1024
+            and type(t['maximum_management_ms']) is int
+            and 0 <= t['maximum_management_ms'] <= 3000, 'invalid VM trial')
+
+
+def checksums(root: Path) -> str:
+    return ''.join(f'{digest(p)}  {p.name}\n' for p in sorted(root.iterdir())
+                   if p.name not in META | {'sha256sums.txt'})
+
+
+def validate_trials(root, data, tests, files):
+    require(isinstance(tests, list), 'invalid trials')
+    if data['board'] != 'x86':
+        require(not tests, 'unexpected KVM evidence')
+        return
+    images = {r['sha256'] for r in files if r['path'].endswith(
+        ('squashfs-combined.img.gz', 'squashfs-combined-efi.img.gz'))}
+    tested = {r['sha256'] for r in tests}
+    require(len(tests) == 4 and len(tested) == 1 and tested <= images
+            and {r['ram_mib'] for r in tests} == {128, 256, 512, 1024}, 'incomplete KVM trials')
+    for t in tests:
+        validate_trial(t)
+    auxiliary = json.loads((root / 'boot-tests.json').read_bytes())
+    expected = {r['path']: r['sha256'] for r in files if r['path'].endswith(
+        ('squashfs-combined.img.gz', 'squashfs-combined-efi.img.gz', '.vmdk', '.qcow2'))}
+    require(auxiliary['version'] == 1 and len(auxiliary['boots']) == len(expected), 'missing boot modes')
+    for b in auxiliary['boots']:
+        validate_coverage(b.get('groups'), b.get('cases'), auxiliary=True)
+        name = b['path']
+        require(expected.pop(name, None) == b['sha256'] and b['result'] == 'passed'
+                and b['firmware'] == ('uefi' if 'efi' in name else 'bios')
+                and b['format'] == (Path(name).suffix[1:] if not name.endswith('.gz') else 'raw')
+                and b['cleanup'] == 'passed', 'invalid boot evidence')
+
+
+def crosscheck(root, data, tests, files):
+    require(1 <= len(files) <= 512, 'invalid inventory count')
+    require((root / 'sha256sums.txt').read_bytes() == checksums(root).encode(), 'checksum universe mismatch')
+    kernels = []
+    for path in root.glob('*.manifest'):
+        rows = re.findall(r'^kernel - (\S+)\s*$', path.read_text(), re.MULTILINE)
+        require(len(rows) == 1, 'missing or duplicate kernel')
+        kernels.extend(rows)
+    require(len(set(kernels)) == 1, 'ambiguous kernel ABI')
+    validate_trials(root, data, tests, files)
+    return kernels[0]
+
+
 def manifest(root: Path) -> None:
     """Bind the release metadata to firmware and test results."""
     data = json.loads((root / 'build-lock.json').read_bytes())
     tests = json.loads((root / 'tests.json').read_bytes())
     tested = {t['sha256'] for t in tests if t['result'] == 'passed'}
     files = inventory(root, tested)
-    require(tested <= {r['sha256'] for r in files}, 'tested image missing')
-    if data['board'] == 'x86':
-        images = {
-            f['sha256']
-            for f in files
-            if f['path'].endswith(
-                ('squashfs-combined.img.gz', 'squashfs-combined-efi.img.gz')
-            )
-        }
-        require(
-            len(tests) == 4
-            and all(t.get('id') == 'kvm' for t in tests)
-            and tested <= images,
-            'invalid KVM image or evidence',
-        )
-        require(
-            len(tested) == 1
-            and {128, 256, 512, 1024}
-            == {t['ram_mib'] for t in tests if t['result'] == 'passed'},
-            'incomplete KVM trials',
-        )
-    kernels = {
-        m[1]
-        for p in root.glob('*.manifest')
-        if (m := re.search(r'^kernel - (\S+)', p.read_text(), re.M))
-    }
-    require(len(kernels) == 1, 'ambiguous kernel ABI')
+    kernel = crosscheck(root, data, tests, files)
+    require(data['deps_lock_sha256'] == digest(LOCK), 'dependency lock mismatch')
     issued = int(time.time())
-    result = dict(
-        schema_version=1,
-        role='image',
-        key_id=os.environ['SIGNER_ID'],
-        channel='stable',
-        release_counter=int(os.environ['GITHUB_RUN_NUMBER']),
-        issued_at=issued,
-        expires_at=issued + 90 * 86400,
-        board=data['board'],
-        subtarget=data['subtarget'],
-        arch=data['arch'],
-        kernel=next(iter(kernels)),
-        abi=data['arch'] + '-' + next(iter(kernels)),
-        build_lock_sha256=digest(root / 'build-lock.json'),
-        deps_lock_sha256=digest(LOCK),
-        catalog_sha256=data['config_sha256'],
-        tests=tests,
-        storage={'verified': False},
-        recovery={'predecessor_required': True},
-        files=files,
-    )
+    result = {
+        'schema_version': 1,
+        'role': 'image',
+        'key_id': os.environ['SIGNER_ID'],
+        'channel': 'stable',
+        'release_counter': int(os.environ['GITHUB_RUN_NUMBER']),
+        'issued_at': issued,
+        'expires_at': issued + 90 * 86400,
+        'board': data['board'],
+        'subtarget': data['subtarget'],
+        'arch': data['arch'],
+        'kernel': kernel,
+        'abi': data['arch'] + '-' + kernel,
+        'build_lock_sha256': digest(root / 'build-lock.json'),
+        'deps_lock_sha256': digest(LOCK),
+        'catalog_sha256': data['config_sha256'],
+        'tests': tests,
+        'storage': {'verified': False},
+        'recovery': {'predecessor_required': True},
+        'files': files,
+    }
+    require(len(encode(result)) <= 131072, 'oversize manifest')
     (root / 'release.json').write_bytes(encode(result))
 
 
@@ -380,6 +441,11 @@ def preflight(root: Path, trust: Path) -> None:
     """Offline check against independently provisioned device state. Never advance the floor."""
     require(not root.is_symlink() and root.is_dir(), 'unsafe bundle')
     policy = json.loads((trust / 'device.json').read_bytes())
+    require((root / 'release.sig').stat().st_size == 64, 'invalid signature length')
+    clock = json.loads(Path(os.environ.get('CAMPUSWRT_CLOCK', '/var/run/campuswrt-clock.json')).read_bytes())
+    require(clock['boot_id'] == Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+            and clock['synchronized'] is True and type(clock['unix_s']) is int
+            and 0 < clock['unix_s'] <= time.time(), 'untrusted clock')
     ed25519(trust / 'image.pem', root / 'release.json', root / 'release.sig')
     raw = (root / 'release.json').read_bytes()
     result = json.loads(raw)
@@ -427,8 +493,12 @@ def preflight(root: Path, trust: Path) -> None:
         result['build_lock_sha256'] == digest(root / 'build-lock.json'),
         'build lock mismatch',
     )
-    required = sum(p.stat().st_size for p in root.iterdir())
-    usage = shutil.disk_usage(root.parent)
+    destination = Path(os.environ.get('CAMPUSWRT_STAGE', root.parent))
+    stat = os.statvfs(destination)
+    unit = max(stat.f_frsize, stat.f_bsize)
+    required = sum(((p.stat().st_size + unit - 1) // unit) * unit for p in root.iterdir()) + 3 * unit
+    require(stat.f_favail >= len(result['files']) + 5, 'insufficient inodes')
+    usage = shutil.disk_usage(destination)
     erase = policy.get('erase_block_bytes', 1)
     require(
         type(erase) is int and 0 < erase <= usage.total, 'invalid erase size'
@@ -436,17 +506,34 @@ def preflight(root: Path, trust: Path) -> None:
     reserve = max(1048576, (usage.total + 9) // 10)
     reserve = ((reserve + erase - 1) // erase) * erase
     require(usage.free - required >= reserve, 'insufficient reserve')
+    kind = subprocess.check_output(['stat', '-f', '-c', '%T', destination], text=True).strip()
+    if kind in ('tmpfs', 'ramfs'):
+        memory = Path('/proc/meminfo').read_text()
+        total = int(re.search(r'MemTotal:\s+(\d+)', memory)[1])
+        available = int(re.search(r'MemAvailable:\s+(\d+)', memory)[1])
+        headroom = 64 if total >= 458752 else 32 if total >= 229376 else 16
+        require(total >= 98304 and available * 1024 >= required + (headroom << 20), 'memory reserve')
 
 
 def verify(root: Path) -> None:
     """Check the signed inventory lifetime and every current asset."""
     result = json.loads((root / 'release.json').read_bytes())
     require(
+        type(result['issued_at']) is int and type(result['expires_at']) is int and
         result['issued_at'] <= time.time() < result['expires_at'],
         'expired inventory',
     )
     tested = {t['sha256'] for t in result['tests'] if t['result'] == 'passed'}
-    require(inventory(root, tested) == result['files'], 'inventory mismatch')
+    files = inventory(root, tested)
+    require(files == result['files'], 'inventory mismatch')
+    data = json.loads((root / 'build-lock.json').read_bytes())
+    tests = json.loads((root / 'tests.json').read_bytes())
+    kernel = crosscheck(root, data, tests, files)
+    require(encode(tests) == encode(result['tests']) and result['kernel'] == kernel and
+            result['abi'] == data['arch'] + '-' + kernel and
+            all(data[k] == result[k] for k in ['board', 'subtarget', 'arch', 'deps_lock_sha256'])
+            and data['config_sha256'] == result['catalog_sha256']
+            and digest(root / 'build-lock.json') == result['build_lock_sha256'], 'inconsistent release')
 
 
 def main() -> None:

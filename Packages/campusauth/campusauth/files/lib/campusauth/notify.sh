@@ -19,7 +19,9 @@ ca_init_runtime
 umask 077
 exec 8>/var/lock/campusauth-notify.lock
 flock -n 8 || exit 1
-TS_FILE="/tmp/campusauth/notify_${EVENT}.ts"
+CA_LINE="${CA_LINE:-}"
+case "$CA_LINE" in *[!a-zA-Z0-9_-]*) exit 1 ;; esac
+TS_FILE="/tmp/campusauth/notify_${CA_LINE:+${CA_LINE}_}${EVENT}.ts"
 NOW="$(cut -d. -f1 /proc/uptime)" || exit 1
 if [ -s "$TS_FILE.fail" ] && [ "$((NOW - $(cat "$TS_FILE.fail")))" -lt 30 ]; then exit 1; fi
 LOG="/tmp/campusauth/notify.log"

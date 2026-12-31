@@ -4,6 +4,27 @@
 import * as fs from 'fs';
 import { check, capture, positive } from './runtime.uc';
 
+// A suppressed main default still permits every more-specific route.
+export function witness(rows,exclude) {
+	let pool=['192.0.2.253','198.18.0.1','198.51.100.253','203.0.113.253',
+		'198.19.255.253','192.0.2.1','198.51.100.1','203.0.113.1'];
+	if (type(rows)!='array') die('unknown_routes');
+	for (let r in rows) {
+		if (r.dst==='default' || r.dst==='0.0.0.0/0') continue;
+		let parts=split(r.dst || '', '/'), ip=iptoarr(parts[0]), bits=int(parts[1] ?? '32');
+		if (length(ip)!=4 || !match(parts[1] ?? '32',/^[0-9]{1,2}$/) || bits<1 || bits>32 || length(parts)>2) die('unknown_prefix');
+		// A delegated host route can override the probe in any table.
+		if (bits!=32 && index(['254','255'],sprintf('%s',r.table ?? '254'))<0) continue;
+		pool=filter(pool,function(addr) {
+			let v=iptoarr(addr);
+			for (let i=0;i<bits;i++) if ((ip[i>>3]^v[i>>3]) & (128>>(i%8))) return true;
+			return false;
+		});
+	}
+	for (let p in pool) if (p!=exclude) return p;
+	die('no_default_witness');
+}
+
 export function ip(cmd) {
 	let rows=json(capture('ip -j -N -4 '+cmd,131072));
 	check(type(rows)=='array','truncated_dump');
@@ -146,7 +167,8 @@ export function verify_mwan(s,gen) {
 		push(slots,{line_id:w.line_id,slot:w.slot,ifindex:w.ifindex,table:w.table_id,
 			path_epoch:w.path_epoch,accept_new:w.accept_new===true,retain_existing:w.retain_existing===true});
 	}
-	for (let row in ip('route show table all')) if (row.protocol=='242' || tables[row.table]) {
+	let dump=ip('route show table all'), probe=witness(dump);
+	for (let row in dump) if (row.protocol=='242' || tables[row.table]) {
 		let w=tables[row.table], x=exact(row,'mwan',gen,false);
 		check(w && (!row.dev || row.dev===w.dev) && (!row.prefsrc || row.prefsrc===w.source) &&
 			matches(x,[row]),'foreign_route');
@@ -158,7 +180,7 @@ export function verify_mwan(s,gen) {
 		if (x.value) {
 			check(!marks[x.table],'duplicate_mark');
 			marks[x.table]=true;
-			let lookup=ip('route get 198.18.0.1 mark '+x.value);
+			let lookup=ip('route get '+probe+' mark '+x.value);
 			check(length(lookup)==1 && lookup[0].dev===w.dev && int(lookup[0].table)===x.table,'bad_lookup');
 		}
 		push(rules,x);

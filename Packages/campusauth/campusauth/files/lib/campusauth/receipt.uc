@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: MIT
 import * as fs from 'fs';
 const dir='/tmp/campusauth/', file=dir+'receipt.json';
-let a=json(fs.readfile(dir+'attempt.json',4096)), op=json(fs.readfile('/tmp/campuswrt/operation.json',16384)||'{}');
+let op=json(fs.readfile('/tmp/campuswrt/operation.json',16384)||'{}');
+let managed=index(['applying','rolling_back','awaiting_confirmation'],op.phase)>=0;
+if (ARGV[0]=='begin') {
+	print('"operation_id":',sprintf('%J',managed?op.operation_id:null),
+		',"desired_generation":',sprintf('%J',managed?op.desired_generation:null));
+	exit(0);
+}
+let a=json(fs.readfile(dir+'attempt.json',4096));
+if (managed || a.operation_id || (op.phase && op.phase!=='standalone')) exit(0);
 let t=match(fs.readfile('/proc/uptime') || '',/^([0-9]+)\.([0-9]{1,2}) /);
 if (!t) die('invalid_uptime');
 let now=int(t[1])*1000+int(t[2])*(length(t[2])==1?100:10);

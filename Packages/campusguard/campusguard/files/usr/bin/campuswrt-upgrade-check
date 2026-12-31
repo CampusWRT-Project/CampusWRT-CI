@@ -3,8 +3,8 @@
 // Preflight only. Flash, boot confirmation, protected floor advancement and
 // A/B power-cut recovery require a separately qualified physical board.
 import * as fs from 'fs';
-import { check, nonce, record, capture } from '/lib/campusguard/runtime.uc';
-import { trust, provisioned, safe_path, signed_document, trusted_time } from '/lib/campusguard/trust.uc';
+import { check, nonce, record, capture, publish } from '/lib/campusguard/runtime.uc';
+import { trust, provisioned, safe_path, signed_document, trusted_time, canonical } from '/lib/campusguard/trust.uc';
 
 const src=safe_path(ARGV[0]), parent=safe_path(ARGV[1]);
 const tmp=parent+'/.incoming-'+nonce(), ready=parent+'/verified';
@@ -13,15 +13,73 @@ const dest=fs.lstat(parent);
 check(fs.lstat(src)?.type=='directory' && dest?.type=='directory' &&
 	dest.uid===0 && !(dest.mode & 0022) && src!=parent,'unsafe_directory');
 let lock=fs.open((getenv('CAMPUSWRT_LOCK_DIR') || '/var/lock')+'/campuswrt-upgrade.lock','a',0600);
-check(lock?.lock('xn') && !fs.lstat(ready),'busy');
+check(lock?.lock('xn'),'busy');
+const log=parent+'/.stage.json';
+function identity(path) {
+	let st=fs.lstat(path);
+	check(st?.type==='directory' && st.uid===0 && !(st.mode & 0022),'unknown_directory');
+	return canonical([st.dev,st.inode]);
+}
+function sha(path) { return substr(capture('sha256sum '+path,1024),0,64); }
+function prefix(a,b,n) {
+	let left=fs.open(a,'r'), right=fs.open(b,'r');
+	check(left && right,'read_failed');
+	while (n>0) {
+		let size=min(n,32768), chunk=left.read(size);
+		check(length(chunk)===size && chunk===right.read(size),'foreign_member');
+		n-=size;
+	}
+	return left.close() && right.close();
+}
+function recover() {
+	if (!fs.lstat(log)) return;
+	let j=record(provisioned(log),4096);
+	check(j?.parent===identity(parent) && match(j.name || '',/^\.incoming-[0-9a-f]{32}$/) &&
+		index(['metadata','copy','rename'],j.phase)>=0,'unknown_stage');
+	let path=parent+'/'+j.name;
+	if (!fs.lstat(path)) {
+		check(j.phase==='rename' && identity(ready)===j.identity && sha(ready+'/release.json')===j.digest,'lost_stage');
+	} else {
+		check(identity(path)===j.identity && j.digest===sha(src+'/release.json'),'foreign_stage');
+		let names=fs.lsdir(path);
+		let allowed={'release.json':true,'release.sig':true};
+		if (j.phase!=='metadata') {
+			let doc=signed_document(path+'/release.json',path+'/release.sig',trust+'/image.pem');
+			check(sha(path+'/release.json')===j.digest && length(doc.files)<=512,'stage_changed');
+			for (let r in doc.files) allowed[r.path]=true;
+		}
+		check(type(names)=='array' && length(names)<=514,'stage_unknown');
+		// Only remove regular private files still equal to the original
+		// source or the recorded in-progress prefix. Ambiguity is retained.
+		for (let n in names) {
+			check(allowed[n] && match(n,/^[A-Za-z0-9][A-Za-z0-9_+.-]{0,230}$/),'foreign_member');
+			let a=fs.lstat(path+'/'+n), b=fs.lstat(src+'/'+n);
+			check(a?.type==='file' && a.uid===0 && a.nlink===1 && b?.type==='file' &&
+				a.size<=b.size && (a.size===b.size || j.current===n) &&
+				prefix(path+'/'+n,src+'/'+n,a.size),'foreign_member');
+		}
+		for (let n in names) check(fs.unlink(path+'/'+n),'cleanup_failed');
+		check(fs.rmdir(path),'cleanup_failed');
+	}
+	check(fs.unlink(log),'cleanup_failed');
+}
+recover();
+check(!fs.lstat(ready),'busy');
+let created={}, journal={name:substr(tmp,length(parent)+1),parent:identity(parent),phase:'metadata'};
+function progress(name) {
+	journal.current=name;
+	publish(log,journal,4096);
+}
 
 function member(name,max,mode) {
 	let path=src+'/'+name, st=fs.lstat(path);
 	check(st?.type=='file' && st.nlink===1 && st.size>0 && st.size<=max &&
 		(mode==null || st.mode===mode),'unsafe_member');
 	// No archive extraction. Verify only the private bytes that will be staged.
+	progress(name);
 	let input=fs.open(path,'r'), output=fs.open(tmp+'/'+name,'wx',0600);
 	check(input && output,'open_failed');
+	created[name]=fs.lstat(tmp+'/'+name).inode;
 	let n=0;
 	while (n<st.size) {
 		let buf=input.read(min(65536,st.size-n));
@@ -32,12 +90,113 @@ function member(name,max,mode) {
 	return n;
 }
 function storage() {
-	let lines=split(trim(capture('df -Pk '+parent,4096)),'\n');
-	let fields=split(lines[1] || '',/\s+/);
-	check(length(lines)==2 && match(fields[1] || '',/^[1-9][0-9]*$/) && match(fields[3] || '',/^[0-9]+$/),'unknown_storage');
-	return {total:int(fields[1])*1024,free:int(fields[3])*1024};
+	let v=fs.statvfs(parent);
+	check(v?.frsize>0 && v.bsize>0 && v.blocks>0 && v.bavail>=0 && v.favail>0 &&
+		v.blocks<=int(9007199254740991/v.frsize),'unknown_storage');
+	return {total:v.blocks*v.frsize,free:v.bavail*v.frsize,unit:max(v.frsize,v.bsize),
+		inodes:v.favail,ram:v.type===0x01021994 || v.type===0x858458f6};
 }
+function archive(row) {
+	let path=tmp+'/'+row.path;
+	check(type(row.members)=='object' && length(keys(row.members))>0 && length(keys(row.members))<=128,'bad_archive');
+	let names=split(trim(capture('tar -tzf '+path,32768)),'\n');
+	let detail=split(trim(capture('tar -tvzf '+path,65536)),'\n');
+	check(length(names)===length(keys(row.members)) && length(names)===length(detail),'archive_count');
+	let seen={};
+	for (let i=0;i<length(names);i++) {
+		let n=names[i];
+		check(match(n,/^[A-Za-z0-9][A-Za-z0-9_+.-]{0,230}$/) && substr(detail[i],0,1)==='-' &&
+			!seen[n] && exists(row.members,n),'bad_archive_member');
+		seen[n]=true;
+		check(substr(capture('tar -Oxzf '+path+' '+n+' | sha256sum',256),0,64)===row.members[n],'member_drift');
+	}
+}
+function projections(doc) {
+	function read(name,cap) {
+		let s=fs.readfile(tmp+'/'+name,cap+1);
+		check(s && length(s)<=cap,'missing_projection');
+		return s;
+	}
+	let build=json(read('build-lock.json',131072)), tests=json(read('tests.json',32768));
+	for (let k in ['board','subtarget','arch','deps_lock_sha256']) check(build[k]===doc[k] && !!doc[k],'build_drift');
+	check(build.config_sha256===doc.catalog_sha256 && doc.abi===doc.arch+'-'+doc.kernel,'abi_drift');
+	check(type(tests)=='array' && canonical(tests)===canonical(doc.tests),'test_drift');
+	let kernels=0, sums='', images={}, tested={}, formats={}, last='';
+	for (let t in tests) tested[t.sha256]=true;
+	for (let r in doc.files) {
+		check(r.path>last,'unordered_inventory');
+		last=r.path;
+		if (match(r.path,/\.tar\.gz$/)) archive(r);
+		else check(!exists(r,'members'),'unexpected_members');
+		if (r.path!='sha256sums.txt') sums+=r.sha256+'  '+r.path+'\n';
+		if (match(r.path,/\.manifest$/)) {
+			let count=0;
+			for (let line in split(read(r.path,131072),'\n')) if (match(line,/^kernel - /)) {
+				check(trim(line)==='kernel - '+doc.kernel,'kernel_drift');
+				count++;
+			}
+			check(count===1,'kernel_count');
+			kernels++;
+		}
+		if (match(r.path,/squashfs-combined(-efi)?\.img\.gz$/)) images[r.sha256]=true;
+		let derived=match(r.path,/\.(qcow2|vmdk)$/);
+		if (derived || match(r.path,/squashfs-combined(-efi)?\.img\.gz$/)) formats[r.path]=r.sha256;
+		check(r.kind===pop(split(r.path,'.')) && r.qualification===(derived?'derived':tested[r.sha256]?'tested':'untested'),'bad_qualification');
+	}
+	check(kernels>0 && sums===read('sha256sums.txt',131072),'bad_checksums');
+	if (doc.board!=='x86') { check(!length(tests),'unexpected_trials'); return; }
+	let cases={
+		boot:'ssh',
+		single:'runtime luci rpc dhcp_wire ua ttl traceroute ipid syn dscp dns_udp dns_external dns_local quic_block quic_allow quic_restore ntp dns_proxy',
+		dual:'wan2 pc_route mb_route pc_ua mb_ua mb_ttl denial',
+		acl:'mac_class ban caps uncapped weblogin_dual rpc_acl',
+		auth:'macvlan binaries plugins pin pppd elf teardown esurfing weblogin srun portal',
+		policy:'arp qos watchdog pppoe diag offload failover desync fingerprint wire',
+		wizard:'wizard_rollback',
+		transit:'leg_1 leg_2',
+		pressure:'reserve',
+		reboot:'migration_boot_leg migration_boot migration overlay_leg overlay',
+	}, seen={};
+	function coverage(t,aux) {
+		let expected={}, groups=aux?['boot']:keys(cases);
+		check(type(t.groups)==='object' && length(keys(t.groups))===length(groups) &&
+			type(t.cases)==='array','missing_group');
+		for (let k in groups) {
+			let names=split(cases[k],' ');
+			check(t.groups[k]===length(names),'bad_group');
+			for (let name in names) expected[k+'.'+name]=true;
+		}
+		for (let name in t.cases) {
+			check(type(name)==='string' && exists(expected,name),'bad_case');
+			delete expected[name];
+		}
+		check(!length(keys(expected)) && (aux || t.assertions===length(t.cases)),'bad_assertions');
+	}
+	check(length(tests)===4 && length(keys(tested))===1 && images[tests[0].sha256],'bad_trials');
+	for (let t in tests) {
+		check(t.id==='kvm' && t.result==='passed' && t.cleanup==='passed' && t.acceleration===true &&
+			type(t.ram_mib)==='int' && index([128,256,512,1024],t.ram_mib)>=0 && !seen[t.ram_mib] &&
+			type(t.minimum_available_kib)==='int' && t.minimum_available_kib>=min(65536,t.ram_mib*128) &&
+			t.minimum_available_kib<=t.ram_mib*1024 && type(t.maximum_management_ms)==='int' &&
+			t.maximum_management_ms>=0 && t.maximum_management_ms<=3000,'bad_trial');
+		seen[t.ram_mib]=true;
+		coverage(t,false);
+	}
+	let aux=json(read('boot-tests.json',32768));
+	check(aux.version===1 && type(aux.boots)=='array','bad_boot_modes');
+	for (let t in aux.boots) {
+		coverage(t,true);
+		check(exists(formats,t.path) && formats[t.path]===t.sha256 && t.cleanup==='passed' && t.result==='passed' &&
+			t.firmware===(index(t.path,'efi')>=0?'uefi':'bios') &&
+			t.format===(match(t.path,/\.gz$/)?'raw':pop(split(t.path,'.'))),'bad_boot');
+		delete formats[t.path];
+	}
+	check(!length(keys(formats)),'missing_boot');
+}
+check(fs.lstat(src+'/release.json')?.type==='file' && fs.lstat(src+'/release.json').size<=131072,'bad_manifest');
+journal.digest=sha(src+'/release.json');
 check(fs.mkdir(tmp,0700),'cannot_stage');
+journal.identity=identity(tmp);
 try {
 	member('release.json',131072);
 	member('release.sig',64);
@@ -65,8 +224,16 @@ try {
 			match(row.sha256,/^[a-f0-9]{64}$/),'bad_inventory_or_space');
 		if (name=='build-lock.json') check(row.sha256===doc.build_lock_sha256,'wrong_build_lock');
 		seen[name]=true;
-		total+=row.bytes;
+		check(match(name,/^(build-lock\.json|tests\.json|boot-tests\.json|rootfs\.json|sha256sums\.txt|bootloaders-.*\.tar\.gz|.+\.(img\.gz|img|qcow2|vmdk|bin|ubi|itb|fip|trx|tar|manifest))$/),'undeclared_asset');
+		total+=int((row.bytes+disk.unit-1)/disk.unit)*disk.unit;
 	}
+	check(disk.free>=total+reserve+disk.unit && disk.inodes>=length(doc.files)+1,'storage_budget');
+	if (disk.ram) {
+		let info=fs.readfile('/proc/meminfo');
+		let size=int(match(info,/MemTotal:\s+([0-9]+)/)?.[1]), available=int(match(info,/MemAvailable:\s+([0-9]+)/)?.[1]);
+		check(size>=98304 && available*1024>=total+(size>=458752?64:size>=229376?32:16)*1048576,'memory_budget');
+	}
+	journal.phase='copy';
 	function complete() {
 		let files=fs.lsdir(src);
 		check(seen['build-lock.json'] && type(files)=='array' && length(files)==length(keys(seen)) &&
@@ -79,11 +246,18 @@ try {
 			substr(capture('sha256sum '+file,1024),0,64)===row.sha256,'member_mismatch');
 	}
 	complete();
+	projections(doc);
+	journal.phase='rename';
+	progress(null);
 	check(storage().free>=reserve && !fs.lstat(ready) && fs.rename(tmp,ready),'staging_failed');
+	check(fs.unlink(log),'cleanup_failed');
 	print(sprintf('%J\n',{state:'verified_staging',release_counter:doc.release_counter,
 		path:ready,flash:'physical_board_required'}));
 } catch(e) {
-	for (let name in (fs.lsdir(tmp) || [])) fs.unlink(tmp+'/'+name);
-	fs.rmdir(tmp);
+	for (let name,inode in created) {
+		let st=fs.lstat(tmp+'/'+name);
+		if (st?.type==='file' && st.uid===0 && st.nlink===1 && st.inode===inode) fs.unlink(tmp+'/'+name);
+	}
+	if (fs.rmdir(tmp)) fs.unlink(log);
 	die(e.message);
 }

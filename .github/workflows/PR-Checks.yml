@@ -42,16 +42,21 @@ jobs:
       - name: Compile and Test NetKeeper and Srun
         shell: bash
         run: |
-          gcc -Wall -Wextra -DSTANDALONE_CLI Packages/campusauth/campus-netkeeper/src/campus_netkeeper.c -o /tmp/campus-nk-pin
-          gcc -Wall -Wextra Packages/campusauth/campus-netkeeper/src/campus_srun.c -o /tmp/campus-srun-sign
-          /tmp/campus-nk-pin --list | grep -Fx hainan
-          pin=$(/tmp/campus-nk-pin hainan 13800138000@hn 1700000000)
-          [[ "$pin" == '\r\n391836304a1113800138000@hn' ]]
-          signed=$(SRUN_PASS=test-password /tmp/campus-srun-sign test-token test-user - 192.0.2.1 1)
-          IFS=$'\t' read -r digest info checksum <<< "$signed"
-          [[ "$digest" == 206e31b7830a948f85002e1f0cf02edb && "$info" == '{SRBX1}'* ]]
-          expected=$(printf 'test-token%s' test-user "$digest" 1 192.0.2.1 200 1 "$info" | sha1sum)
-          [[ "$checksum" == "${expected%% *}" ]]
+          TMPDIR="$(mktemp -d)"
+          export TMPDIR
+          trap 'rm -rf -- "$TMPDIR"' EXIT
+          for cc in gcc clang; do
+            "$cc" -Wall -Wextra -Werror -DSTANDALONE_CLI Packages/campusauth/campus-netkeeper/src/campus_netkeeper.c -o "$TMPDIR/campus-nk-pin"
+            "$cc" -Wall -Wextra -Werror Packages/campusauth/campus-netkeeper/src/campus_srun.c -o "$TMPDIR/campus-srun-sign"
+            "$TMPDIR/campus-nk-pin" --list | grep -Fx hainan
+            pin=$("$TMPDIR/campus-nk-pin" hainan 13800138000@hn 1700000000)
+            [[ "$pin" == '\r\n391836304a1113800138000@hn' ]]
+            signed=$(SRUN_PASS=test-password "$TMPDIR/campus-srun-sign" test-token test-user - 192.0.2.1 1)
+            IFS=$'\t' read -r digest info checksum <<< "$signed"
+            [[ "$digest" == 206e31b7830a948f85002e1f0cf02edb && "$info" == '{SRBX1}'* ]]
+            expected=$(printf 'test-token%s' test-user "$digest" 1 192.0.2.1 200 1 "$info" | sha1sum)
+            [[ "$checksum" == "${expected%% *}" ]]
+          done
 
       - name: Check Package JavaScript and JSON
         run: |
@@ -77,3 +82,29 @@ jobs:
 
       - name: Validate Patch Format
         run: git apply --numstat Patches/*/*.patch
+
+  phase3:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build isolated native tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libjson-c-dev cmake iproute2 conntrack nftables busybox openssl wireguard-tools
+          bash Scripts/build-phase3-tools.sh "$RUNNER_TEMP/native"
+      - name: Run Phase 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          prefix="$RUNNER_TEMP/native"
+          scratch="$(mktemp -d "$RUNNER_TEMP/phase3.XXXXXX")"
+          sudo env PATH="$prefix/bin:$prefix/sbin:$PATH" LD_LIBRARY_PATH="$prefix/lib" \
+            TMPDIR="$scratch" PYTHONDONTWRITEBYTECODE=1 timeout 600 unshare -mnpf --mount-proc \
+            python3 -u Scripts/test-phase3.py | tee "$RUNNER_TEMP/phase3.log"
+          grep -Fx 'PHASE3_COMPLETE 14' "$RUNNER_TEMP/phase3.log"
+          # This host job builds OpenWrt tools only. Report companion coverage separately.
+          grep -Fx 'PHASE3_NATIVE_PRODUCERS=skipped' "$RUNNER_TEMP/phase3.log"
+          grep -Fx 'PHASE3_NATIVE_UARF=skipped' "$RUNNER_TEMP/phase3.log"

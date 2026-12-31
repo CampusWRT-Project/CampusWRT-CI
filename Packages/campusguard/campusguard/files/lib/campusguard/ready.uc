@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 import * as fs from 'fs';
-import { record, queues_ready, identity, qos_evidence, nft_ready, admission, publish } from './evidence.uc';
+import { publication_room } from './runtime.uc';
+import { record, queues_ready, identity, qos_evidence, nft_ready, admission } from './evidence.uc';
 
-import { reconcile, withdraw } from './admission.uc';
+import { reconcile, withdraw, publish_admission } from './admission.uc';
 if (ARGV[0]=='withdraw-locked') exit(withdraw()?0:1);
 let action=ARGV[2], lock;
 if (action=='refresh') {
@@ -22,8 +23,10 @@ let ready=queues_ready(b,ARGV[0],int(ARGV[1]));
 if (action=='refresh' || action=='locked') {
 	let q=b.qos?qos_evidence(b):null;
 	let verified=ready && nft_ready(b);
+	publication_room('/tmp/campusguard/admission.json',32768);
 	let a=reconcile(admission(b,q,verified),b,q,verified);
-	publish('/tmp/campusguard/admission.json',a,32768);
+	publish_admission(a);
+	if (b.offload_mode==='strict' && a.state!=='verified') exit(1);
 }
 // A terminal failure is different from a peer that has yet to bind.
 if (!ready && b.mode=='dual_split') for (let role in ['pc','mb']) {

@@ -21,6 +21,15 @@ export function trusted_time() {
 		type(stamp.unix_s)=='int' && stamp.unix_s>0 && now>=stamp.unix_s,'clock_untrusted');
 	return now;
 }
+export function canonical(value) {
+	if (type(value)=='object') {
+		let pairs=[];
+		for (let key in sort(keys(value))) push(pairs,sprintf('%J',key)+':'+canonical(value[key]));
+		return '{'+join(',',pairs)+'}';
+	}
+	if (type(value)=='array') return '['+join(',',map(value,canonical))+']';
+	return sprintf('%J',value);
+}
 export function signed_document(path,sig,key) {
 	provisioned(key);
 	provisioned(path);
@@ -32,5 +41,7 @@ export function signed_document(path,sig,key) {
 		'ed25519_required');
 	check(system('openssl pkeyutl -verify -rawin -pubin -inkey '+key+' -in '+path+
 		' -sigfile '+sig+' >/dev/null')==0 && raw===fs.readfile(path,131073),'bad_signature');
-	return json(raw);
+	let doc=json(raw);
+	check(raw===canonical(doc)+'\n','noncanonical');
+	return doc;
 }
