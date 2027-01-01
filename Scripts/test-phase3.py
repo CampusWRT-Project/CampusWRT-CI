@@ -125,24 +125,67 @@ def matrix_tests():
     print('CI-31 host/device exact tuple, signature, lifetime, controls and VM exclusions passed')
 
 
-def release_tests():
-    bundle = base/'bundle'
+def staging_tests():
+    build = base/'build'
+    src = build/'bin/targets/lab/generic'
+    (src/'packages').mkdir(parents=True)
+    bundle = build/'upload'
     bundle.mkdir()
-    check = guard/'usr/bin/campuswrt-upgrade-check'
-    image = bundle/'lab.bin'
-    image.write_bytes(b'x'*300000)
-    write(bundle/'build-lock.json', {'board': 'lab', 'subtarget': 'generic', 'arch': 'x86_64', 'config_sha256': '1'*64, 'deps_lock_sha256': release.digest(release.LOCK)})
+    write(build/'build-lock.json', {'board': 'lab', 'subtarget': 'generic', 'arch': 'x86_64',
+                                   'config_sha256': '1'*64, 'deps_lock_sha256': release.digest(release.LOCK)})
+    index = 'campusguard - 1\n'
+    (src/'packages/Packages.manifest').write_text(index)
+    (src/'Packages.manifest').write_text(index)
+    (src/'packages/nested.bin').write_bytes(b'nested')
+    (src/'lab.bin').write_bytes(b'x'*300000)
+    reject(release.stage, build, reason='missing package manifest')
+    (bundle/'lab.bin').unlink()
+    (bundle/'build-lock.json').unlink()
+    (src/'lab.manifest').write_text('kernel - 6.18\n')
+    (src/'lab.bin').unlink()
+    reject(release.stage, build, reason='missing firmware')
+    shutil.rmtree(bundle)
+    bundle.mkdir()
+    (src/'lab.bin').symlink_to('packages/nested.bin')
+    reject(release.stage, build, reason='symlink in board outputs')
+    shutil.rmtree(bundle)
+    bundle.mkdir()
+    (src/'lab.bin').unlink()
+    (src/'lab.bin').write_bytes(b'x'*300000)
+    run('python3', ROOT/'Scripts/release.py', 'stage', build)
+    assert {p.name for p in bundle.iterdir()} == {'build-lock.json', 'lab.bin', 'lab.manifest'}
     write(bundle/'tests.json', [])
-    (bundle/'lab.manifest').write_text('kernel - 6.18\n')
     (bundle/'sha256sums.txt').write_text(release.checksums(bundle))
-    os.environ['CAMPUSWRT_STAGE'] = str(stage)
     for f in bundle.iterdir():
         f.chmod(0o644)
     os.environ.update(SIGNER_ID='local', GITHUB_RUN_NUMBER='8')
     release.manifest(bundle)
+    release.verify(bundle)
     manifest = bundle/'release.json'
-    signature = bundle/'release.sig'
     doc = get(manifest)
+    # Keep the inventory and checksums consistent to reach the kernel validation in both paths.
+    injected = bundle/'Packages.manifest'
+    injected.write_text(index)
+    injected.chmod(0o644)
+    (bundle/'sha256sums.txt').write_text(release.checksums(bundle))
+    write(manifest, {**doc, 'files': release.inventory(bundle, set())})
+    for check_bundle in (release.manifest, release.verify):
+        reject(check_bundle, bundle, reason='missing or duplicate kernel')
+    injected.unlink()
+    (bundle/'sha256sums.txt').write_text(release.checksums(bundle))
+    write(manifest, doc)
+    manifest.chmod(0o644)
+    print('release: stage excludes indexes and nested files, manifest and verify reject injected index')
+    return bundle.rename(base/'bundle')
+
+
+def release_tests():
+    bundle = staging_tests()
+    image = bundle/'lab.bin'
+    check = guard/'usr/bin/campuswrt-upgrade-check'
+    manifest, signature = bundle/'release.json', bundle/'release.sig'
+    doc = get(manifest)
+    os.environ['CAMPUSWRT_STAGE'] = str(stage)
     policy = {k: doc[k] for k in ('board', 'subtarget', 'role', 'channel', 'key_id', 'arch', 'kernel', 'abi')}
     policy.update(clock_trusted=True, recovery_verified=True, release_floor=7)
     write(trust/'device.json', policy)
@@ -434,6 +477,60 @@ if [ "$3" = 1.1.1.1 ]; then echo 'text = "malformed"'; else echo 'text = "9.9.9.
 
 
 
+def install_route_owner(writer):
+    # Run the real generator, including the jump and hook that owner_lease.uc reads back.
+    script = (guard/'lib/campusguard/nft_rules.sh').read_text()
+    fragment = script[script.index('# 1. Early PREROUTING'):script.index('# 2. NAT PREROUTING')]
+    chains = run('sh', '-ec', '''
+        eff_dual=1 writer=$1 lan_in_expr='"lo"' pc_ttl_thresh=64 ipv6_guard=0
+        banned_ip_elems= banned_mac_elems= manual_pc_elems= manual_mb_elems=
+        lan_net= lan_ip= dpi_split=0 dhcp_classify=0
+    ''' + fragment, 'sh', writer)
+    assert [line.strip() for line in chains.splitlines() if 'meta mark set' in line] == [
+        'ct mark & 0xfc000000 == 0x10000000 meta mark set meta mark & 0x03ffffff | 0x10000000',
+        'ct mark & 0xfc000000 == 0x20000000 meta mark set meta mark & 0x03ffffff | 0x20000000',
+    ], chains
+    rules = 'table inet campusguard {\n' + chains + '}\n'
+    run('nft', '-c', '-f', '-', data=rules)
+    run('nft', '-f', '-', data=rules)
+
+
+def route_mark_tests():
+    import socket
+
+    # The local br-lan address is delivered over lo and passes the production 127/8 exclusion.
+    # Seed unrelated low bits independently on the connection and the packet.
+    cases = [
+        # TTL, incoming CT, expected CT, expected packet
+        (64, 0x10123456, 0x10123456, 0x11234567),
+        (65, 0x20123456, 0x20123456, 0x21234567),
+        (64, 0x30123456, 0x30123456, 0xa1234567),
+        (64, 0x00123456, 0x20123456, 0x21234567),
+        (65, 0x00123456, 0x10123456, 0x11234567),
+    ]
+    before, after = [], []
+    for port, (_, old, ct, meta) in enumerate(cases, 42000):
+        before.append(f'udp dport {port} ct mark set {old:#x} meta mark set 0xa1234567')
+        after.append(f'udp dport {port} ct mark {ct:#x} meta mark {meta:#x} counter')
+    rules = ('table inet mark_test {\nchain seed {\ntype filter hook prerouting priority -170;\n'
+             + '\n'.join(before) + '\n}\nchain result {\ntype filter hook prerouting priority -150;\n'
+             + '\n'.join(after) + '\n}\n}\n')
+    run('nft', '-f', '-', data=rules)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            for port, (ttl, *_) in enumerate(cases, 42000):
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, ttl)
+                sock.sendto(b'route', ('10.20.30.1', port))
+        raw = json.loads(run('nft', '-j', 'list', 'chain', 'inet', 'mark_test', 'result'))
+        counts = [expr['counter']['packets'] for entry in raw['nftables'] if 'rule' in entry
+                  for expr in entry['rule']['expr'] if 'counter' in expr]
+        assert counts == [1] * len(cases), counts
+    finally:
+        run('nft', 'delete table inet mark_test')
+        run('conntrack', '-D', '-p', 'udp', '--orig-dst', '10.20.30.1')
+    print('route_owner: production nft check/install, owner confirmation and 5 UDP mark cases passed')
+
+
 def owner_tests():
     import fcntl
     path = Path('/tmp/campuswrt/owner-lease.json')
@@ -483,13 +580,7 @@ def owner_tests():
                 assert any(r.get('dev') in ('wan0', 'wan1') for r in defaults)
             writer = get(path)['writer_instance_id']
             assert get(path)['phase'] == 'activating'
-            run('nft', 'add table inet campusguard; add chain inet campusguard route_owner; '
-                'add chain inet campusguard prerouting_classify { type filter hook prerouting priority -160; }; '
-                'add rule inet campusguard prerouting_classify jump route_owner; '
-                f'add rule inet campusguard route_owner counter comment "writer_{writer}"; '
-                'add rule inet campusguard route_owner ct mark set ct mark & 0x03ffffff | 0x10000000; '
-                'add rule inet campusguard route_owner ct mark & 0xfc000000 { 0x10000000, 0x20000000 } '
-                'meta mark set meta mark & 0x03ffffff | ct mark & 0xfc000000')
+            install_route_owner(writer)
             step('confirm-guard', token)
         else:
             # Model the separate MWAN service in the activating window. Use
@@ -518,6 +609,7 @@ def owner_tests():
         return token
 
     start('guard')
+    route_mark_tests()
     token = start('mwan', 'activating')
     # Exercise the CLI's actual compensation boundary with a failed locked
     # callback. A second descriptor must acquire both inner locks on abort.
@@ -1484,10 +1576,11 @@ def release_boundary_tests():
     print('IK2-09 AT-C-09/16 FG2-12 dual validators: 512/513, projection, kernels, clock, inodes, SIGKILL replay')
 
 
-def reject(fn, *args):
+def reject(fn, *args, reason=None):
     try:
         fn(*args)
-    except SystemExit:
+    except SystemExit as exc:
+        assert reason is None or str(exc) == reason, str(exc)
         return
     raise AssertionError(f'{fn.__name__} accepted invalid evidence')
 
@@ -1653,8 +1746,246 @@ def vm_trial_tests():
     print('AC06 auxiliary FAIL/empty, duplicate cases, four RAM floors, signed host and device trials')
 
 
+def nowifi_tests():
+    env = dict(os.environ, WRT_TARGET='qualcommax', WRT_WIFI='WIFI-NO', GITHUB_WORKSPACE=str(ROOT))
+
+    def apply(expected=0):
+        p = subprocess.run(['bash', ROOT/'Scripts/Settings.sh'], cwd=work, env=env,
+                           text=True, capture_output=True, timeout=10, check=False)
+        assert p.returncode == expected, (p.stdout, p.stderr)
+        return p.stderr if expected else p.stdout
+
+    for sub, chips in [('ipq60xx', ['ipq6018']), ('ipq807x', ['ipq8074']), ('', ['ipq6018', 'ipq8074'])]:
+        work = base/('nowifi-' + sub)
+        target = work/'target/linux/qualcommax'
+        boards, overlays = target/'dts', target/'files/arch/arm64/boot/dts/qcom'
+        boards.mkdir(parents=True)
+        overlays.mkdir(parents=True)
+        env['WRT_SUBTARGET'] = sub
+        files = {boards/'board.dts': 'ipq6018', boards/'common.dtsi': 'ipq8074'}
+        for board, chip in files.items():
+            board.write_text(f'#include "{chip}.dtsi"\n')
+            (overlays/f'{chip}-nowifi.dtsi').write_bytes(board.read_bytes())
+        missing = overlays/f'{chips[-1]}-nowifi.dtsi'
+        missing.unlink()
+        error = apply(1)
+        assert all(s in error for s in (missing.name, 'qualcommax/dts', 'files/arch/arm64/boot/dts/qcom'))
+        missing.write_text(f'#include "{chips[-1]}.dtsi"\n')
+        apply()
+        assert 'already patched' in apply()
+        for board, chip in files.items():
+            suffix = '-nowifi' if chip in chips else ''
+            assert board.read_text() == f'#include "{chip}{suffix}.dtsi"\n'
+            assert (overlays/f'{chip}-nowifi.dtsi').read_text() == f'#include "{chip}.dtsi"\n'
+            board.unlink()
+        fallback = missing.rename(boards/missing.name)
+        assert 'No matching' in apply(1)
+        (boards/'other.dts').write_bytes(fallback.read_bytes())
+        apply()
+        assert (boards/'other.dts').read_text() == f'#include "{fallback.name}"\n'
+        assert fallback.read_text() == f'#include "{chips[-1]}.dtsi"\n'
+        if sub:
+            chip = chips[0]
+            board = boards/'other.dts'
+            comments = (f'/dts-v1/;\n/* old board include\n#include "{chip}.dtsi"\n'
+                        f'#include <{chip}-nowifi.dtsi>\n*/\n// #include "{chip}.dtsi"\n')
+            board.write_text(comments)
+            assert 'No matching' in apply(1) and board.read_text() == comments
+            (overlays/f'{chip}.dtsi').write_text(f'WIFI_{chip}\n')
+            fallback.write_text(f'NOWIFI_{chip}\n')
+            fallback.rename(missing)
+            directive = (f'#include /* vendor base */ "{chip}.dtsi"\n' if sub == 'ipq60xx'
+                         else f'# /* vendor */ include /* base\n header */ <{chip}.dtsi>\n')
+            board.write_text(comments + directive)
+            cpp = ('cpp', '-P', '-nostdinc', '-I', overlays, board)
+            assert run(*cpp).splitlines()[-1] == f'WIFI_{chip}'
+            apply()
+            assert board.read_text() == comments + directive.replace('.dtsi', '-nowifi.dtsi')
+            assert run(*cpp).splitlines()[-1] == f'NOWIFI_{chip}'
+            assert 'already patched' in apply()
+            print(f'WIFI-NO {chip}: comment-only rejected, comments intact, cpp WIFI -> NOWIFI')
+    print('WIFI-NO: ipq60xx, ipq807x, unset, missing overlay, no matches, fallback and rerun passed')
+
+
+def elf_fixture(root, machine):
+    import struct
+
+    # Minimal ELF64 files are inspected by real readelf, never executed.
+    def header(kind, machine):
+        return struct.pack('<16sHHIQQQIHHHHHH', b'\x7fELF\x02\x01\x01', kind, machine, 1,
+                           0, 0, 0, 0, 64, 0, 0, 0, 0, 0)
+
+    names = ['bin/busybox', 'usr/lib/pppd/2.5/campus_netkeeper.so']
+    names += [f'usr/lib/ucode/{name}.so' for name in ('uci', 'ubus', 'fs', 'resolv')]
+    for name in names:
+        path = root/name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(header(3, machine))  # ET_DYN
+    (root/'policy.bpf.o').write_bytes(header(1, 247))  # ET_REL, EM_BPF
+    return len(names)
+
+
+def rootfs_target_tests():
+    root = base/'target-elf'
+    count = elf_fixture(root, 183)  # EM_AARCH64
+    cli = ROOT/'Scripts/rootfs.py'
+    for target in ('rockchip', 'qualcommbe'):
+        result, = json.loads(run('python3', cli, target, root))
+        assert result['arch'][2] == 'AArch64' and result['elfs'] == count
+    elf_fixture(root, 62)  # EM_X86_64
+    for target in ('rockchip', 'qualcommbe', 'unknown'):
+        p = subprocess.run(['python3', cli, target, root], capture_output=True, text=True, timeout=10, check=False)
+        expected = 'unknown target unknown' if target == 'unknown' else 'wrong target architecture'
+        assert p.returncode == 1 and p.stderr.strip() == expected, p
+    print('rootfs: rockchip and qualcommbe AArch64, wrong arch, unknown target and ET_REL BPF passed')
+
+
+def invariant_tests():
+    # Each fault gets a clean copy of its original file and must trip the intended check.
+    repo = base/'gate/repo'
+    for folder in ('Config', 'Scripts', 'Packages', '.github/workflows'):
+        shutil.copytree(ROOT/folder, repo/folder, ignore=shutil.ignore_patterns('__pycache__'))
+    for pkg in ('campus-mwan', 'campus-qos'):
+        dep = repo.parent/pkg/'openwrt'/pkg/'Makefile'
+        dep.parent.mkdir(parents=True)
+        dep.write_text('DEPENDS:= +tc-full\n')
+    gate = repo/'Scripts/check-ci-invariants.py'
+    run('python3', gate)
+    pr = '.github/workflows/PR-Checks.yml'
+    core = '.github/workflows/WRT-CORE.yml'
+    nft = 'Packages/campusguard/campusguard/files/lib/campusguard/nft_rules.sh'
+    faults = [
+        ('Config/GENERAL.txt', 'tc-full=y', 'tc-tiny=y', 'GENERAL.txt'),
+        ('Config/X86.txt', 'CONFIG_TARGET_x86=y', 'CONFIG_TARGET_x86=y\nCONFIG_PACKAGE_tc-bpf=m', 'conflicting tc'),
+        ('../campus-qos/openwrt/campus-qos/Makefile', '+tc-full', '+tc-tiny', 'require +tc-full'),
+        (core, 'CONFIG_PACKAGE_uarf=y', 'CONFIG_PACKAGE_uarf=m', 'missing required uarf'),
+        (core, 'tc-(tiny|bpf)=[ym]', 'tc-tiny=y', 'missing tc-tiny/tc-bpf'),
+        ('Scripts/Handles.sh', "'qualcommbe'", "'other'", 'incorrect qualcommbe'),
+        ('Scripts/Handles.sh', 'text = path.read_bytes().decode()',
+         "text = path.read_bytes().decode().replace('OTHER_VAR += tc-tiny', 'OTHER_VAR += tc-full')",
+         'changed unrelated variable'),
+        ('Scripts/Handles.sh', "defaults is None or op in ('=', ':=')", "defaults is None",
+         'overridden = accepted'),
+        ('Scripts/Handles.sh', "elif op == '+=':", "elif op in ('+=', '?='):", 'ignored ?= accepted'),
+        (nft, '| 0x10000000', '| ' + 'ct mark', 'dynamic nft mark'),
+        ('Scripts/Settings.sh', 'files/arch/arm64/boot/dts/qcom', 'dts', 'kernel overlays'),
+        ('Scripts/rootfs.py', "'rockchip':", "'other':", 'unmapped target'),
+        ('Scripts/rootfs.py', 'sys.argv[1] in machines', 'True', 'reject unknown'),
+        ('Scripts/release.py', 'src.iterdir()', "src.rglob('*')", 'exclude package indexes'),
+        ('Scripts/deps.lock', ' main ', ' main Z', 'invalid dependency lock'),
+        ('Scripts/deps.lock', '\n', '\r\n', 'LF only'),
+        ('.github/workflows/QCB-ALL.yml', 'CONFIG: [IPQ53XX', 'CONFIG: [MISSING', 'workflow/profile mismatch'),
+        ('Scripts/target.sh', 'x86/64', 'x86/32', 'cannot resolve X86'),
+        (pr, 'python3 Scripts/check-ci-invariants.py', 'true', 'invariant gate missing'),
+        (pr, 'pkg-config', 'other', 'missing pkg-config'),
+        (pr, 'sudo modprobe nf_conntrack', 'true', 'missing nf_conntrack'),
+        ('Scripts/build-phase3-tools.sh', 'from "uloop"', 'from "other"', 'missing uloop'),
+        (pr, 'actions/checkout@', 'actions/checkout@11d5960a', 'legacy Node 20'),
+    ]
+    for filename, old, new, reason in faults:
+        path = repo/filename
+        original = path.read_text()
+        assert old in original, (filename, old)
+        path.write_text(original.replace(old, new, 1))
+        p = subprocess.run(['python3', '-B', gate], check=False, text=True, capture_output=True, timeout=20)
+        assert p.returncode == 1 and reason in p.stderr, (filename, p.stdout, p.stderr)
+        path.write_text(original)
+    print(f'CI invariants: positive control and {len(faults)} negative mutations passed')
+
+
+def x86_staging_tests(workspace, step):
+    import gzip
+
+    wrt = workspace/'wrt'
+    (wrt/'.config').write_text('CONFIG_TARGET_x86=y\nCONFIG_TARGET_x86_64=y\n')
+    write(wrt/'build-lock.json', {'board': 'x86', 'subtarget': '64', 'arch': 'x86_64'})
+    elf_fixture(wrt/'build_dir/target-x86/root-x86', 62)
+    board = wrt/'bin/targets/x86/64'
+    packages = board/'packages'
+    packages.mkdir(parents=True)
+    (board/'x86.manifest').write_text('kernel - 6.18\ncampusguard - 1\n')
+    (packages/'Packages.manifest').write_text('badindex - 1\n')
+    (board/'x86-squashfs-combined.img.gz').write_bytes(gzip.compress(b'BIOS' + bytes(2**20-4)))
+    raw = workspace/'efi.raw'
+    raw.write_bytes(b'UEFI' + bytes(2**20-4))
+    formats = ('qcow2', 'vmdk')
+    for case in ('normal', 'nested-images', 'nested-efi-only'):
+        nested = case == 'nested-efi-only'
+        efi = (packages if nested else board)/'x86-squashfs-combined-efi.img.gz'
+        efi.write_bytes(gzip.compress(raw.read_bytes()))
+        if case == 'nested-images':
+            for fmt in formats:
+                run('qemu-img', 'create', '-q', '-f', fmt, packages/('stray.'+fmt), '1M')
+        result = step('Package Firmware & VM Images', GITHUB_WORKSPACE=str(ROOT),
+                      WRT_TARGET='x86', WRT_CONFIG='X86', WRT_WIFI='none', WRT_SUBTARGET='64',
+                      WRT_DATE='fixture', GITHUB_OUTPUT=str(workspace/'output'), WRT_TEST='false')
+        assert result.returncode == 0, (case, result.stdout, result.stderr)
+        upload = wrt/'upload'
+        assert (upload/efi.name).exists() == (not nested)
+        for fmt in formats:
+            files = list(upload.glob('*.'+fmt))
+            if nested:
+                assert not files, files
+            else:
+                assert len(files) == 1 and 'stray' not in files[0].name, files
+                run('qemu-img', 'compare', '-f', 'raw', '-F', fmt, raw, files[0])
+        print('x86 stage', case, 'passed:', sorted(p.name for p in upload.iterdir()))
+        shutil.rmtree(upload)
+        efi.unlink()
+        for stray in packages.glob('stray.*'):
+            stray.unlink()
+
+
+def firmware_step_tests():
+    from textwrap import dedent
+
+    workflow = (ROOT/'.github/workflows/WRT-CORE.yml').read_text()
+    workspace = base/'workflow'
+    (workspace/'wrt').mkdir(parents=True)
+
+    def step(name, prelude='', **env):
+        block = workflow.split('- name: '+name+'\n', 1)[1].split('\n      - ', 1)[0]
+        script = dedent(block.split('run: |\n', 1)[1])
+        return subprocess.run(['bash', '-ec', prelude+script], cwd=workspace, timeout=10, check=False,
+                              env=dict(os.environ, GITHUB_WORKSPACE=str(workspace)) | env,
+                              text=True, capture_output=True)
+
+    config = workspace/'wrt/.config'
+    required = workflow.split('required=(', 1)[1].split(')', 1)[0].split()
+    config.write_text('\n'.join(required)+'\n')
+    assert step('Validate Mandatory Firmware Packages').returncode == 0
+    conflicts = [f'CONFIG_PACKAGE_tc-{pkg}={value}' for pkg in ('tiny', 'bpf') for value in 'ym']
+    config.write_text('\n'.join(required+conflicts)+'\n')
+    result = step('Validate Mandatory Firmware Packages')
+    assert result.returncode == 1
+    assert all('::error::Conflicting tc package selected: '+line in result.stdout for line in conflicts)
+    # A shell function stands in for make. Exercise pipefail, the exact exit status and cleanup.
+    stub = '''make() {
+        [[ "$1 $2" == "-j1 V=s" ]] || return 1
+        seq 350
+        echo serial-failure >&2
+        return 2
+    }
+    '''
+    result = step('Compile Firmware', stub)
+    reports = workspace/'build-reports'
+    assert result.returncode == 2, result
+    tail = (reports/'serial-error-tail.txt').read_text().splitlines()
+    assert tail == [str(n) for n in range(52, 351)] + ['serial-failure']
+    assert not (reports/'serial-full.log').exists()
+    (reports/'serial-error-tail.txt').unlink()
+    assert step('Compile Firmware', stub.replace('return 2', 'return 0')).returncode == 0
+    assert not list(reports.iterdir())
+    print('WRT-CORE: tc y/m conflicts, serial exit 2, 300-line tail and success cleanup passed')
+    x86_staging_tests(workspace, step)
+
+
 def host_tests():
     import rootfs
+    nowifi_tests()
+    rootfs_target_tests()
+    invariant_tests()
+    firmware_step_tests()
     deployment_tests()
     vm_failover_tests()
     vm_trial_tests()

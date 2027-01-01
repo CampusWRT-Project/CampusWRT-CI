@@ -140,24 +140,66 @@ if [ -n "${WRT_PACKAGE:-}" ]; then
 fi
 
 # Qualcomm qualcommax WIFI-NO: switch Q6 DTS to nowifi.dtsi for extra free RAM (VIKINGYFY parity)
-DTS_PATH="./target/linux/qualcommax/dts/"
 WRT_TARGET_UP="${WRT_TARGET:-}"
 WRT_TARGET_UP="${WRT_TARGET_UP^^}"
 if [[ "$WRT_TARGET_UP" == "QUALCOMMAX" && "${WRT_WIFI:-}" == "WIFI-NO" ]]; then
-	if [[ -z "$(find "$DTS_PATH" -type f -name '*-nowifi.dtsi' -print -quit)" ]]; then
-		echo "ERROR: no *-nowifi.dtsi found under $DTS_PATH" >&2
-		exit 1
-	fi
-	changed=0
-	while IFS= read -r -d '' file; do
-		if grep -q 'ipq\(6018\|8074\)\.dtsi' "$file"; then
-			sed -i 's/ipq\(6018\|8074\)\.dtsi/ipq\1-nowifi.dtsi/g' "$file"
-			((changed += 1))
-		fi
-	done < <(find "$DTS_PATH" -type f \( -name '*.dts' -o -name '*.dtsi' \) ! -iname '*nowifi*' -print0)
-	if (( changed == 0 )); then
-		echo "WARN: no qualcommax Q6 DTS files changed for WIFI-NO" >&2
-	else
-		echo "qualcommax: switched $changed Q6 DTS files to nowifi"
-	fi
+	case "${WRT_SUBTARGET:-}" in
+		ipq60xx) chips=(ipq6018) ;;
+		ipq807x) chips=(ipq8074) ;;
+		'') chips=(ipq6018 ipq8074) ;;
+		*) echo "Unsupported qualcommax WIFI-NO subtarget: $WRT_SUBTARGET" >&2; exit 1 ;;
+	esac
+	python3 - "${chips[@]}" <<'PYEOF'
+import re
+import sys
+from pathlib import Path
+
+target = Path('target/linux/qualcommax')
+boards = target / 'dts'
+overlays = target / 'files/arch/arm64/boot/dts/qcom'
+chips = sys.argv[1:]
+for chip in chips:
+    name = f'{chip}-nowifi.dtsi'
+    if not any((directory / name).is_file() for directory in (overlays, boards)):
+        raise SystemExit(f'Missing {name} for WIFI-NO, checked {overlays} and {boards}')
+
+# Mask comments at their original offsets, leaving comment delimiters in strings alone.
+# A block comment, even across lines, counts as whitespace inside a directive.
+tokens = re.compile(r'''("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|//[^\n]*|/\*.*?(?:\*/|\Z)''', re.DOTALL)
+include = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(?:(?P<quote>")|<)(?:[^"<>\n]*/)?'
+                     r'(?P<chip>' + '|'.join(chips) + r')(?P<patched>-nowifi)?\.dtsi(?(quote)"|>)',
+                     re.MULTILINE)
+
+
+def directives(text):
+    joined = re.sub(r'\\\r?\n', lambda m: ' ' * len(m[0]), text)
+    code = tokens.sub(lambda m: m[1] or ' ' * len(m[0]), joined)
+    return list(include.finditer(code))
+
+
+# The overlays include their original base DTSI and must never include themselves.
+changed = already = 0
+for path in boards.rglob('*'):
+    if path.suffix not in ('.dts', '.dtsi') or 'nowifi' in path.name.lower() or not path.is_file():
+        continue
+    text = path.read_bytes().decode()
+    matches = directives(text)
+    edits = [m.end('chip') for m in matches if not m['patched']]
+    if edits:
+        for pos in reversed(edits):
+            text = text[:pos] + '-nowifi' + text[pos:]
+        verified = directives(text)
+        if len(verified) != len(matches) or not all(m['patched'] for m in verified):
+            raise SystemExit(f'Failed to verify WIFI-NO includes in {path}')
+        path.write_bytes(text.encode())
+        changed += 1
+    elif matches:
+        already += 1
+if changed:
+    print(f'qualcommax: switched {changed} board files to WIFI-NO')
+elif already:
+    print(f'qualcommax: WIFI-NO already patched in {already} board files')
+else:
+    raise SystemExit(f'No matching WIFI-NO board includes for {chips} under {boards}')
+PYEOF
 fi

@@ -198,8 +198,11 @@ def stage(root: Path) -> None:
         'unsafe or nonempty output directory',
     )
     shutil.copyfile(root / 'build-lock.json', dest / 'build-lock.json')
-    for p in sorted(src.rglob('*')):
+    for p in sorted(src.iterdir()):
         require(not p.is_symlink(), 'symlink in board outputs')
+        # Package indexes (including packages/Packages.manifest) have no kernel ABI.
+        if p.name == 'Packages.manifest':
+            continue
         if p.is_file() and p.name.endswith(tuple('.' + ext for ext in OUTPUT)):
             q = dest / p.name
             require(

@@ -2,6 +2,8 @@
 
 Clean-room, open-source, multi-architecture (**x86_64 VM + ARM64 Routers**) cloud-compiled OpenWrt/ImmortalWrt firmware project modeled on the [`VIKINGYFY/OpenWRT-CI`](https://github.com/VIKINGYFY/OpenWRT-CI) workflow paradigm.
 
+Before pushing firmware or workflow changes, run the [CI guardrails and pre-push checklist (中文)](docs/ci-pitfalls-and-guardrails.md).
+
 ## Highlights
 
 - **Cross-Architecture by Design (`x86_64` + `ARM64`)**:

@@ -23,4 +23,10 @@ build openwrt/libubox c21ce7944b896140582be55c58739e8febc50341
 build openwrt/uci 74f6277aabffc943d026f406df57c22595134c42
 build openwrt/ubus faa929a7e720815e972768ce1bb04c4e572a1332
 build jow-/ucode c26214c683b6b1ff3d2b1ec1a37a4796b456d7db
-"$prefix/bin/ucode" -e 'import * as uci from "uci"; import * as ubus from "ubus"; import * as fs from "fs";'
+"$prefix/bin/ucode" -e '
+    import * as uci from "uci";
+    import * as ubus from "ubus";
+    import * as fs from "fs";
+    import * as resolv from "resolv";
+    import * as uloop from "uloop";
+'

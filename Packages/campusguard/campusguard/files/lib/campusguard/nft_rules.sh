@@ -675,7 +675,9 @@ cg_apply_nft_rules() (
 					echo "        ct mark & 0xfc000000 == 0 ip6 daddr != { ::1/128, fc00::/7, fe80::/10, ff00::/8 } ip6 hoplimit <= $pc_ttl_thresh ct mark set ct mark & 0x03ffffff | 0x20000000"
 					echo "        ct mark & 0xfc000000 == 0 ip6 daddr != { ::1/128, fc00::/7, fe80::/10, ff00::/8 } ip6 hoplimit > $pc_ttl_thresh ct mark set ct mark & 0x03ffffff | 0x10000000"
 				fi
-				echo "        ct mark & 0xfc000000 { 0x10000000, 0x20000000 } meta mark set meta mark & 0x03ffffff | ct mark & 0xfc000000"
+				# nft 1.0.9 requires a constant right-hand operand.
+				echo "        ct mark & 0xfc000000 == 0x10000000 meta mark set meta mark & 0x03ffffff | 0x10000000"
+				echo "        ct mark & 0xfc000000 == 0x20000000 meta mark set meta mark & 0x03ffffff | 0x20000000"
 			fi
 			echo "    }"
 		fi

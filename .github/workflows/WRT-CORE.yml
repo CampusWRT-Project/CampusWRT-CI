@@ -67,7 +67,7 @@ jobs:
       cache_key: ${{steps.clone-code.outputs.cache_key}}
     steps:
       - name: Checkout CampusWRT-CI
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -153,7 +153,7 @@ jobs:
       - name: Restore Build Cache
         id: cache-restore
         if: ${{ github.ref_protected && vars.ALLOW_BUILD_CACHE == '1' && !inputs.WRT_TEST }}
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: ${{env.WRT_CACHE_KEY}}
           restore-keys: ${{env.WRT_RESTORE_PREFIX}}
@@ -235,7 +235,16 @@ jobs:
             CONFIG_PACKAGE_nftables-json=y
             CONFIG_PACKAGE_campusguard=y
             CONFIG_PACKAGE_campusauth=y
+            CONFIG_PACKAGE_tc-full=y
+            CONFIG_PACKAGE_uarf=y
+            CONFIG_PACKAGE_campus-mwan=y
+            CONFIG_PACKAGE_campus-qos=y
           )
+          if grep -Eq '^CONFIG_PACKAGE_tc-(tiny|bpf)=[ym]$' ./wrt/.config; then
+            grep -E '^CONFIG_PACKAGE_tc-(tiny|bpf)=[ym]$' ./wrt/.config |
+              sed 's/^/::error::Conflicting tc package selected: /'
+            exit 1
+          fi
           missing=()
           for symbol in "${required[@]}"; do
             grep -Fxq "$symbol" ./wrt/.config || missing+=("$symbol")
@@ -261,9 +270,17 @@ jobs:
         if: ${{ !inputs.WRT_TEST }}
         run: |
           cd ./wrt/
-          mkdir -p "$GITHUB_WORKSPACE/build-reports"
-          make -j"$(nproc)" BUILD_TIME_LOG="$GITHUB_WORKSPACE/build-reports/parallel.tsv" || \
-            make -j1 V=s BUILD_TIME_LOG="$GITHUB_WORKSPACE/build-reports/serial.tsv"
+          set -o pipefail
+          reports="$GITHUB_WORKSPACE/build-reports"
+          mkdir -p "$reports"
+          if ! make -j"$(nproc)" BUILD_TIME_LOG="$reports/parallel.tsv"; then
+            trap 'rm -f "$reports/serial-full.log"' EXIT
+            make -j1 V=s BUILD_TIME_LOG="$reports/serial.tsv" 2>&1 | tee "$reports/serial-full.log" || {
+              status=$?
+              tail -n 300 "$reports/serial-full.log" > "$reports/serial-error-tail.txt"
+              exit "$status"
+            }
+          fi
 
       - name: Collect Build Reports
         if: ${{ !inputs.WRT_TEST && always() }}
@@ -275,7 +292,7 @@ jobs:
       - name: Upload Build Reports Artifact
         if: ${{ !inputs.WRT_TEST && always() }}
         continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: build-reports-${{env.WRT_CONFIG}}-${{env.WRT_DATE}}
           path: ./build-reports/*
@@ -284,7 +301,7 @@ jobs:
 
       - name: Save Build Cache
         if: ${{ github.ref_protected && vars.ALLOW_BUILD_CACHE == '1' && !inputs.WRT_TEST && success() && steps.cache-restore.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: ${{env.WRT_CACHE_KEY}}
           path: |
@@ -307,14 +324,14 @@ jobs:
             verify_kernel_target
             python3 "$GITHUB_WORKSPACE/Scripts/release.py" stage .
             python3 "$GITHUB_WORKSPACE/Scripts/rootfs.py" "$WRT_TARGET" build_dir/target-*/root-* > upload/rootfs.json
-            WRT_KVER=$(find "./bin/targets/$WRT_TARGET/$WRT_SUBTARGET/" -type f -name '*.manifest' -exec grep -oP '^kernel - \K[\d\.]+' {} \; | sed -n '1p')
-            WRT_LIST=$(find "./bin/targets/$WRT_TARGET/$WRT_SUBTARGET/" -type f -name '*.manifest' -exec grep -oP '^(luci-theme-|luci-app-|maofan-|uarf|campus-qos|campus-mwan|campusguard|campusauth|campus-netkeeper|esurfingclient)[^ ]*' {} \; | sort -u | tr '\n' ' ')
+            WRT_KVER=$(find "./bin/targets/$WRT_TARGET/$WRT_SUBTARGET/" -maxdepth 1 -type f -name '*.manifest' ! -name 'Packages.manifest' -exec grep -oP '^kernel - \K[\d\.]+' {} \; | sed -n '1p')
+            WRT_LIST=$(find "./bin/targets/$WRT_TARGET/$WRT_SUBTARGET/" -maxdepth 1 -type f -name '*.manifest' ! -name 'Packages.manifest' -exec grep -oP '^(luci-theme-|luci-app-|maofan-|uarf|campus-qos|campus-mwan|campusguard|campusauth|campus-netkeeper|esurfingclient)[^ ]*' {} \; | sort -u | tr '\n' ' ')
 
             # Ensure qcow2 & vmdk are always generated for x86 if missing
             if [[ "$WRT_TARGET" == "x86" ]]; then
-              IMG_GZ=$(find ./bin/targets/x86/64/ -type f -name '*squashfs-combined-efi.img.gz' -print -quit)
-              QCOW2=$(find ./bin/targets/x86/64/ -type f -name '*.qcow2' -print -quit)
-              VMDK=$(find ./bin/targets/x86/64/ -type f -name '*.vmdk' -print -quit)
+              IMG_GZ=$(find ./upload/ -maxdepth 1 -type f -name '*squashfs-combined-efi.img.gz' -print -quit)
+              QCOW2=$(find ./upload/ -maxdepth 1 -type f -name '*.qcow2' -print -quit)
+              VMDK=$(find ./upload/ -maxdepth 1 -type f -name '*.vmdk' -print -quit)
               if [[ -n "$IMG_GZ" && ( -z "$QCOW2" || -z "$VMDK" ) ]]; then
                 TMP_RAW="$(mktemp ./upload/.campuswrt-x86-efi.XXXXXX)"
                 gzip -dc "$IMG_GZ" > "$TMP_RAW"
@@ -351,7 +368,7 @@ jobs:
 
       - name: Upload Dry-Run Config Artifact
         if: ${{ inputs.WRT_TEST }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: config-${{env.WRT_CONFIG}}-${{env.WRT_DATE}}
           path: ./wrt/upload/*
@@ -403,7 +420,7 @@ jobs:
 
       - name: Upload sanitized x86 verification results
         if: ${{ always() && !inputs.WRT_TEST && env.WRT_TARGET == 'x86' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: x86-e2e-${{ env.WRT_CONFIG }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/x86-e2e.log
@@ -427,7 +444,7 @@ jobs:
           (root/'sha256sums.txt').write_text(release.checksums(root))
           PY
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !inputs.WRT_TEST }}
         with:
           name: candidate-${{ inputs.WRT_CONFIG }}
@@ -443,10 +460,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: candidate-${{ inputs.WRT_CONFIG }}
           path: candidate
@@ -472,7 +489,7 @@ jobs:
           printf '%s\n' "$PRIVATE_PEM" > "$key"
           unset PRIVATE_PEM
           openssl pkeyutl -sign -rawin -inkey "$key" -in candidate/release.json -out candidate/release.sig
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-${{ inputs.WRT_CONFIG }}
           path: candidate/
@@ -495,10 +512,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: signed-${{ inputs.WRT_CONFIG }}
           path: candidate

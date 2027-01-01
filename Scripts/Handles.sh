@@ -11,6 +11,72 @@ PATCHES_DIR="$CI_ROOT/Patches"
 . "$CI_ROOT/Scripts/target.sh"
 resolve_target "$CI_ROOT/Config/${WRT_CONFIG:-}.txt" || { echo "Unresolved or conflicting target" >&2; exit 1; }
 
+# Both companion packages require tc-full. APK cannot install two providers of tc.
+python3 - <<'PY'
+import re
+from pathlib import Path
+
+
+def logical_lines(text):
+    """Keep source offsets while folding Make continuations and hiding comments."""
+    start = end = 0
+    for line in text.splitlines(keepends=True):
+        end += len(line)
+        if line.endswith(('\\\n', '\\\r\n')):
+            continue
+        joined = re.sub(r'\\\r?\n', lambda m: ' ' * len(m[0]), text[start:end])
+        yield start, joined.partition('#')[0].strip('\r\n')
+        start = end
+    if start != end:
+        raise SystemExit('Unterminated Makefile continuation')
+
+
+for family in ('qualcommax', 'qualcommbe'):
+    path = Path('target/linux') / family / 'Makefile'
+    if not path.is_file():
+        continue
+    text = path.read_bytes().decode()
+    lines = list(logical_lines(text))
+    if not any('qca-ppe-qos' in line for _, line in lines):
+        continue
+    # Only unconditional, literal package lists can be evaluated without running make.
+    defaults = None
+    edits = []
+    depth = 0
+    for start, line in lines:
+        if re.match(r'\s*(?:ifeq|ifneq|ifdef|ifndef|define)\b', line):
+            depth += 1
+        elif re.match(r'\s*(?:endif|endef)\b', line):
+            depth -= 1
+        assignment = re.match(r'\s*DEFAULT_PACKAGES\s*([:+?]?=)', line)
+        if not assignment:
+            if re.search(r'\bDEFAULT_PACKAGES\s*[:+?!]*=|\b(?:undefine|define)\s+DEFAULT_PACKAGES\b', line):
+                raise SystemExit(f'{path}: unsupported DEFAULT_PACKAGES assignment: {line}')
+            continue
+        rhs = line[assignment.end():]
+        if depth or not re.fullmatch(r'[\w.+\s-]*', rhs):
+            raise SystemExit(f'{path}: conditional or dynamic DEFAULT_PACKAGES: {line}')
+        packages = set()
+        for token in re.finditer(r'\S+', rhs):
+            if token[0] == 'tc-tiny':
+                edits.append(start + assignment.end() + token.start())
+                packages.add('tc-full')
+            else:
+                packages.add(token[0])
+        op = assignment[1]
+        if defaults is None or op in ('=', ':='):
+            defaults = packages
+        elif op == '+=':
+            defaults.update(packages)
+        # A later ?= is ignored even if the previous assignment was empty.
+    if not defaults or not {'qca-ppe-qos', 'tc-full'} <= defaults or defaults & {'tc-tiny', 'tc-bpf'}:
+        raise SystemExit(f'{path}: expected qca-ppe-qos and only tc-full in DEFAULT_PACKAGES')
+    if edits:
+        for pos in reversed(edits):
+            text = text[:pos] + 'tc-full' + text[pos + len('tc-tiny'):]
+        path.write_bytes(text.encode())
+PY
+
 FIX() {
 	local NAME=$1
 	local GUARD=$2

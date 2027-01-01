@@ -16,9 +16,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout CampusWRT-CI
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Check CI Invariants
+        run: python3 Scripts/check-ci-invariants.py
 
       - name: Check Shell Syntax
         shell: bash
@@ -87,18 +90,26 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Build isolated native tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y libjson-c-dev cmake iproute2 conntrack nftables busybox openssl wireguard-tools
+          sudo apt-get install -y libjson-c-dev cmake pkg-config iproute2 conntrack nftables busybox openssl wireguard-tools qemu-utils
           bash Scripts/build-phase3-tools.sh "$RUNNER_TEMP/native"
       - name: Run Phase 3
         shell: bash
         run: |
           set -euo pipefail
+          uname -r
+          nft --version
+          python3 -V
+          node --version
+          if [[ ! -e /proc/sys/net/netfilter/nf_conntrack_acct ]]; then
+            sudo modprobe nf_conntrack
+          fi
+          sudo unshare -n test -e /proc/sys/net/netfilter/nf_conntrack_acct
           prefix="$RUNNER_TEMP/native"
           scratch="$(mktemp -d "$RUNNER_TEMP/phase3.XXXXXX")"
           sudo env PATH="$prefix/bin:$prefix/sbin:$PATH" LD_LIBRARY_PATH="$prefix/lib" \

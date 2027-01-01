@@ -89,7 +89,12 @@ def closure(root, late, expected=None):
 
 if __name__ == '__main__':
     modules = ['/usr/lib/ucode/' + name + '.so' for name in ('uci', 'ubus', 'fs', 'resolv')]
-    machines = {'x86': 'x86-64', 'mediatek': 'aarch64', 'ipq806x': 'ARM', 'qualcommax': 'aarch64'}
+    machines = {
+        'x86': 'x86-64', 'mediatek': 'aarch64', 'ipq806x': 'ARM',
+        'qualcommax': 'aarch64', 'qualcommbe': 'aarch64', 'rockchip': 'aarch64',
+    }
+    require(len(sys.argv) > 1, 'missing target')
+    require(sys.argv[1] in machines, 'unknown target ' + sys.argv[1])
     roots = [Path(path) for path in sys.argv[2:] if Path(path).is_dir()]
     require(roots, 'missing post-prune rootfs')
     results = []
@@ -97,5 +102,5 @@ if __name__ == '__main__':
         plugins = list(root.glob('usr/lib/pppd/*/campus_netkeeper.so'))
         require(len(plugins) == 1, 'missing or ambiguous PPP plugin')
         results.append(closure(root, [*modules, '/' + plugins[0].relative_to(root).as_posix()],
-                               machines.get(sys.argv[1])))
+                               machines[sys.argv[1]]))
     print(json.dumps(results, sort_keys=True))
